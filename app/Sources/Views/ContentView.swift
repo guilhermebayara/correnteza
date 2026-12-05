@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Environment(EngineManager.self) private var engineManager
     @Environment(TorrentStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
+
+    var onRegisterOpenWindow: (@MainActor @escaping () -> Void) -> Void = { _ in }
 
     @State private var isInspectorPresented = true
     @State private var isAddMagnetPresented = false
@@ -121,6 +124,11 @@ struct ContentView: View {
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDroppedProviders(providers)
+        }
+        .onAppear {
+            onRegisterOpenWindow {
+                openWindow(id: "main")
+            }
         }
         .overlay {
             if isDropTargeted {

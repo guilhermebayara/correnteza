@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ func main() {
 	dataDir := flag.String("data-dir", "./data", "Directory for persistent state and cache")
 	defaultSavePath := flag.String("default-save-path", "", "Initial default download folder when no persisted setting exists")
 	listenPort := flag.Int("listen-port", 0, "BitTorrent peer listen port (0 for ephemeral)")
+	exitOnStdinEOF := flag.Bool("exit-on-stdin-eof", false, "Exit cleanly when stdin closes (prevents orphan process)")
 	flag.Parse()
 
 	// Send all diagnostic logs to stderr so stdout stays strictly reserved
@@ -89,9 +91,19 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
+	stdinEOFCh := make(chan struct{})
+	if *exitOnStdinEOF {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			close(stdinEOFCh)
+		}()
+	}
+
 	select {
 	case sig := <-sigCh:
 		logger.Printf("received signal %s, shutting down...", sig)
+	case <-stdinEOFCh:
+		logger.Println("stdin closed (EOF), shutting down...")
 	case serveErr := <-errCh:
 		if serveErr != nil {
 			logger.Printf("http server error: %v", serveErr)

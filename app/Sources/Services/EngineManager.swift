@@ -42,6 +42,7 @@ final class EngineManager {
     private(set) var token: String
 
     private var process: Process?
+    private var stdinPipe: Pipe?
     private var stdoutPipe: Pipe?
     private var stderrPipe: Pipe?
     private var isShuttingDown = false
@@ -76,6 +77,7 @@ final class EngineManager {
 
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
+        try? stdinPipe?.fileHandleForWriting.close()
 
         if proc.isRunning {
             proc.terminate()
@@ -89,6 +91,7 @@ final class EngineManager {
         }
 
         process = nil
+        stdinPipe = nil
         stdoutPipe = nil
         stderrPipe = nil
         baseURL = nil
@@ -119,6 +122,7 @@ final class EngineManager {
         var arguments = [
             "--port", "0",
             "--listen-port", "0",
+            "--exit-on-stdin-eof",
             "--token", token,
             "--data-dir", dataDir.path,
         ]
@@ -131,8 +135,10 @@ final class EngineManager {
         proc.executableURL = binaryURL
         proc.arguments = arguments
 
+        let inPipe = Pipe()
         let outPipe = Pipe()
         let errPipe = Pipe()
+        proc.standardInput = inPipe
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
@@ -187,6 +193,7 @@ final class EngineManager {
         do {
             try proc.run()
             self.process = proc
+            self.stdinPipe = inPipe
             self.stdoutPipe = outPipe
             self.stderrPipe = errPipe
         } catch {
@@ -211,7 +218,9 @@ final class EngineManager {
     private func handleTermination(status: Int32, reason: Process.TerminationReason) {
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
+        try? stdinPipe?.fileHandleForWriting.close()
         process = nil
+        stdinPipe = nil
         stdoutPipe = nil
         stderrPipe = nil
         baseURL = nil
