@@ -2,94 +2,99 @@
 
 Cliente BitTorrent nativo para macOS (Apple Silicon), de uso pessoal do Gui. Interface em Swift e SwiftUI para macOS 14 ou superior, acoplada a um motor em Go baseado na biblioteca `github.com/anacrolix/torrent`.
 
-Este arquivo vale para qualquer agente e sessao. O `CLAUDE.md` aponta para ca.
+Este arquivo vale para qualquer agente e sessão. O `CLAUDE.md` aponta para cá.
 
 ## Antes de qualquer trabalho
 
-1. Leia `docs/decisoes.md`. O que esta registrado la foi decidido pelo Gui e segue valendo. Se algo parecer errado, traga como pergunta no relatorio sem reabrir a decisao por conta propria.
+1. Leia `docs/decisoes.md`. O que está registrado lá foi decidido pelo Gui e segue valendo. Se algo parecer errado, traga como pergunta no relatório sem reabrir a decisão por conta própria.
 2. Leia `SPEC.md` quando tocar na API HTTP, nos eventos SSE ou no esquema do `state.json`.
-3. Faca apenas o escopo pedido na sessao.
-4. O Correnteza e feito so no Antigravity e no Cursor, inclusive interface (decisao do Gui em 04/12). Qualquer decisao de interface ou layout novo que a tarefa nao pediu interrompe a mudanca naquele ponto e volta ao chat como pergunta.
+3. Faça apenas o escopo pedido na sessão.
+4. O Correnteza é feito só no Antigravity e no Cursor, inclusive interface (decisão do Gui em 04/12). Qualquer decisão de interface ou layout novo que a tarefa não pediu interrompe a mudança naquele ponto e volta ao chat como pergunta.
 
 ## Arquitetura em poucas linhas
 
-- `app/`: aplicativo nativo em SwiftUI (`XcodeGen` a partir de `app/project.yml`, nunca edite o `.xcodeproj` na mao). Ao abrir, `EngineManager` sobe o binario `correnteza-engine` embutido em `Contents/Resources/` via `Process`, ouvindo apenas em `127.0.0.1` em porta escolhida pelo sistema e autenticado por token de sessao.
-- `engine/`: programa em Go que encapsula o cliente `anacrolix/torrent`, expoe a API REST e o stream SSE em `127.0.0.1`, e grava a fila em `state.json` de forma atomica. O contrato completo fica em `SPEC.md`.
-- Ao fechar a janela, o app e o motor continuam vivos para seguir semeando e baixando. O encerramento acontece apenas ao sair pelo menu (`Correnteza > Sair` ou `Cmd-Q`). Clicar no icone do Dock com a janela fechada reabre a janela principal. Se o app cair de repente, o motor fecha sozinho ao detectar EOF no `stdin` (`--exit-on-stdin-eof`).
+- `app/`: aplicativo nativo em SwiftUI (`XcodeGen` a partir de `app/project.yml`, nunca edite o `.xcodeproj` na mão). Ao abrir, `EngineManager` sobe o binário `correnteza-engine` embutido em `Contents/Resources/` via `Process`, ouvindo apenas em `127.0.0.1` em porta escolhida pelo sistema e autenticado por token de sessão.
+- `engine/`: programa em Go que encapsula o cliente `anacrolix/torrent`, expõe a API REST e o stream SSE em `127.0.0.1`, e grava a fila em `state.json` de forma atômica. O contrato completo fica em `SPEC.md`.
+- Ao fechar a janela, o app e o motor continuam vivos para seguir semeando e baixando. O encerramento acontece apenas ao sair pelo menu (`Correnteza > Sair` ou `Cmd-Q`). Clicar no ícone do Dock com a janela fechada reabre a janela principal. Se o app cair de repente, o motor fecha sozinho ao detectar EOF no `stdin` (`--exit-on-stdin-eof`), gravando o estado antes de encerrar.
 
 ## Dois apps, estado e downloads
 
-Do mesmo codigo saem dois aplicativos que podem rodar ao mesmo tempo sem conflito de porta, token ou arquivos em disco:
+Do mesmo código saem dois aplicativos que podem rodar ao mesmo tempo sem conflito de porta ou arquivos em disco:
 
-| Identidade | Configuracao | Bundle ID | Pasta de estado (`state.json`) | Pasta padrao de download |
+| Identidade | Configuração | Bundle ID | Pasta de estado (`state.json`) | Pasta padrão de download |
 |---|---|---|---|---|
 | App de uso (`Correnteza`) | Release (`scripts/build.sh uso`) | `com.correnteza.app` | `~/Library/Application Support/Correnteza` | `~/Downloads` |
 | App Debug (`Correnteza Debug`) | Debug (`scripts/build.sh debug`) | `com.correnteza.app.debug` | `~/Library/Application Support/Correnteza Debug` | `~/Downloads/Correnteza Debug` |
 
-- Em builds Debug, a variavel de ambiente `CORRENTEZA_TEST_DATA_DIR` redireciona estado e downloads para `<pasta>/data` e `<pasta>/downloads` durante experimentos ou benchmarks.
-- O codigo Debug recusa abrir se resolver para a pasta de dados ou para a pasta de downloads do app de uso.
+- Em builds Debug, a variável de ambiente `CORRENTEZA_TEST_DATA_DIR` redireciona estado e downloads para `<pasta>/data` e `<pasta>/downloads` durante experimentos ou benchmarks.
+- O código Debug resolve o caminho real (seguindo links simbólicos), compara sem diferenciar maiúsculas e minúsculas e recusa abrir se houver sobreposição (igual, dentro ou contendo) com a pasta de dados ou de downloads do app de uso. O Release ignora `CORRENTEZA_TEST_DATA_DIR`.
+- O app de uso fixa uma porta BitTorrent livre entre `49152` e `65535` em `state.json` (`--persist-listen-port`); o Debug sorteia a porta a cada abertura (`--listen-port 0`).
 - Nunca feche, reinicie nem reconstrua o app de uso que o Gui estiver rodando. Nunca abra, leia ou altere o `state.json` nem as pastas de download dele.
 
 ## Como construir e testar
 
-- Build Debug (padrao na worktree): `./scripts/build.sh debug`
-  Gera o binario do motor em `app/Resources/correnteza-engine`, atualiza o projeto pelo `xcodegen` e compila `app/.build/Build/Products/Debug/Correnteza Debug.app`.
+- Build Debug (padrão na worktree): `./scripts/build.sh debug`
+  Gera o binário do motor em `app/Resources/correnteza-engine`, atualiza o projeto pelo `xcodegen` e compila `app/.build/Build/Products/Debug/Correnteza Debug.app`.
 - Build de uso (Release): `./scripts/build.sh uso`
-  Apenas compila `app/.build/Build/Products/Release/Correnteza.app` e desfaz o registro do build de desenvolvimento no LaunchServices para que links `magnet:` e arquivos `.torrent` continuem apontando para `/Applications`. O script nunca instala, substitui ou fecha qualquer app em execução.
+  Compila `app/.build/Build/Products/Release/Correnteza.app` e desfaz o registro do build de desenvolvimento no LaunchServices para que links `magnet:` e arquivos `.torrent` continuem apontando para `/Applications`. O script nunca substitui ou fecha qualquer app em execução.
 - Instalar o app de uso em `/Applications` em um passo:
   `ditto app/.build/Build/Products/Release/Correnteza.app /Applications/Correnteza.app`
-- Testes do motor em Go: `go -C engine test -v ./...`
-- A suite automatizada do app SwiftUI e o script `scripts/test.sh` estao descritos em `docs/a-construir.md`.
+- Suíte completa (motor e app): `./scripts/test.sh`
+  Roda `go -C engine test -race ./...` e os testes unitários do app (`CorrentezaTests`) via `xcodebuild test` com `CORRENTEZA_TEST_DATA_DIR` em pasta temporária isolada.
+- Testes apenas do motor em Go: `go -C engine test -race -v ./...`
 
 ## Branches
 
-- `main` e a branch de homologacao.
-- `producao` aponta para a versao estavel que o Gui usa no dia a dia e avanca somente por fast-forward a partir de um commit ja existente em `main`, em rodadas, quando o Gui pedir.
+- `main` é a branch de homologação.
+- `producao` aponta para a versão estável que o Gui usa no dia a dia e avança somente por fast-forward a partir de um commit já existente em `main`, em rodadas, quando o Gui pedir.
 - Toda tarefa nasce numa branch `tst-<assunto>` criada a partir de `origin/main` (preferencialmente em uma git worktree separada quando o Gui estiver usando o app).
-- Ao concluir, envie a branch `tst-<assunto>` e abra PR com squash para a `main` depois da revisao do Gui.
-- Nunca faca force push. Nunca faca commit direto na `main` ou na `producao`.
+- Ao concluir, envie a branch `tst-<assunto>` e abra PR com squash para a `main` depois da revisão do Gui.
+- Nunca faça force push. Nunca faça commit direto na `main` ou na `producao`.
 
 ## Segredos e escrita
 
-- Segredos, tokens reais, senhas e e-mails pessoais nunca entram em repositorio, commit, log ou relatorio. Use o e-mail anonimo do GitHub (`...@users.noreply.github.com`) nos commits.
-- Documentos, commits, PRs e relatorios seguem portugues do Brasil, no tom de um colega explicando o trabalho.
-- Regras de estilo do Gui: sem travessao, sem a construcao "nao e x, e y" e sem enfileirar tres itens apenas para dar ritmo. Nomes de simbolos e caminhos no codigo permanecem como estao.
+- Segredos, tokens reais, senhas e e-mails pessoais nunca entram em repositório, commit, log ou relatório. Use o e-mail anônimo do GitHub (`...@users.noreply.github.com`) nos commits.
+- Documentos, commits, PRs e relatórios seguem português do Brasil, no tom de um colega explicando o trabalho.
+- Regras de estilo do Gui: sem travessão, sem a construção "não é x, é y" e sem enfileirar três itens apenas para dar ritmo. Nomes de símbolos e caminhos no código permanecem como estão.
 
 ## Leveza
 
-Regra do Gui para todos os projetos: nada consome recurso sem motivo escrito, e a frequencia de atualizacao acompanha a frequencia com que o dado muda de verdade. Quando reduzir consumo custar qualidade perceptivel ao usuario, a sessao mede os dois lados e traz a pergunta no relatorio antes de escolher.
+Regra do Gui para todos os projetos: nada consome recurso sem motivo escrito, e a frequência de atualização acompanha a frequência com que o dado muda de verdade. Quando reduzir consumo custar qualidade perceptível ao usuário, a sessão mede os dois lados e traz a pergunta no relatório antes de escolher.
 
-### Timers e laços em execucao
+### Timers e laços em execução
 
-Todo timer ou laco em segundo plano tem um comentario `// Roda sozinho:` junto ao codigo explicando motivo, frequencia e comportamento com a janela fechada:
+Todo timer ou laço em segundo plano tem um comentário `// Roda sozinho:` junto ao código explicando motivo, frequência e comportamento com a janela fechada:
 
-| Onde | O que faz | Frequencia | Motivo e comportamento com janela fechada |
+| Onde | O que faz | Frequência | Motivo e comportamento com janela fechada |
 |---|---|---|---|
-| `engine/internal/manager/manager.go` (`tickerLoop`) | Calcula velocidades e emite `event: snapshot` | 1 s sob demanda | So roda quando existe cliente inscrito em `mode=full` e pelo menos um torrent ativo (baixando, buscando metadados ou semeando com peers). Com janela fechada ou fila ociosa, fica desligado. |
-| `engine/internal/manager/manager.go` (`scheduleSaveLocked`) | Grava `state.json` de forma atomica | Debounce de 300 ms apos mudanca | Agrupa varios cliques seguidos na selecao de arquivos numa unica gravacao; descarregado de forma sincrona no `Close()`. |
-| `app/Sources/State/TorrentStore.swift` (`streamTask`) | Le stream SSE `mode=full` | Reagindo a eventos do motor (reconexao em 1 s se cair) | Cancelado assim que a janela fecha (`setWindowVisible(false)`). |
-| `app/Sources/State/TorrentStore.swift` (`lifecycleTask`) | Le stream SSE `mode=lifecycle` | Zero envio periodico (reconexao em 2 s se cair) | Aberto com janela fechada apenas enquanto houver download pendente para disparar notificacao nativa quando concluir (`SubscribePieceStateChanges` no motor). Sem download pendente, nenhuma conexao SSE fica aberta. |
-| `app/Sources/Services/EngineManager.swift` (`stopSync` e `handleTermination`) | Espera saida limpa ou backoff de reinicio | Passos de 50 ms ate 3 s no encerramento; 1 a 4 s ate 5 vezes em queda | Executados somente em encerramento pelo menu ou recuperacao de falha inesperada do processo filho. |
+| `engine/internal/manager/manager.go` (`tickerLoop`) | Calcula velocidades e emite `event: snapshot` | 1 s sob demanda | Só roda quando existe cliente inscrito em `mode=full` e pelo menos um torrent ativo (baixando, buscando metadados ou semeando com peers). Com janela fechada ou fila ociosa, fica desligado, e a goroutine antiga sempre sai antes de um novo ticker iniciar. |
+| `engine/internal/manager/manager.go` (`watchCompletion`) | Observa conclusão via `SubscribePieceStateChanges` | Sob demanda por peça concluída | Assina peças apenas enquanto houver inscrito em `mode=lifecycle` ou em `mode=full` sem ticker ativo, conferindo somente o torrent daquela peça sem remontar o snapshot inteiro. Sem ouvintes ou com tudo concluído, nada fica assinado. |
+| `engine/internal/manager/manager.go` (`scheduleSaveLocked`) | Grava `state.json` de forma atômica | Debounce de 300 ms após mudança | Agrupa vários cliques seguidos na seleção de arquivos numa única gravação; descarregado de forma síncrona no `Close()`. |
+| `app/Sources/State/TorrentStore.swift` (`streamTask`) | Lê stream SSE `mode=full` | Reagindo a eventos do motor (reconexão em 1 s se cair) | Cancelado assim que a janela fecha (`setWindowVisible(false)`) ou quando o `EngineManager` entra em `.failed` ou `.stopped`. |
+| `app/Sources/State/TorrentStore.swift` (`lifecycleTask`) | Lê stream SSE `mode=lifecycle` | Zero envio periódico (reconexão em 2 s se cair) | Aberto com janela fechada apenas enquanto houver download pendente para disparar notificação nativa ao concluir. Para automaticamente quando `EngineManager` entra em `.failed` ou `.stopped`, ou quando não há download pendente. |
+| `app/Sources/Services/EngineManager.swift` (`stopSync` e `handleTermination`) | Espera saída limpa ou backoff de reinício | Passos de 50 ms até 3 s no encerramento; 1 a 4 s até 5 vezes em queda | Executados somente em encerramento pelo menu ou recuperação de falha inesperada do processo filho. |
 
-### Alarme de regressao
+### Alarme de regressão
 
-Os numeros abaixo foram medidos apos a Parte 4 no `Correnteza Debug.app`, em quatro cenarios de 3 minutos cada com enxame local em `127.0.0.1`, usando `top` (amostras de 5 s) e `ps`. Servem exclusivamente como alarme de regressao (nunca como meta): aumento acima dessa ordem pede investigacao antes do merge.
+A pegada física (`footprint`) é a medida de memória do app, porque o RSS sozinho inclui páginas compartilhadas pelo sistema. Os números abaixo foram medidos no `Correnteza Debug.app` em cenários de 3 minutos cada com enxame local em `127.0.0.1`, usando `top` (amostras de 5 s), `ps` e `footprint`. Servem exclusivamente como alarme de regressão: aumento acima dessa ordem pede investigação antes do merge.
 
-| Cenario (3 min) | App CPU | App RSS | App wakeups/s | Motor CPU | Motor RSS | Motor wakeups/s |
-|---|---:|---:|---:|---:|---:|---:|
-| (a) Sem torrent, janela fechada | 0,164% | 78,36 MB | 0,261 | 0,131% | 19,02 MB | 1,260 |
-| (b) Sem torrent, janela aberta | 0,008% | 57,14 MB | 0,011 | 0,133% | 19,38 MB | 1,021 |
-| (c) Torrent ativo, janela fechada | 0,000% | 104,70 MB | 0,128 | 0,767% | 50,08 MB | 7,668 |
-| (d) Torrent ativo, janela aberta | 1,900% | 103,20 MB | 0,888 | 0,731% | 40,26 MB | 11,897 |
+Os cenários (a) e (b) vêm da medição inicial da COR-1; os cenários (c) e (d) foram medidos novamente na COR-3 após a correção da assinatura de peças e da troca do ticker.
 
-## Fim de toda sessao
+| Cenário (3 min) | App CPU | App pegada física (`footprint`) | App RSS | App wakeups/s | Motor CPU | Motor RSS | Motor wakeups/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| (a) Sem torrent, janela fechada | 0,164% | n/d | 78,36 MB | 0,261 | 0,131% | 19,02 MB | 1,260 |
+| (b) Sem torrent, janela aberta | 0,008% | n/d | 57,14 MB | 0,011 | 0,133% | 19,38 MB | 1,021 |
+| (c) Torrent ativo, janela fechada | 0,325% | 62,92 MB | 46,24 MB | 0,644 | 0,831% | 37,98 MB | 7,861 |
+| (d) Torrent ativo, janela aberta | 0,922% | 52,59 MB | 95,33 MB | 0,883 | 0,811% | 35,49 MB | 9,589 |
 
-Termine toda sessao com um relatorio curto em portugues contendo a tabela abaixo com enderecos completos e clicaveis:
+## Fim de toda sessão
 
-| O que | Onde ver |
+Termine toda sessão com um relatório curto em português contendo a tabela abaixo com endereços completos e clicáveis:
+
+| O quê | Onde ver |
 |---|---|
-| Descricao do item | Endereco completo e clicavel |
+| Descrição do item | Endereço completo e clicável |
 
 ## .gitignore
 
-Arquivos gerados nao entram no repositorio (`engine/bin/`, `app/.build/`, `app/Correnteza.xcodeproj/` e `app/Resources/correnteza-engine`).
+Arquivos gerados não entram no repositório (`engine/bin/`, `app/.build/`, `app/Correnteza.xcodeproj/` e `app/Resources/correnteza-engine`).
