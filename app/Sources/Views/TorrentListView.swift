@@ -60,13 +60,6 @@ struct TorrentListView: View {
         .frame(maxHeight: .infinity)
         .onChange(of: allIDs) { _, current in
             expanded.formIntersection(current)
-            store.selectedTorrentIDs.formIntersection(current)
-        }
-        .onChange(of: store.selectedFilter) { _, _ in
-            store.selectedTorrentIDs.formIntersection(ids)
-        }
-        .onChange(of: store.searchQuery) { _, _ in
-            store.selectedTorrentIDs.formIntersection(ids)
         }
     }
 
@@ -138,12 +131,12 @@ struct TorrentSelectionBar: View {
             .buttonStyle(WindowButtonStyle(border: WindowColor.secondaryEdge))
 
             Button("Tirar da lista") {
-                apply(to: selection) { await store.remove($0, deleteFiles: false) }
+                apply(to: store.selectedTorrents) { await store.removeSelected($0, deleteFiles: false) }
             }
             .buttonStyle(WindowButtonStyle(border: WindowColor.secondaryEdge))
 
             Button("Apagar com os arquivos") {
-                apply(to: selection) { await store.remove($0, deleteFiles: true) }
+                apply(to: store.selectedTorrents) { await store.removeSelected($0, deleteFiles: true) }
             }
             .buttonStyle(WindowButtonStyle(fill: WindowColor.delete, ink: WindowColor.deleteText,
                                            border: WindowColor.deleteEdge))

@@ -83,3 +83,7 @@ O conceito visual sai do chat e fica em `docs/conceito.md`. Cada sessão aplica 
 - O painel de velocidade edita os limites do modo ativo, normal ou leve.
 - O app usa aparência escura forçada.
 - O evento `returned` marca o torrent na lista e não dispara aviso do macOS.
+
+## 05/12/2026, chat do Correnteza: a seleção acompanha a lista visível
+
+Se um torrent sai das linhas visíveis por filtro, busca, mudança de estado ou remoção, ele também sai da seleção na hora. A barra mostra os itens que sobraram e some quando a seleção fica vazia. As ações em lote só alcançam os selecionados visíveis.

@@ -216,6 +216,92 @@ final class EngineClientTests: XCTestCase {
         XCTAssertTrue(calls.contains { $0.0 == "DELETE" && $0.1 == "/api/v1/torrents/\(addedMag.infoHash)?deleteFiles=true" })
     }
 
+    @MainActor
+    func testPausingInDownloadingExcludesTorrentFromDeletion() async throws {
+        try await assertOnlyVisibleTorrentsAreDeleted(filter: .downloading, status: .downloading,
+                                                      updatedStatus: .paused) { store, hidden in
+            await store.pause(hidden)
+        }
+    }
+
+    @MainActor
+    func testResumingInPausedExcludesTorrentFromDeletion() async throws {
+        try await assertOnlyVisibleTorrentsAreDeleted(filter: .paused, status: .paused,
+                                                      updatedStatus: .downloading) { store, hidden in
+            await store.resume(hidden)
+        }
+    }
+
+    @MainActor
+    func testSearchingExcludesHiddenTorrentFromDeletion() async throws {
+        try await assertOnlyVisibleTorrentsAreDeleted(filter: .all, status: .downloading,
+                                                      updatedStatus: .downloading) { store, _ in
+            store.searchText = "visivel"
+        }
+    }
+
+    @MainActor
+    private func assertOnlyVisibleTorrentsAreDeleted(
+        filter: SidebarFilter, status: TorrentStatus, updatedStatus: TorrentStatus,
+        changeVisibility: (TorrentStore, Torrent) async -> Void
+    ) async throws {
+        let hiddenID = String(repeating: "a", count: 40)
+        let visibleID = String(repeating: "b", count: 40)
+        let hidden = sampleTorrentJSON(infoHash: hiddenID, status: status.rawValue)
+        var visible = sampleTorrentJSON(infoHash: visibleID, status: status.rawValue)
+        visible["name"] = "Visível.iso"
+        var updated = hidden
+        updated["status"] = updatedStatus.rawValue
+        let initialData = try JSONSerialization.data(withJSONObject: ["torrents": [hidden, visible]])
+        let updatedData = try JSONSerialization.data(withJSONObject: updated)
+        let deletions = OSAllocatedUnfairLock<[URL]>(initialState: [])
+        StubURLProtocol.setHandler { request in
+            let url = try XCTUnwrap(request.url)
+            let data: Data
+            switch request.httpMethod {
+            case "DELETE":
+                deletions.withLock { $0.append(url) }
+                data = try JSONEncoder().encode(DeleteTorrentResponse(
+                    deleted: true, infoHash: url.lastPathComponent, deletedFiles: true
+                ))
+            case "POST":
+                data = updatedData
+            default:
+                switch url.lastPathComponent {
+                case "torrents": data = initialData
+                case "settings": data = Data(#"{"defaultSavePath":"/tmp"}"#.utf8)
+                default: data = Data()
+                }
+            }
+            return (try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                  headerFields: ["Content-Type": "application/json"])), data)
+        }
+
+        let store = TorrentStore(session: StubURLProtocol.makeSession())
+        store.connect(baseURL: baseURL, token: token)
+        defer { store.disconnect() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while store.activeStreamMode != .full, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.activeStreamMode, .full)
+        let torrent = try XCTUnwrap(store.torrents.first { $0.id == hiddenID })
+        store.selectedFilter = filter
+        store.selectedTorrentIDs = [hiddenID, visibleID]
+
+        await changeVisibility(store, torrent)
+
+        XCTAssertEqual(store.filteredTorrents.map(\.id), [visibleID])
+        XCTAssertEqual(store.selectedTorrentIDs, [visibleID])
+        await store.removeSelected(torrent, deleteFiles: true)
+        for selected in store.selectedTorrents {
+            await store.removeSelected(selected, deleteFiles: true)
+        }
+        let requests = deletions.withLock { $0 }
+        XCTAssertEqual(requests.map(\.lastPathComponent), [visibleID])
+        XCTAssertEqual(requests.map(\.query), ["deleteFiles=true"])
+    }
+
     func testServerErrorDecoding() async {
         StubURLProtocol.setHandler { req in
             let data = try JSONSerialization.data(withJSONObject: [

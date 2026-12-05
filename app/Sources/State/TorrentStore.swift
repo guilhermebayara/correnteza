@@ -8,13 +8,24 @@ final class TorrentStore {
         didSet {
             let updated = SidebarFilter.counts(in: torrents)
             if counts != updated { counts = updated }
+            if !selectedTorrentIDs.isEmpty, !oldValue.elementsEqual(torrents, by: {
+                $0.id == $1.id && $0.name == $1.name && $0.status == $1.status && $0.returned == $1.returned
+            }) {
+                reconcileSelection()
+            }
         }
     }
     private(set) var counts: [SidebarFilter: Int] = [.all: 0]
-    var selectedFilter: SidebarFilter = .all
+    var selectedFilter: SidebarFilter = .all {
+        didSet { if selectedFilter != oldValue { reconcileSelection() } }
+    }
     var selectedTorrentIDs: Set<String> = []
-    var isSearchAvailable = true
-    var searchText: String = ""
+    var isSearchAvailable = true {
+        didSet { if isSearchAvailable != oldValue { reconcileSelection() } }
+    }
+    var searchText: String = "" {
+        didSet { if isSearchAvailable, searchText != oldValue { reconcileSelection() } }
+    }
     var defaultSavePath: String = ""
     var totalDownloadSpeed: Int64 = 0
     var totalUploadSpeed: Int64 = 0
@@ -73,12 +84,22 @@ final class TorrentStore {
     }
 
     var filteredTorrents: [Torrent] {
-        let filter = selectedFilter
         let query = searchQuery
-        return torrents.filter {
-            filter.matches($0) && (query.isEmpty ||
-                $0.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil)
-        }
+        return torrents.filter { isVisible($0, matching: query) }
+    }
+
+    private func isVisible(_ torrent: Torrent, matching query: String) -> Bool {
+        selectedFilter.matches(torrent) && (query.isEmpty ||
+            torrent.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil)
+    }
+
+    private func reconcileSelection() {
+        guard !selectedTorrentIDs.isEmpty else { return }
+        let query = searchQuery
+        let visibleSelection = Set(torrents.lazy.filter {
+            self.selectedTorrentIDs.contains($0.id) && self.isVisible($0, matching: query)
+        }.map(\.id))
+        if visibleSelection != selectedTorrentIDs { selectedTorrentIDs = visibleSelection }
     }
 
     var selectedTorrents: [Torrent] {
@@ -154,7 +175,7 @@ final class TorrentStore {
                 savePath: (trimmedSave?.isEmpty == false) ? trimmedSave : nil
             )
             upsert(torrent)
-            selectedTorrentIDs = [torrent.id]
+            selectedTorrentIDs = isVisible(torrent, matching: searchQuery) ? [torrent.id] : []
             lastError = nil
             if !isWindowVisible {
                 syncStreamsForVisibility()
@@ -180,7 +201,7 @@ final class TorrentStore {
                 savePath: (trimmedSave?.isEmpty == false) ? trimmedSave : nil
             )
             upsert(torrent)
-            selectedTorrentIDs = [torrent.id]
+            selectedTorrentIDs = isVisible(torrent, matching: searchQuery) ? [torrent.id] : []
             lastError = nil
             if !isWindowVisible {
                 syncStreamsForVisibility()
@@ -220,6 +241,11 @@ final class TorrentStore {
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    func removeSelected(_ torrent: Torrent, deleteFiles: Bool) async {
+        guard selectedTorrentIDs.contains(torrent.id) else { return }
+        await remove(torrent, deleteFiles: deleteFiles)
     }
 
     func remove(_ torrent: Torrent, deleteFiles: Bool) async {

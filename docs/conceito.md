@@ -80,5 +80,6 @@ Painel de velocidade (popover de 290 pt, fundo #1f1e1b, borda #3a3833, raio 12, 
 - Busca: filtra pelo nome do torrent dentro do filtro ativo, sem diferenciar maiúsculas nem acentos. Cmd-F põe o foco na busca.
 - Ordenação no menu Visualizar, "Ordenar por": Mais recentes (padrão, addedAt decrescente), Nome, Tamanho e Velocidade. A escolha fica salva no app.
 - Seleção: caixa de marcar, clique na linha, Cmd-clique e Shift-clique. Cmd-A seleciona os visíveis; Esc limpa.
+- A seleção acompanha as linhas visíveis. Quando um torrent sai da lista, sai da seleção e das ações em lote na hora.
 - Abrir: aparece quando há pelo menos um arquivo selecionado completo. Torrent de um arquivo abre o arquivo; de vários, abre a pasta do torrent. Mostrar no Finder revela o arquivo ou a pasta; se ainda não existem no disco, revela a pasta de destino.
 - returned não dispara aviso do macOS; o app só marca a linha.
