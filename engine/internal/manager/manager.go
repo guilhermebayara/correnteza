@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -64,6 +65,7 @@ type entry struct {
 type Options struct {
 	DefaultSavePath string
 	ListenPort      int
+	TickerInterval  time.Duration
 }
 
 // Manager coordinates the anacrolix/torrent client, persistent state, speed
@@ -82,7 +84,11 @@ type Manager struct {
 
 	saveTimer *time.Timer
 
-	tickerCancel context.CancelFunc
+	tickerCancel         context.CancelFunc
+	tickerStopping       bool
+	tickerInterval       time.Duration
+	activeTickers        atomic.Int32
+	maxConcurrentTickers atomic.Int32
 
 	sseMu                sync.Mutex
 	fullSubscribers      map[chan model.SnapshotEvent]struct{}
@@ -135,6 +141,11 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		return nil, fmt.Errorf("start torrent client: %w", err)
 	}
 
+	interval := opts.TickerInterval
+	if interval <= 0 {
+		interval = 1 * time.Second
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
 		client:               client,
@@ -145,6 +156,7 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		defaultSavePath:      defaultSave,
 		logger:               logger,
 		entries:              make(map[string]*entry),
+		tickerInterval:       interval,
 		fullSubscribers:      make(map[chan model.SnapshotEvent]struct{}),
 		lifecycleSubscribers: make(map[chan model.CompletedEvent]struct{}),
 		ctx:                  ctx,
@@ -187,14 +199,24 @@ func (m *Manager) storageFor(savePath string) storage.ClientImplCloser {
 	})
 }
 
+// ActiveTickers returns the number of currently running ticker goroutines.
+func (m *Manager) ActiveTickers() int32 {
+	return m.activeTickers.Load()
+}
+
+// MaxConcurrentTickers returns the peak number of concurrent ticker goroutines observed.
+func (m *Manager) MaxConcurrentTickers() int32 {
+	return m.maxConcurrentTickers.Load()
+}
+
 // Close flushes pending state, stops background goroutines, and closes the torrent client and DB.
 func (m *Manager) Close() error {
 	m.cancel()
 
 	m.mu.Lock()
 	if m.tickerCancel != nil {
+		m.tickerStopping = true
 		m.tickerCancel()
-		m.tickerCancel = nil
 	}
 	if m.saveTimer != nil {
 		m.saveTimer.Stop()
@@ -237,8 +259,8 @@ func (m *Manager) StopSSE() {
 
 	m.mu.Lock()
 	if m.tickerCancel != nil {
+		m.tickerStopping = true
 		m.tickerCancel()
-		m.tickerCancel = nil
 	}
 	m.mu.Unlock()
 }
@@ -339,11 +361,12 @@ func (m *Manager) syncTickerLocked() {
 		}
 		tCtx, tCancel := context.WithCancel(m.ctx)
 		m.tickerCancel = tCancel
+		m.tickerStopping = false
 		m.wg.Add(1)
 		go m.tickerLoop(tCtx)
-	} else if !shouldRun && m.tickerCancel != nil {
+	} else if !shouldRun && m.tickerCancel != nil && !m.tickerStopping {
+		m.tickerStopping = true
 		m.tickerCancel()
-		m.tickerCancel = nil
 		for _, e := range m.entries {
 			e.downloadSpeed = 0
 			e.uploadSpeed = 0
@@ -355,8 +378,26 @@ func (m *Manager) syncTickerLocked() {
 // mode=full e pelo menos um torrent ativo (baixando, em metadados ou semeando com peers).
 // Com janela fechada ou fila ociosa, o ticker fica desligado.
 func (m *Manager) tickerLoop(ctx context.Context) {
-	defer m.wg.Done()
-	ticker := time.NewTicker(1 * time.Second)
+	cur := m.activeTickers.Add(1)
+	for {
+		prev := m.maxConcurrentTickers.Load()
+		if cur <= prev || m.maxConcurrentTickers.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	defer func() {
+		m.activeTickers.Add(-1)
+		m.mu.Lock()
+		m.tickerCancel = nil
+		m.tickerStopping = false
+		if m.ctx.Err() == nil && m.hasFullSubscribers() && m.hasActiveTorrentsLocked() {
+			m.syncTickerLocked()
+		}
+		m.mu.Unlock()
+		m.wg.Done()
+	}()
+
+	ticker := time.NewTicker(m.tickerInterval)
 	defer ticker.Stop()
 
 	for {
@@ -365,8 +406,15 @@ func (m *Manager) tickerLoop(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			m.mu.Lock()
+			if ctx.Err() != nil {
+				m.mu.Unlock()
+				return
+			}
 			if !m.hasFullSubscribers() || !m.hasActiveTorrentsLocked() {
-				m.syncTickerLocked()
+				for _, e := range m.entries {
+					e.downloadSpeed = 0
+					e.uploadSpeed = 0
+				}
 				m.mu.Unlock()
 				return
 			}
