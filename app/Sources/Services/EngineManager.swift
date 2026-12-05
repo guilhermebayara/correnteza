@@ -115,13 +115,21 @@ final class EngineManager {
             state = .starting
         }
 
-        let proc = Process()
-        proc.executableURL = binaryURL
-        proc.arguments = [
+        let identity = AppIdentity.current
+        var arguments = [
             "--port", "0",
+            "--listen-port", "0",
             "--token", token,
             "--data-dir", dataDir.path,
         ]
+        if let defaultSave = identity.defaultSavePath {
+            try? FileManager.default.createDirectory(at: defaultSave, withIntermediateDirectories: true)
+            arguments.append(contentsOf: ["--default-save-path", defaultSave.path])
+        }
+
+        let proc = Process()
+        proc.executableURL = binaryURL
+        proc.arguments = arguments
 
         let outPipe = Pipe()
         let errPipe = Pipe()
@@ -248,13 +256,7 @@ final class EngineManager {
     }
 
     private func resolveDataDirectory() throws -> URL {
-        let appSupport = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let dir = appSupport.appendingPathComponent("Correnteza", isDirectory: true)
+        let dir = AppIdentity.current.dataDirectory
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

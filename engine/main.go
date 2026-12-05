@@ -22,6 +22,8 @@ func main() {
 	port := flag.Int("port", 8080, "TCP port to listen on 127.0.0.1 (0 for ephemeral)")
 	token := flag.String("token", "", "Bearer token for API authentication (required)")
 	dataDir := flag.String("data-dir", "./data", "Directory for persistent state and cache")
+	defaultSavePath := flag.String("default-save-path", "", "Initial default download folder when no persisted setting exists")
+	listenPort := flag.Int("listen-port", 0, "BitTorrent peer listen port (0 for ephemeral)")
 	flag.Parse()
 
 	// Send all diagnostic logs to stderr so stdout stays strictly reserved
@@ -36,8 +38,15 @@ func main() {
 		logger.Printf("error: invalid --port %d", *port)
 		os.Exit(2)
 	}
+	if *listenPort < 0 || *listenPort > 65535 {
+		logger.Printf("error: invalid --listen-port %d", *listenPort)
+		os.Exit(2)
+	}
 
-	mgr, err := manager.New(*dataDir, logger)
+	mgr, err := manager.NewWithOptions(*dataDir, manager.Options{
+		DefaultSavePath: *defaultSavePath,
+		ListenPort:      *listenPort,
+	}, logger)
 	if err != nil {
 		logger.Printf("error initializing torrent manager: %v", err)
 		os.Exit(1)

@@ -5,7 +5,7 @@ struct CorrentezaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup("Correnteza") {
+        WindowGroup(AppIdentity.current.appName) {
             ContentView()
                 .environment(appDelegate.engineManager)
                 .environment(appDelegate.store)

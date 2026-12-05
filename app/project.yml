@@ -27,9 +27,15 @@ targets:
       path: Correnteza.entitlements
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app
-        PRODUCT_NAME: Correnteza
         INFOPLIST_FILE: Info.plist
         CODE_SIGN_ENTITLEMENTS: Correnteza.entitlements
         COMBINE_HIDPI_IMAGES: YES
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app.debug
+          PRODUCT_NAME: "Correnteza Debug"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG"
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app
+          PRODUCT_NAME: "Correnteza"

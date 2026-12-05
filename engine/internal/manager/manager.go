@@ -79,9 +79,20 @@ type Manager struct {
 	wg     sync.WaitGroup
 }
 
+// Options configures optional Manager behavior at startup.
+type Options struct {
+	DefaultSavePath string
+	ListenPort      int
+}
+
 // New initializes the torrent manager, loads persisted state, and starts the
 // 1-second snapshot ticker.
 func New(dataDir string, logger *log.Logger) (*Manager, error) {
+	return NewWithOptions(dataDir, Options{}, logger)
+}
+
+// NewWithOptions initializes the torrent manager with explicit startup options.
+func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager, error) {
 	if logger == nil {
 		logger = log.New(os.Stderr, "[manager] ", log.LstdFlags)
 	}
@@ -99,10 +110,11 @@ func New(dataDir string, logger *log.Logger) (*Manager, error) {
 		return nil, fmt.Errorf("open piece completion db: %w", err)
 	}
 
-	defaultSave := resolveInitialSavePath(absDataDir)
+	defaultSave := resolveInitialSavePath(absDataDir, opts.DefaultSavePath)
 
 	cfg := torrent.NewDefaultClientConfig()
 	cfg.DataDir = absDataDir
+	cfg.ListenPort = opts.ListenPort
 	cfg.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir:   defaultSave,
 		PieceCompletion: nonClosingPieceCompletion{pc},
@@ -140,7 +152,17 @@ func New(dataDir string, logger *log.Logger) (*Manager, error) {
 	return m, nil
 }
 
-func resolveInitialSavePath(dataDir string) string {
+// LocalPort returns the TCP/UDP port the BitTorrent client is listening on.
+func (m *Manager) LocalPort() int {
+	return m.client.LocalPort()
+}
+
+func resolveInitialSavePath(dataDir, requested string) string {
+	if strings.TrimSpace(requested) != "" {
+		if cleaned, err := validateAndEnsureDir(requested); err == nil {
+			return cleaned
+		}
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		downloads := filepath.Join(home, "Downloads")
 		if err := os.MkdirAll(downloads, 0o755); err == nil {
