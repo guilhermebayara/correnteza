@@ -1008,7 +1008,7 @@ func (m *Manager) sampleTickLocked(now time.Time) bool {
 		sort.Slice(list, func(i, j int) bool {
 			return entryBefore(m.entries[list[i].InfoHash], m.entries[list[j].InfoHash])
 		})
-		m.broadcastPeriodicSnapshot(model.SnapshotEvent{
+		m.broadcastSnapshot(model.SnapshotEvent{
 			Timestamp: now.UTC().Format(time.RFC3339), TotalDownloadSpeed: down, TotalUploadSpeed: up,
 			LifetimeReceivedBytes: rec, LifetimeSentBytes: sent,
 			LatestSpeedSample: m.latestSpeedSampleLocked(), Torrents: list,

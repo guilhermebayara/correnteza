@@ -379,6 +379,8 @@ Server-Sent Events stream with demand-driven emission:
     - `"lifecycle"`: Used when the window is closed and at least one torrent is downloading. Sends zero periodic snapshots; emits `event: completed` when a torrent transitions to `isCompleted == true` and `event: returned` when a torrent reaches `ratio >= 1.0`.
   - Invalid `mode` values return `400 bad_request`.
 
+Se a entrega ao cliente atrasar, snapshots periódicos e discretos consecutivos na fila dão lugar ao mais recente. O snapshot inicial é preservado. As transições são entregues na ordem em que entraram na fila.
+
 - **Response Headers**:
   - `Content-Type: text/event-stream`
   - `Cache-Control: no-cache`
