@@ -67,3 +67,19 @@ O histórico de velocidade usado pelo gráfico dos últimos 10 minutos (600 amos
 O motor usa a `anacrolix/torrent v1.64.0` original, sem cópia nem remendo. O limite mínimo diferente de zero é de 64 KB/s (64.000 B/s).
 
 Cada peer pode pedir um bloco de até 256 KiB de uma vez. Esse tamanho é também o teto dos dados de pedidos alocados por conexão. Assim a troca de limite pode levar até cerca de 5 s para valer também no envio.
+
+## 05/12/2026, Gui: ferramentas do Correnteza
+
+Substitui a decisão de 04/12 sobre Antigravity e Cursor. O Correnteza passa a ser feito no Antigravity, no Cursor e no Codex. O Claude fica fora por enquanto, inclusive na revisão. O teste começa com apps mais simples, planejados no chat. O Claude entra depois no que for para frente.
+
+O conceito visual sai do chat e fica em `docs/conceito.md`. Cada sessão aplica o que está decidido. Decisões de interface ou layout que o conceito não cobre voltam ao chat. A revisão é sempre feita por outra família de modelos em relação à de quem construiu.
+
+## 05/12/2026, chat do Correnteza: lacunas decididas da janela principal
+
+- A lista de arquivos mostra “Primeiro” para marcar prioridade alta. Clicar de novo volta à prioridade normal.
+- A caixa de erro oferece “Tentar de novo” e “Verificar de novo”.
+- O pé da barra lateral mostra apenas o número da porta.
+- A ordenação fica em “Ordenar por”, no menu Visualizar, e a escolha fica salva no app.
+- O painel de velocidade edita os limites do modo ativo, normal ou leve.
+- O app usa aparência escura forçada.
+- O evento `returned` marca o torrent na lista e não dispara aviso do macOS.

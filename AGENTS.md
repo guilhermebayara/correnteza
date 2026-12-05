@@ -9,7 +9,7 @@ Este arquivo vale para qualquer agente e sessão. O `CLAUDE.md` aponta para cá.
 1. Leia `docs/decisoes.md`. O que está registrado lá foi decidido pelo Gui e segue valendo. Se algo parecer errado, traga como pergunta no relatório sem reabrir a decisão por conta própria.
 2. Leia `SPEC.md` quando tocar na API HTTP, nos eventos SSE ou no esquema do `state.json`.
 3. Faça apenas o escopo pedido na sessão.
-4. O Correnteza é feito só no Antigravity e no Cursor, inclusive interface (decisão do Gui em 04/12). Qualquer decisão de interface ou layout novo que a tarefa não pediu interrompe a mudança naquele ponto e volta ao chat como pergunta.
+4. O Correnteza é feito no Antigravity, no Cursor e no Codex (decisão do Gui em 05/12). O conceito visual sai do chat em docs/conceito.md, e a sessão aplica o que está decidido. Decisão de interface ou layout que o conceito não cobre interrompe a mudança naquele ponto e volta ao chat como pergunta.
 
 ## Arquitetura em poucas linhas
 

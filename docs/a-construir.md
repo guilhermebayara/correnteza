@@ -13,3 +13,11 @@ Criar `.githooks/pre-push` (como nos repositórios de referência) bloqueando pu
 ## 3. Marca visual no ícone do Debug
 
 O MVP ainda não tem conjunto de ícones próprio (`AppIcon` no asset catalog). Quando o app ganhar ícone próprio em `app/`, criar uma variante simples para o alvo Debug (por exemplo uma faixa discreta de Debug) para diferenciar os dois ícones no Dock e no Seletor de Aplicativos além do nome `Correnteza Debug`.
+
+## 4. Localizar pasta na caixa de erro (GUI-299)
+
+Adicionar “Localizar pasta” à caixa de erro. A ação precisa de um endpoint para trocar o `savePath` do torrent.
+
+## 5. Porta aberta no rodapé da barra lateral (GUI-300)
+
+Mostrar “Porta aberta no roteador” no pé da barra lateral quando a sessão de rede disponibilizar essa informação.
