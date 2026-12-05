@@ -42,6 +42,7 @@ Do mesmo código saem dois aplicativos que podem rodar ao mesmo tempo sem confli
 - Suíte completa (motor e app): `./scripts/test.sh`
   Roda `go -C engine test -race ./...` e os testes unitários do app (`CorrentezaTests`) via `xcodebuild test` com `CORRENTEZA_TEST_DATA_DIR` em pasta temporária isolada.
 - Testes apenas do motor em Go: `go -C engine test -race -v ./...`
+- Prévia isolada da janela: `./scripts/previa.sh` compila e abre o Debug com um enxame local descartado ao sair. Use `./scripts/previa.sh --vazia` para abrir com a fila vazia.
 
 ## Branches
 
