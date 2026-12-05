@@ -59,11 +59,13 @@ struct ContentView: View {
         .frame(minWidth: 420, minHeight: 480)
         .background(WindowColor.content)
         .overlay {
-            Rectangle().strokeBorder(WindowColor.edge, lineWidth: 1).allowsHitTesting(false)
+            Rectangle()
+                .strokeBorder(WindowColor.edge, lineWidth: 1)
+                .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
         }
         .foregroundStyle(WindowColor.text)
         .preferredColorScheme(.dark)
-        .toolbarBackground(.hidden, for: .windowToolbar)
         .sheet(isPresented: $isAddMagnetPresented) {
             AddMagnetSheet(defaultSavePath: store.defaultSavePath) { uri, savePath in
                 Task { await store.addMagnet(uri: uri, savePath: savePath) }
