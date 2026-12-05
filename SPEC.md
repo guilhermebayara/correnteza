@@ -243,7 +243,9 @@ Returns current engine settings.
 
 ### `PATCH /api/v1/settings`
 
-Updates engine settings partially (any subset of fields), applies rate limits immediately without restart, and persists to `state.json`. Limits are in bytes/second (`0` = unlimited).
+Atualiza os campos enviados e grava as configurações em `state.json`. Os limites normais e do modo leve usam bytes por segundo. O motor arredonda qualquer valor de 1 a 63.999 B/s para 64.000 B/s (64 KB/s). O valor `0` significa sem limite.
+
+A resposta já contém os valores arredondados. O motor muda os limites sem reiniciar o cliente e mantém os torrents carregados. Mudar um limite ou ligar ou desligar o modo leve pode levar até cerca de 5 s para surtir efeito na transferência, enquanto as esperas já agendadas terminam.
 
 - **Request Body**:
 ```json
@@ -421,6 +423,8 @@ data: {"infoHash":"0123456789abcdef0123456789abcdef01234567","name":"ubuntu-24.0
 ## 6. Disk Persistence (`<data-dir>/state.json`)
 
 O motor grava a fila de forma atômica, trocando `state.json.tmp` por `state.json`. O debounce de 300 ms agrupa inclusões, pausas e retomadas, além de mudanças na seleção de arquivos, na prioridade, nos metadados, em `returned` e nas configurações. Uma remoção confirmada grava a saída da fila e o acumulado na mesma troca de arquivo, antes de apagar o cache do torrent. A gravação periódica dos contadores ocorre no máximo uma vez a cada 5 minutos. Se o amostrador parar com bytes pendentes, o motor aguarda o próximo prazo para gravá-los. O encerramento grava o estado de forma síncrona.
+
+Na abertura, o motor corrige limites salvos entre 1 e 63.999 B/s para 64.000 B/s e agenda a gravação da correção. Valores iguais a zero continuam sem limite.
 
 ```json
 {

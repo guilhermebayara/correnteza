@@ -61,3 +61,9 @@ O `Correnteza Debug` continua declarando os tipos `magnet:` e `.torrent` em seu 
 ## 05/12/2026, Gui: histórico de velocidade de 10 minutos no motor
 
 O histórico de velocidade usado pelo gráfico dos últimos 10 minutos (600 amostras de 1 segundo) fica no próprio motor em Go, usando um anel de tamanho fixo na memória. A amostragem roda em um laço único com ou sem janela aberta sempre que houver transferência em curso (torrent baixando, obtendo metadados ou semeando com conexões), garantindo o gráfico preenchido ao abrir a janela e preparando a leitura de velocidade no ícone do Dock. Os snapshots de SSE continuam sendo montados e enviados apenas quando há cliente inscrito em `mode=full`. Quando houver apenas semeadura com conexões e velocidade zerada por 60 segundos seguidos, o laço desliga e arma uma verificação atômica nas leituras e gravações do storage para religar de imediato na próxima transferência sem gastar recursos enquanto ocioso.
+
+## 05/12/2026, Gui
+
+O motor usa a `anacrolix/torrent v1.64.0` original, sem cópia nem remendo. O limite mínimo diferente de zero é de 64 KB/s (64.000 B/s).
+
+Cada peer pode pedir um bloco de até 256 KiB de uma vez. Esse tamanho é também o teto dos dados de pedidos alocados por conexão. Assim a troca de limite pode levar até cerca de 5 s para valer também no envio.
