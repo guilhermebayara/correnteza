@@ -466,3 +466,225 @@ func TestPersistListenPort(t *testing.T) {
 		t.Fatalf("expected Debug state.json listenPort=0/omitted, got %d", persistedDebug.ListenPort)
 	}
 }
+
+func startLocalSeeder(t *testing.T, fileName string, payload []byte) (*torrent.Client, *httptest.Server, []byte) {
+	t.Helper()
+	seederDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(seederDir, fileName), payload, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DataDir = t.TempDir()
+	cfg.ListenHost = func(string) string { return "127.0.0.1" }
+	cfg.ListenPort = 0
+	cfg.NoDHT = true
+	cfg.NoDefaultPortForwarding = true
+	cfg.DisableIPv6 = true
+	cfg.Seed = true
+	cfg.DefaultStorage = storage.NewFile(seederDir)
+	cl, err := torrent.NewClient(cfg)
+	if err != nil {
+		t.Fatalf("seeder NewClient: %v", err)
+	}
+	t.Cleanup(func() { cl.Close() })
+
+	seederPort := cl.LocalPort()
+	tracker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		compact := make([]byte, 6)
+		copy(compact[:4], net.ParseIP("127.0.0.1").To4())
+		binary.BigEndian.PutUint16(compact[4:6], uint16(seederPort))
+		b, _ := bencode.Marshal(map[string]any{
+			"interval": 1,
+			"peers":    string(compact),
+		})
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(tracker.Close)
+
+	rawTorrent := buildTestTorrent(t, fileName, tracker.URL+"/announce", payload)
+	mi, err := metainfo.Load(bytes.NewReader(rawTorrent))
+	if err != nil {
+		t.Fatalf("metainfo.Load: %v", err)
+	}
+	st, err := cl.AddTorrent(mi)
+	if err != nil {
+		t.Fatalf("seeder AddTorrent: %v", err)
+	}
+	<-st.GotInfo()
+	st.VerifyData()
+	return cl, tracker, rawTorrent
+}
+
+func TestTransferCountersAccumulateAcrossRestarts(t *testing.T) {
+	payload := make([]byte, 64*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	_, _, rawTorrent := startLocalSeeder(t, "counters.bin", payload)
+
+	dataDir := t.TempDir()
+	saveDir := t.TempDir()
+	logger := log.New(io.Discard, "", 0)
+
+	mgr1, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  20 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("mgr1: %v", err)
+	}
+
+	added, err := mgr1.AddTorrentBytes(rawTorrent, saveDir, false)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mgr1.GetTorrent(added.InfoHash)
+		return err == nil && got.IsCompleted && got.ReceivedBytes >= int64(len(payload))
+	}) {
+		got, _ := mgr1.GetTorrent(added.InfoHash)
+		mgr1.Close()
+		t.Fatalf("timed out waiting for download completion, got=%+v", got)
+	}
+
+	beforeRestart, _ := mgr1.GetTorrent(added.InfoHash)
+	if err := mgr1.Close(); err != nil {
+		t.Fatalf("mgr1.Close: %v", err)
+	}
+
+	// Reopen and attach a leecher so mgr2 uploads to it on top of persisted counters.
+	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  20 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("mgr2: %v", err)
+	}
+	defer mgr2.Close()
+
+	restored, err := mgr2.GetTorrent(added.InfoHash)
+	if err != nil {
+		t.Fatalf("GetTorrent after restart: %v", err)
+	}
+	if restored.ReceivedBytes != beforeRestart.ReceivedBytes {
+		t.Fatalf("receivedBytes across restart = %d, want %d", restored.ReceivedBytes, beforeRestart.ReceivedBytes)
+	}
+
+	// Leecher downloads from mgr2 so sentBytes increases on top of persisted base.
+	leechDir := t.TempDir()
+	leechCfg := torrent.NewDefaultClientConfig()
+	leechCfg.DataDir = t.TempDir()
+	leechCfg.ListenHost = func(string) string { return "127.0.0.1" }
+	leechCfg.ListenPort = 0
+	leechCfg.NoDHT = true
+	leechCfg.NoDefaultPortForwarding = true
+	leechCfg.DisableIPv6 = true
+	leechCfg.DefaultStorage = storage.NewFile(leechDir)
+	leechClient, err := torrent.NewClient(leechCfg)
+	if err != nil {
+		t.Fatalf("leechClient: %v", err)
+	}
+	defer leechClient.Close()
+
+	mi, _ := metainfo.Load(bytes.NewReader(rawTorrent))
+	lt, err := leechClient.AddTorrent(mi)
+	if err != nil {
+		t.Fatalf("leecher AddTorrent: %v", err)
+	}
+	<-lt.GotInfo()
+	lt.AddPeers([]torrent.PeerInfo{{Addr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: mgr2.LocalPort()}}})
+	lt.DownloadAll()
+
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mgr2.GetTorrent(added.InfoHash)
+		return err == nil && got.SentBytes >= beforeRestart.SentBytes+int64(len(payload)) && got.Ratio >= 1.0
+	}) {
+		got, _ := mgr2.GetTorrent(added.InfoHash)
+		t.Fatalf("timed out waiting for upload counters and ratio >= 1.0, got=%+v", got)
+	}
+}
+
+func TestRatioWithPreexistingFilesAndZeroReceived(t *testing.T) {
+	payload := make([]byte, 32*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	const fileName = "preexisting.bin"
+	rawTorrent := buildTestTorrent(t, fileName, "", payload)
+
+	saveDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(saveDir, fileName), payload, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	dataDir := t.TempDir()
+	// Pre-populate piece-completion.db using a raw client so mgr sees preexisting completed data on disk with receivedBytes == 0.
+	preCfg := torrent.NewDefaultClientConfig()
+	preCfg.DataDir = dataDir
+	preCfg.ListenPort = 0
+	preCfg.NoDHT = true
+	preCfg.NoDefaultPortForwarding = true
+	preCfg.DisableIPv6 = true
+	preCfg.DefaultStorage = storage.NewFile(saveDir)
+	preClient, err := torrent.NewClient(preCfg)
+	if err != nil {
+		t.Fatalf("preClient: %v", err)
+	}
+	mi, _ := metainfo.Load(bytes.NewReader(rawTorrent))
+	pt, err := preClient.AddTorrent(mi)
+	if err != nil {
+		preClient.Close()
+		t.Fatalf("preClient AddTorrent: %v", err)
+	}
+	<-pt.GotInfo()
+	pt.VerifyData()
+	preClient.Close()
+
+	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  20 * time.Millisecond,
+	}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+	defer mgr.Close()
+
+	added, err := mgr.AddTorrentBytes(rawTorrent, saveDir, false)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+	if added.ReceivedBytes != 0 || added.DownloadedBytes != int64(len(payload)) {
+		t.Fatalf("expected received=0 downloaded=%d, got received=%d downloaded=%d", len(payload), added.ReceivedBytes, added.DownloadedBytes)
+	}
+
+	// Leecher downloads from mgr so sentBytes grows while receivedBytes remains 0.
+	leechCfg := torrent.NewDefaultClientConfig()
+	leechCfg.DataDir = t.TempDir()
+	leechCfg.ListenHost = func(string) string { return "127.0.0.1" }
+	leechCfg.ListenPort = 0
+	leechCfg.NoDHT = true
+	leechCfg.NoDefaultPortForwarding = true
+	leechCfg.DisableIPv6 = true
+	leechCfg.DefaultStorage = storage.NewFile(t.TempDir())
+	leechClient, err := torrent.NewClient(leechCfg)
+	if err != nil {
+		t.Fatalf("leechClient: %v", err)
+	}
+	defer leechClient.Close()
+
+	lt, err := leechClient.AddTorrent(mi)
+	if err != nil {
+		t.Fatalf("leechClient AddTorrent: %v", err)
+	}
+	<-lt.GotInfo()
+	lt.AddPeers([]torrent.PeerInfo{{Addr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: mgr.LocalPort()}}})
+	lt.DownloadAll()
+
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mgr.GetTorrent(added.InfoHash)
+		return err == nil && got.SentBytes >= int64(len(payload)) && got.Ratio >= 1.0 && got.ReceivedBytes == 0
+	}) {
+		got, _ := mgr.GetTorrent(added.InfoHash)
+		t.Fatalf("expected meaningful ratio with receivedBytes=0, got=%+v", got)
+	}
+}

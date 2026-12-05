@@ -35,6 +35,9 @@ type Torrent struct {
 	Progress        float64       `json:"progress"`
 	TotalBytes      int64         `json:"totalBytes"`
 	DownloadedBytes int64         `json:"downloadedBytes"`
+	ReceivedBytes   int64         `json:"receivedBytes"`
+	SentBytes       int64         `json:"sentBytes"`
+	Ratio           float64       `json:"ratio"`
 	DownloadSpeed   int64         `json:"downloadSpeed"`
 	UploadSpeed     int64         `json:"uploadSpeed"`
 	ETASeconds      *int64        `json:"etaSeconds"`
@@ -125,6 +128,8 @@ type PersistedTorrent struct {
 	Paused         bool         `json:"paused"`
 	AddedAt        time.Time    `json:"addedAt"`
 	SelectedFiles  map[int]bool `json:"selectedFiles,omitempty"`
+	ReceivedBytes  int64        `json:"receivedBytes,omitempty"`
+	SentBytes      int64        `json:"sentBytes,omitempty"`
 }
 
 // PersistedState is the root JSON schema for <data-dir>/state.json.

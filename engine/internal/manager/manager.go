@@ -32,9 +32,10 @@ var (
 )
 
 const (
-	stateSaveDebounce  = 300 * time.Millisecond
-	minFixedListenPort = 49152
-	maxFixedListenPort = 65535
+	stateSaveDebounce    = 300 * time.Millisecond
+	counterFlushInterval = 5 * time.Minute
+	minFixedListenPort   = 49152
+	maxFixedListenPort   = 65535
 )
 
 // nonClosingPieceCompletion prevents per-torrent storage instances from closing
@@ -58,6 +59,9 @@ type entry struct {
 	addedAt       time.Time
 	selectedFiles map[int]bool
 
+	baseReceivedBytes int64
+	baseSentBytes     int64
+
 	lastReadBytes    int64
 	lastWrittenBytes int64
 	lastSampleAt     time.Time
@@ -69,10 +73,11 @@ type entry struct {
 
 // Options configures optional Manager behavior at startup.
 type Options struct {
-	DefaultSavePath   string
-	ListenPort        int
-	PersistListenPort bool
-	TickerInterval    time.Duration
+	DefaultSavePath      string
+	ListenPort           int
+	PersistListenPort    bool
+	TickerInterval       time.Duration
+	CounterFlushInterval time.Duration
 }
 
 // Manager coordinates the anacrolix/torrent client, persistent state, speed
@@ -91,7 +96,10 @@ type Manager struct {
 
 	entries map[string]*entry
 
-	saveTimer *time.Timer
+	saveTimer              *time.Timer
+	counterFlushInterval   time.Duration
+	lastCounterSaveAt      time.Time
+	lastSavedTotalTransfer int64
 
 	tickerCancel         context.CancelFunc
 	tickerStopping       bool
@@ -147,6 +155,10 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 	if interval <= 0 {
 		interval = 1 * time.Second
 	}
+	flushInterval := opts.CounterFlushInterval
+	if flushInterval <= 0 {
+		flushInterval = counterFlushInterval
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
@@ -160,6 +172,8 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		listenPort:           persistedPort,
 		logger:               logger,
 		entries:              make(map[string]*entry),
+		counterFlushInterval: flushInterval,
+		lastCounterSaveAt:    time.Now(),
 		tickerInterval:       interval,
 		fullSubscribers:      make(map[chan model.SnapshotEvent]struct{}),
 		lifecycleSubscribers: make(map[chan model.CompletedEvent]struct{}),
@@ -592,6 +606,7 @@ func (m *Manager) tickerLoop(ctx context.Context) {
 				return
 			}
 			snap := m.sampleAndBuildSnapshotLocked(now, true)
+			m.maybeFlushCountersLocked(now)
 			m.mu.Unlock()
 			m.broadcastSnapshot(snap)
 		}
@@ -807,7 +822,7 @@ func (m *Manager) AddMagnet(uri, savePath string, paused bool) (model.Torrent, e
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, time.Now().UTC(), true)
+	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, 0, 0, time.Now().UTC(), true)
 }
 
 // AddTorrentBytes adds a torrent from raw .torrent file bytes.
@@ -820,7 +835,7 @@ func (m *Manager) AddTorrentBytes(data []byte, savePath string, paused bool) (mo
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	return m.addSpec(spec, "", data, savePath, paused, nil, time.Now().UTC(), true)
+	return m.addSpec(spec, "", data, savePath, paused, nil, 0, 0, time.Now().UTC(), true)
 }
 
 func (m *Manager) addSpec(
@@ -830,6 +845,8 @@ func (m *Manager) addSpec(
 	savePath string,
 	paused bool,
 	selectedFiles map[int]bool,
+	baseReceivedBytes int64,
+	baseSentBytes int64,
 	addedAt time.Time,
 	persist bool,
 ) (model.Torrent, error) {
@@ -881,17 +898,19 @@ func (m *Manager) addSpec(
 	}
 
 	e := &entry{
-		t:             t,
-		infoHash:      ih,
-		name:          name,
-		magnetURI:     magnetURI,
-		hasTorrent:    hasTorrentFile,
-		savePath:      cleanedDir,
-		paused:        paused,
-		addedAt:       addedAt,
-		selectedFiles: copySelectedMap(selectedFiles),
-		lastSampleAt:  time.Now(),
-		cancelWait:    cancelWait,
+		t:                 t,
+		infoHash:          ih,
+		name:              name,
+		magnetURI:         magnetURI,
+		hasTorrent:        hasTorrentFile,
+		savePath:          cleanedDir,
+		paused:            paused,
+		addedAt:           addedAt,
+		selectedFiles:     copySelectedMap(selectedFiles),
+		baseReceivedBytes: baseReceivedBytes,
+		baseSentBytes:     baseSentBytes,
+		lastSampleAt:      time.Now(),
+		cancelWait:        cancelWait,
 	}
 
 	m.entries[ih] = e
@@ -1334,6 +1353,9 @@ func buildTorrentModel(e *entry) model.Torrent {
 		upSpeed = 0
 	}
 
+	receivedBytes, sentBytes := entryTransferTotals(e, stats)
+	ratio := computeTorrentRatio(sentBytes, receivedBytes, downloadedBytes)
+
 	return model.Torrent{
 		InfoHash:        e.infoHash,
 		Name:            name,
@@ -1342,6 +1364,9 @@ func buildTorrentModel(e *entry) model.Torrent {
 		Progress:        progress,
 		TotalBytes:      totalBytes,
 		DownloadedBytes: downloadedBytes,
+		ReceivedBytes:   receivedBytes,
+		SentBytes:       sentBytes,
+		Ratio:           ratio,
 		DownloadSpeed:   downSpeed,
 		UploadSpeed:     upSpeed,
 		ETASeconds:      eta,
@@ -1391,9 +1416,52 @@ func (m *Manager) scheduleSaveLocked() {
 	})
 }
 
+func entryTransferTotals(e *entry, stats torrent.TorrentStats) (received, sent int64) {
+	sessionRec := stats.BytesReadUsefulData.Int64()
+	if sessionRec < 0 {
+		sessionRec = 0
+	}
+	sessionSent := stats.BytesWrittenData.Int64()
+	if sessionSent < 0 {
+		sessionSent = 0
+	}
+	return e.baseReceivedBytes + sessionRec, e.baseSentBytes + sessionSent
+}
+
+func computeTorrentRatio(sentBytes, receivedBytes, downloadedBytes int64) float64 {
+	denom := max(receivedBytes, downloadedBytes)
+	if denom <= 0 {
+		return 0
+	}
+	return float64(sentBytes) / float64(denom)
+}
+
+func (m *Manager) maybeFlushCountersLocked(now time.Time) {
+	if m.saveTimer != nil || m.counterFlushInterval <= 0 {
+		return
+	}
+	if now.Sub(m.lastCounterSaveAt) < m.counterFlushInterval {
+		return
+	}
+	var totalTransfer int64
+	for _, e := range m.entries {
+		rec, sent := entryTransferTotals(e, e.t.Stats())
+		totalTransfer += rec + sent
+	}
+	if totalTransfer == m.lastSavedTotalTransfer {
+		return
+	}
+	if err := m.saveStateLocked(); err != nil {
+		m.logger.Printf("warning: failed periodic counter flush: %v", err)
+	}
+}
+
 func (m *Manager) saveStateLocked() error {
 	torrents := make([]model.PersistedTorrent, 0, len(m.entries))
+	var totalTransfer int64
 	for _, e := range m.entries {
+		rec, sent := entryTransferTotals(e, e.t.Stats())
+		totalTransfer += rec + sent
 		torrents = append(torrents, model.PersistedTorrent{
 			InfoHash:       e.infoHash,
 			Name:           e.name,
@@ -1403,6 +1471,8 @@ func (m *Manager) saveStateLocked() error {
 			Paused:         e.paused,
 			AddedAt:        e.addedAt,
 			SelectedFiles:  copySelectedMap(e.selectedFiles),
+			ReceivedBytes:  rec,
+			SentBytes:      sent,
 		})
 	}
 	sort.Slice(torrents, func(i, j int) bool {
@@ -1427,7 +1497,12 @@ func (m *Manager) saveStateLocked() error {
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, m.statePath)
+	if err := os.Rename(tmp, m.statePath); err != nil {
+		return err
+	}
+	m.lastCounterSaveAt = time.Now()
+	m.lastSavedTotalTransfer = totalTransfer
+	return nil
 }
 
 func (m *Manager) loadState() error {
@@ -1500,6 +1575,8 @@ func (m *Manager) restoreTorrent(pt model.PersistedTorrent) error {
 		pt.SavePath,
 		pt.Paused,
 		pt.SelectedFiles,
+		pt.ReceivedBytes,
+		pt.SentBytes,
 		addedAt,
 		false,
 	)
