@@ -45,6 +45,7 @@ final class TorrentStore {
     private var client: EngineClient?
     @ObservationIgnored private var history = SpeedHistory()
     @ObservationIgnored private var lastSpeedSample: SpeedSample?
+    private var bootstrapTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
     private var lifecycleTask: Task<Void, Never>?
@@ -57,11 +58,13 @@ final class TorrentStore {
 
     init(
         session: URLSession = .shared,
+        windowVisible: Bool = true,
         completionNotifier: @escaping @MainActor (String, String) -> Void = { name, infoHash in
             NotificationManager.shared.notifyDownloadCompleted(torrentName: name, infoHash: infoHash)
         }
     ) {
         self.session = session
+        self.isWindowVisible = windowVisible
         self.completionNotifier = completionNotifier
     }
 
@@ -100,7 +103,7 @@ final class TorrentStore {
         lastSpeedSample = nil
         // Roda sozinho: busca estado inicial e mantem stream SSE adequado a visibilidade da janela.
         // Com janela fechada, fecha mode=full e usa mode=lifecycle apenas se houver download ativo.
-        streamTask = Task { [weak self] in
+        bootstrapTask = Task { [weak self] in
             await self?.bootstrapAndSync(client: newClient)
         }
     }
@@ -286,10 +289,12 @@ final class TorrentStore {
         }
 
         guard !Task.isCancelled else { return }
+        bootstrapTask = nil
         syncStreamsForVisibility()
     }
 
     private func syncStreamsForVisibility() {
+        guard bootstrapTask == nil else { return }
         guard isEngineAvailable, let client else {
             cancelStreams()
             return
@@ -405,6 +410,8 @@ final class TorrentStore {
     }
 
     private func cancelStreams() {
+        bootstrapTask?.cancel()
+        bootstrapTask = nil
         historyTask?.cancel()
         historyTask = nil
         streamTask?.cancel()

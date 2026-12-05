@@ -4,7 +4,7 @@ import Foundation
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let engineManager = EngineManager()
-    let store = TorrentStore()
+    let store = TorrentStore(windowVisible: false)
     private var openMainWindowHandler: (@MainActor () -> Void)?
 
     func registerOpenMainWindow(_ handler: @escaping @MainActor () -> Void) {

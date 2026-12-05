@@ -77,7 +77,6 @@ struct ContentView: View {
             Text(store.lastError ?? "")
         }
         .onAppear {
-            store.setWindowVisible(true)
             onRegisterOpenWindow { openWindow(id: "main") }
         }
         .background {
@@ -221,6 +220,7 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: ObserverView, coordinator: Coordinator) {
+        view.onWindowChange = nil
         coordinator.detach()
     }
 
@@ -240,8 +240,9 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
         var onKey: @MainActor (NSEvent) -> Bool
         private var keyMonitor: Any?
         private var closeObserver: NSObjectProtocol?
-        private var openObserver: NSObjectProtocol?
+        private var openObservers: [NSObjectProtocol] = []
         private weak var observedWindow: NSWindow?
+        private var reportedVisible = false
 
         init(onVisible: @escaping @MainActor () -> Void, onClose: @escaping @MainActor () -> Void,
              onKey: @escaping @MainActor (NSEvent) -> Bool) {
@@ -251,38 +252,45 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
         }
 
         func attach(to window: NSWindow?) {
-            guard let window, window !== observedWindow else { return }
+            guard window !== observedWindow else { return }
             detach()
             observedWindow = window
+            guard let window else { return }
             window.appearance = NSAppearance(named: .darkAqua)
             window.titlebarAppearsTransparent = true
             window.titlebarSeparatorStyle = .none
             window.backgroundColor = NSColor(srgbRed: 21 / 255, green: 20 / 255, blue: 19 / 255, alpha: 1)
             window.isMovableByWindowBackground = true
-            onVisible()
-            startKeyMonitor()
+            reportVisible()
 
-            closeObserver = NotificationCenter.default.addObserver(
+            let center = NotificationCenter.default
+            closeObserver = center.addObserver(
                 forName: NSWindow.willCloseNotification,
                 object: window,
                 queue: .main
             ) { [weak self] _ in
-                Task { @MainActor in
-                    self?.stopKeyMonitor()
-                    self?.onClose()
-                }
+                MainActor.assumeIsolated { self?.reportClosed() }
             }
 
-            openObserver = NotificationCenter.default.addObserver(
-                forName: NSWindow.didBecomeKeyNotification,
-                object: window,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    self?.startKeyMonitor()
-                    self?.onVisible()
+            openObservers = [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification].map { name in
+                center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.reportVisible() }
                 }
             }
+        }
+
+        private func reportVisible() {
+            guard !reportedVisible, observedWindow?.isVisible == true else { return }
+            reportedVisible = true
+            startKeyMonitor()
+            onVisible()
+        }
+
+        private func reportClosed() {
+            guard reportedVisible else { return }
+            reportedVisible = false
+            stopKeyMonitor()
+            onClose()
         }
 
         private func startKeyMonitor() {
@@ -304,10 +312,11 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(closeObserver)
                 self.closeObserver = nil
             }
-            if let openObserver {
-                NotificationCenter.default.removeObserver(openObserver)
-                self.openObserver = nil
-            }
+            let center = NotificationCenter.default
+            openObservers.forEach { center.removeObserver($0) }
+            openObservers.removeAll()
+            reportClosed()
+            observedWindow = nil
         }
     }
 }
