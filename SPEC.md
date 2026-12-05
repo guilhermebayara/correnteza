@@ -169,7 +169,7 @@ Field definitions:
 - `completedBytes` (`int64`): Completed bytes for this file.
 - `progress` (`float64`): `0.0` to `1.0` (`1.0` if `length == 0`).
 - `selected` (`bool`): Whether this file is selected for download.
-- `priority` (`string`): `"normal" | "high"`. Unselected files always stay at `PiecePriorityNone` regardless of `priority`.
+- `priority` (`string`) admite `"normal"` e `"high"`. Um arquivo desmarcado fica com `PiecePriorityNone`. Uma peça compartilhada segue a maior prioridade dos arquivos selecionados que atende. O motor baixa a peça inteira e pode gravar a parte que corresponde a um arquivo desmarcado no `.part` desse arquivo.
 
 ### `SpeedSample`
 
@@ -209,7 +209,7 @@ Returns cumulative lifetime transfer totals (current torrents plus archived tota
 
 ### `GET /api/v1/speed-history`
 
-Returns up to the last 600 1-second aggregate speed samples held in memory, ordered oldest first.
+Retorna até 600 amostras agregadas de velocidade em memória, da mais antiga para a mais recente. O amostrador registra em intervalos de um segundo enquanto há trabalho. Quando o laço para por ociosidade, o intervalo aparece como um salto entre os instantes das amostras adjacentes, sem preencher a lacuna com amostras artificiais.
 
 - **Response `200 OK`**:
 ```json
@@ -420,19 +420,14 @@ data: {"infoHash":"0123456789abcdef0123456789abcdef01234567","name":"ubuntu-24.0
 
 ## 6. Disk Persistence (`<data-dir>/state.json`)
 
-The engine persists queue state atomically (`state.json.tmp` -> `state.json`) whenever torrents are added, paused, resumed, removed, updated (file selection, priority, metadata resolved, or marked `returned`), or settings change (coalesced with a 300 ms debounce timer), at most once every 5 minutes while transfer counters change, and synchronously on shutdown.
+O motor grava a fila de forma atômica, trocando `state.json.tmp` por `state.json`. O debounce de 300 ms agrupa inclusões, pausas e retomadas, além de mudanças na seleção de arquivos, na prioridade, nos metadados, em `returned` e nas configurações. Uma remoção confirmada grava a saída da fila e o acumulado na mesma troca de arquivo, antes de apagar o cache do torrent. A gravação periódica dos contadores ocorre no máximo uma vez a cada 5 minutos. Se o amostrador parar com bytes pendentes, o motor aguarda o próximo prazo para gravá-los. O encerramento grava o estado de forma síncrona.
 
 ```json
 {
   "defaultSavePath": "/Users/alice/Downloads",
   "listenPort": 54321,
-  "downloadLimit": 0,
-  "uploadLimit": 0,
-  "lightMode": false,
   "lightDownloadLimit": 1000000,
   "lightUploadLimit": 200000,
-  "archivedReceivedBytes": 0,
-  "archivedSentBytes": 0,
   "torrents": [
     {
       "infoHash": "0123456789abcdef0123456789abcdef01234567",
@@ -449,11 +444,17 @@ The engine persists queue state atomically (`state.json.tmp` -> `state.json`) wh
         "0": "normal"
       },
       "receivedBytes": 2602469135,
-      "sentBytes": 52428800,
-      "returned": false
+      "sentBytes": 2602469135,
+      "returned": true,
+      "returnedAt": "2026-12-05T15:00:00Z"
     }
   ]
 }
 ```
 
-When `hasTorrentFile` is `true` (either uploaded as `.torrent` or resolved from a magnet link), the raw metainfo is cached at `<data-dir>/torrents/<infoHash>.torrent` so restarts restore immediately without waiting for DHT/peer metadata lookup.
+Campos omitidos quando não têm valor:
+
+- Na raiz, `listenPort` aparece quando há porta fixa salva. `downloadLimit`, `uploadLimit`, `archivedReceivedBytes` e `archivedSentBytes` aparecem quando são diferentes de zero. `lightMode` aparece quando está ativo. Arquivos de versões anteriores podem omitir `lightDownloadLimit` e `lightUploadLimit`; nesse caso o motor usa os padrões. Uma gravação atual guarda ambos, inclusive quando valem zero.
+- Em cada torrent, `magnetUri` aparece quando há um link. `selectedFiles` e `filePriorities` aparecem quando os mapas têm entradas. `receivedBytes` e `sentBytes` aparecem quando diferentes de zero. `returned` aparece quando verdadeiro, e `returnedAt` quando existe um instante registrado. Um estado antigo pode ter `returned` sem `returnedAt`.
+
+Quando `hasTorrentFile` é verdadeiro, o cache em `<data-dir>/torrents/<infoHash>.torrent` guarda os metadados do arquivo importado ou do magnet resolvido. O motor restaura esses torrents sem esperar uma nova busca de metadados.
