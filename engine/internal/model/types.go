@@ -46,12 +46,20 @@ type Torrent struct {
 	Files           []TorrentFile `json:"files"`
 }
 
-// SnapshotEvent is emitted every 1 second over SSE (/api/v1/events).
+// SnapshotEvent is emitted over SSE (/api/v1/events?mode=full) on connect,
+// on state changes, and every 1 second while at least one torrent is active.
 type SnapshotEvent struct {
 	Timestamp          string    `json:"timestamp"`
 	TotalDownloadSpeed int64     `json:"totalDownloadSpeed"`
 	TotalUploadSpeed   int64     `json:"totalUploadSpeed"`
 	Torrents           []Torrent `json:"torrents"`
+}
+
+// CompletedEvent is emitted over SSE (/api/v1/events?mode=lifecycle) when a
+// torrent finishes downloading.
+type CompletedEvent struct {
+	InfoHash string `json:"infoHash"`
+	Name     string `json:"name"`
 }
 
 // HealthResponse is returned by GET /api/v1/health.

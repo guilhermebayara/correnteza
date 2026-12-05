@@ -17,6 +17,9 @@ correnteza-engine --port <int> --token <string> --data-dir <string>
 | `--port` | `int` | `8080` | TCP port to listen on `127.0.0.1`. When `0`, binds to an ephemeral OS-assigned port (`127.0.0.1:0`). |
 | `--token` | `string` | *(required)* | Shared secret for API authentication. Process exits with non-zero status if empty. |
 | `--data-dir` | `string` | `./data` | Directory for engine state (`state.json`), piece completion DB (`piece-completion.db`), and cached `.torrent` files (`torrents/<infoHash>.torrent`). |
+| `--default-save-path` | `string` | `""` | Optional initial default download folder used when `state.json` does not define one (defaults to `~/Downloads` when empty). |
+| `--listen-port` | `int` | `0` | BitTorrent peer listen port (`0` selects an ephemeral OS-assigned port). |
+| `--exit-on-stdin-eof` | `bool` | `false` | When `true`, triggers clean shutdown if `stdin` closes (EOF), preventing orphan processes if the parent app crashes. |
 
 ### Network Binding
 
@@ -298,21 +301,31 @@ Removes a torrent from the engine and persistent queue.
 
 ## 5. Real-Time Stream (SSE)
 
-### `GET /api/v1/events`
+### `GET /api/v1/events?mode=full|lifecycle`
 
-Server-Sent Events stream providing full state & speed updates every **1 second**.
+Server-Sent Events stream with demand-driven emission:
+
+- **Query Parameters**:
+  - `mode` (`string`, optional, default `"full"`):
+    - `"full"`: Used while the app window is open. Sends an initial `snapshot` immediately on connect, emits `snapshot` whenever queue state changes, and runs the 1-second `snapshot` ticker **only while at least one torrent is active** (`downloading`, `metadata`, or `seeding` with `activePeers > 0`). With no active torrents, no periodic ticks occur.
+    - `"lifecycle"`: Used when the window is closed and at least one torrent is downloading. Sends zero periodic snapshots; emits `event: completed` only when a torrent transitions to `isCompleted == true`.
+  - Invalid `mode` values return `400 bad_request`.
 
 - **Response Headers**:
   - `Content-Type: text/event-stream`
   - `Cache-Control: no-cache`
   - `Connection: keep-alive`
-- **Event Format**:
-  - Sends an initial `snapshot` immediately on connection.
-  - Sends an updated `snapshot` every 1 second thereafter until client disconnects or server shuts down.
+- **Event Formats**:
 
 ```
 event: snapshot
 data: {"timestamp":"2026-12-04T22:31:00Z","totalDownloadSpeed":12582912,"totalUploadSpeed":524288,"torrents":[...]}
+
+```
+
+```
+event: completed
+data: {"infoHash":"0123456789abcdef0123456789abcdef01234567","name":"ubuntu-24.04.1-desktop-amd64.iso"}
 
 ```
 
@@ -323,11 +336,16 @@ data: {"timestamp":"2026-12-04T22:31:00Z","totalDownloadSpeed":12582912,"totalUp
 - `totalUploadSpeed` (`int64`): Sum of `uploadSpeed` across all torrents (bytes/sec).
 - `torrents` (`Torrent[]`): Current snapshot of all torrents.
 
+### `CompletedEvent` Payload
+
+- `infoHash` (`string`): Lowercase 40-char hex infohash.
+- `name` (`string`): Torrent display name.
+
 ---
 
 ## 6. Disk Persistence (`<data-dir>/state.json`)
 
-The engine persists queue state atomically (`state.json.tmp` -> `state.json`) whenever torrents are added, paused, resumed, removed, updated (file selection or metadata resolved), or settings change, as well as on shutdown.
+The engine persists queue state atomically (`state.json.tmp` -> `state.json`) whenever torrents are added, paused, resumed, removed, updated (file selection or metadata resolved), or settings change, coalesced with a 300 ms debounce timer and flushed synchronously on shutdown.
 
 ```json
 {

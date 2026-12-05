@@ -81,6 +81,8 @@ final class EngineManager {
 
         if proc.isRunning {
             proc.terminate()
+            // Roda sozinho: aguarda ate 3 s em passos de 50 ms apenas durante o encerramento
+            // do app pelo menu, antes de recorrer ao SIGKILL.
             let deadline = Date().addingTimeInterval(3.0)
             while proc.isRunning && Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.05)
@@ -240,6 +242,8 @@ final class EngineManager {
         state = .restarting(attempt: attempt)
         let delay = Double(min(attempt, 4))
 
+        // Roda sozinho: espera de backoff (1 a 4 s) disparada apenas se o motor cair
+        // inesperadamente, limitada a 5 tentativas de recuperacao automatica.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !self.isShuttingDown else { return }

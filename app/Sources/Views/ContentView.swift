@@ -126,10 +126,18 @@ struct ContentView: View {
             handleDroppedProviders(providers)
         }
         .onAppear {
+            store.setWindowVisible(true)
             onRegisterOpenWindow {
                 openWindow(id: "main")
             }
         }
+        .background(
+            WindowVisibilityBridge(
+                onVisible: { store.setWindowVisible(true) },
+                onClose: { store.setWindowVisible(false) }
+            )
+            .frame(width: 0, height: 0)
+        )
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 12)
@@ -195,5 +203,85 @@ struct ContentView: View {
             }
         }
         return accepted
+    }
+}
+
+private struct WindowVisibilityBridge: NSViewRepresentable {
+    let onVisible: @MainActor () -> Void
+    let onClose: @MainActor () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onVisible: onVisible, onClose: onClose)
+    }
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.onWindowChange = { window in
+            context.coordinator.attach(to: window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: ObserverView, context: Context) {}
+
+    final class ObserverView: NSView {
+        var onWindowChange: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindowChange?(window)
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        private let onVisible: @MainActor () -> Void
+        private let onClose: @MainActor () -> Void
+        private var closeObserver: NSObjectProtocol?
+        private var openObserver: NSObjectProtocol?
+        private weak var observedWindow: NSWindow?
+
+        init(onVisible: @escaping @MainActor () -> Void, onClose: @escaping @MainActor () -> Void) {
+            self.onVisible = onVisible
+            self.onClose = onClose
+        }
+
+        func attach(to window: NSWindow?) {
+            guard let window, window !== observedWindow else { return }
+            detach()
+            observedWindow = window
+            onVisible()
+
+            closeObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.onClose()
+                }
+            }
+
+            openObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.onVisible()
+                }
+            }
+        }
+
+        private func detach() {
+            if let closeObserver {
+                NotificationCenter.default.removeObserver(closeObserver)
+                self.closeObserver = nil
+            }
+            if let openObserver {
+                NotificationCenter.default.removeObserver(openObserver)
+                self.openObserver = nil
+            }
+        }
     }
 }

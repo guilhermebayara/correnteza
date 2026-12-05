@@ -20,6 +20,13 @@ enum EngineClientError: LocalizedError {
 struct EngineClient: Sendable {
     let baseURL: URL
     let token: String
+    let session: URLSession
+
+    init(baseURL: URL, token: String, session: URLSession = .shared) {
+        self.baseURL = baseURL
+        self.token = token
+        self.session = session
+    }
 
     private func authorizedRequest(path: String, method: String = "GET") throws -> URLRequest {
         guard let url = URL(string: path, relativeTo: baseURL) else {
@@ -123,9 +130,9 @@ struct EngineClient: Sendable {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    var req = try authorizedRequest(path: "/api/v1/events")
+                    var req = try authorizedRequest(path: "/api/v1/events?mode=full")
                     req.timeoutInterval = TimeInterval.infinity
-                    let (bytes, response) = try await URLSession.shared.bytes(for: req)
+                    let (bytes, response) = try await session.bytes(for: req)
                     guard let http = response as? HTTPURLResponse,
                           (200..<300).contains(http.statusCode) else {
                         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
@@ -159,8 +166,53 @@ struct EngineClient: Sendable {
         }
     }
 
+    func lifecycleStream() -> AsyncThrowingStream<CompletedEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var req = try authorizedRequest(path: "/api/v1/events?mode=lifecycle")
+                    req.timeoutInterval = TimeInterval.infinity
+                    let (bytes, response) = try await session.bytes(for: req)
+                    guard let http = response as? HTTPURLResponse,
+                          (200..<300).contains(http.statusCode) else {
+                        let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+                        throw EngineClientError.serverError(
+                            statusCode: code,
+                            message: "Falha no stream de ciclo de vida (HTTP \(code))."
+                        )
+                    }
+
+                    let decoder = JSONDecoder()
+                    var currentEvent = ""
+                    for try await line in bytes.lines {
+                        try Task.checkCancellation()
+                        if line.hasPrefix("event: ") {
+                            currentEvent = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+                        } else if line.hasPrefix("data: ") {
+                            let jsonStr = String(line.dropFirst(6))
+                            if currentEvent == "completed" || currentEvent.isEmpty,
+                               let data = jsonStr.data(using: .utf8),
+                               let completed = try? decoder.decode(CompletedEvent.self, from: data) {
+                                continuation.yield(completed)
+                            }
+                            currentEvent = ""
+                        }
+                    }
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
     private func perform<T: Decodable>(_ request: URLRequest) async throws -> T {
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw EngineClientError.serverError(statusCode: -1, message: "Resposta HTTP inválida.")
         }
