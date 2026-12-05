@@ -37,9 +37,16 @@ private struct EngineReadyEvent: Decodable, Sendable {
 @MainActor
 @Observable
 final class EngineManager {
-    private(set) var state: EngineState = .idle
+    private(set) var state: EngineState = .idle {
+        didSet {
+            if oldValue != state {
+                onStateChange?(state)
+            }
+        }
+    }
     private(set) var baseURL: URL?
     private(set) var token: String
+    var onStateChange: (@MainActor (EngineState) -> Void)?
 
     private var process: Process?
     private var stdinPipe: Pipe?

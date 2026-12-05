@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NotificationManager.shared.configure()
+        engineManager.onStateChange = { [weak self] state in
+            self?.store.handleEngineState(state)
+        }
         engineManager.start { [weak self] url, token in
             self?.store.connect(baseURL: url, token: token)
         }
