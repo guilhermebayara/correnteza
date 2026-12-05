@@ -1487,11 +1487,17 @@ func TestErrorCodesAndRecoveryOnResume(t *testing.T) {
 	}
 	defer mOther.Close()
 
-	addedOther, err := mOther.AddTorrentBytes(raw, "", false)
+	addedOther, err := mOther.AddTorrentBytes(raw, "", true)
 	if err != nil {
 		t.Fatalf("AddTorrentBytes other: %v", err)
 	}
-	if !waitUntil(t, 15*time.Second, func() bool {
+	if _, err := mOther.AddTorrentBytes(raw, "", true); err != nil {
+		t.Fatalf("adicionar o mesmo torrent novamente: %v", err)
+	}
+	if _, err := mOther.Resume(addedOther.InfoHash); err != nil {
+		t.Fatalf("retomar o torrent após a inclusão duplicada: %v", err)
+	}
+	if !waitUntil(t, 5*time.Second, func() bool {
 		got, err := mOther.GetTorrent(addedOther.InfoHash)
 		return err == nil && got.Status == model.StatusError && got.Error != nil && got.Error.Code == model.TorrentErrorOther
 	}) {

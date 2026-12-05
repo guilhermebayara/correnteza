@@ -1289,16 +1289,16 @@ func (m *Manager) addSpec(
 	}
 
 	ih = strings.ToLower(t.InfoHash().HexString())
-	t.SetOnWriteChunkError(func(writeErr error) {
-		m.handleStorageError(managedStor, writeErr)
-	})
-
 	m.mu.Lock()
 	if existing, ok := m.entries[ih]; ok {
 		res := buildTorrentModel(existing)
 		m.mu.Unlock()
 		return res, nil
 	}
+
+	t.SetOnWriteChunkError(func(writeErr error) {
+		m.handleStorageError(managedStor, writeErr)
+	})
 
 	hasTorrentFile := len(rawTorrent) > 0
 	if hasTorrentFile {
