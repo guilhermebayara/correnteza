@@ -27,6 +27,7 @@ targets:
       path: Correnteza.entitlements
     settings:
       base:
+        PRODUCT_MODULE_NAME: Correnteza
         INFOPLIST_FILE: Info.plist
         CODE_SIGN_ENTITLEMENTS: Correnteza.entitlements
         COMBINE_HIDPI_IMAGES: YES
@@ -39,3 +40,34 @@ targets:
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app
           PRODUCT_NAME: "Correnteza"
+
+  CorrentezaTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Correnteza
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Correnteza Debug.app/Contents/MacOS/Correnteza Debug"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG"
+
+schemes:
+  Correnteza:
+    build:
+      targets:
+        Correnteza: all
+        CorrentezaTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - name: CorrentezaTests
+          parallelizable: false

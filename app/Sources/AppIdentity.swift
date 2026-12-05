@@ -86,7 +86,6 @@ struct AppIdentity: Sendable {
     }
 
     static func canonicalPath(for url: URL) -> String {
-        let rawPath = url.standardizedFileURL.path
         let components = url.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         var current = "/"
 
@@ -109,14 +108,10 @@ struct AppIdentity: Sendable {
             }
         }
 
-        if current == "/" {
-            return "/"
+        if current.count > 1 && current.hasSuffix("/") {
+            return String(current.dropLast())
         }
-        let normalized = URL(fileURLWithPath: current).standardizedFileURL.path
-        if normalized.count > 1 && normalized.hasSuffix("/") {
-            return String(normalized.dropLast())
-        }
-        return normalized.isEmpty ? rawPath : normalized
+        return current
     }
 
     static func pathsOverlap(_ lhs: URL, _ rhs: URL) -> Bool {

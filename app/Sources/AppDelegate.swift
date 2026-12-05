@@ -12,10 +12,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NotificationManager.shared.configure()
         engineManager.onStateChange = { [weak self] state in
             self?.store.handleEngineState(state)
         }
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return
+        }
+        NotificationManager.shared.configure()
         engineManager.start { [weak self] url, token in
             self?.store.connect(baseURL: url, token: token)
         }
