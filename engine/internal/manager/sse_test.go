@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,7 +50,7 @@ func TestSSEKeepsTransitionsWithSlowSubscribers(t *testing.T) {
 	lifecycle, cancelLifecycle := m.SubscribeLifecycle()
 	defer cancelLifecycle()
 	for range 16 {
-		m.broadcastPeriodicSnapshot(model.SnapshotEvent{})
+		m.broadcastSnapshot(model.SnapshotEvent{})
 	}
 	const transitions = 24
 	for i := range transitions {
@@ -127,6 +128,83 @@ func TestStorageErrorRequiresMissingDestination(t *testing.T) {
 			got := classifyStorageError(root, tt.dest, syscall.ENOENT)
 			if got.Code != tt.code || !strings.Contains(got.Message, tt.text) {
 				t.Fatalf("classificação: %+v, esperava %s %q", got, tt.code, tt.text)
+			}
+		})
+	}
+}
+
+func TestSSECoalescesAdjacentSnapshots(t *testing.T) {
+	for _, interleaved := range []bool{false, true} {
+		name := "rajada antes de returned"
+		if interleaved {
+			name = "snapshots entre transições"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := Manager{
+				ctx:                  context.Background(),
+				fullSubscribers:      make(map[*sseSubscriber]struct{}),
+				lifecycleSubscribers: make(map[*sseSubscriber]struct{}),
+			}
+			full, cancelFull := m.Subscribe()
+			defer cancelFull()
+			lifecycle, cancelLifecycle := m.SubscribeLifecycle()
+			defer cancelLifecycle()
+
+			initial := m.fullSubscribers
+			var first model.SSEEvent
+			for subscriber := range initial {
+				item, ok := subscriber.front()
+				if !ok || !item.initial {
+					t.Fatal("snapshot inicial ausente")
+				}
+				first = item.event
+			}
+			snapshots := func(base int) model.SnapshotEvent {
+				var last model.SnapshotEvent
+				for i := range 20 {
+					last = model.SnapshotEvent{Timestamp: strconv.Itoa(base + i)}
+					m.broadcastSnapshot(last)
+				}
+				return last
+			}
+			returned := model.ReturnedEvent{Name: "voltou"}
+			completed := model.CompletedEvent{Name: "concluiu"}
+			last := snapshots(0)
+			m.broadcastReturned(returned)
+			wantFull := []model.SSEEvent{first, {Name: "snapshot", Data: last}, {Name: "returned", Data: returned}}
+			wantLifecycle := []model.SSEEvent{{Name: "returned", Data: returned}}
+
+			if interleaved {
+				last = snapshots(20)
+				// Full recebe a conclusão pelo próximo snapshot. Enfileire também
+				// a transição nesse inscrito para testar a ordem da fila diretamente.
+				m.broadcast(model.SSEEvent{Name: "completed", Data: completed}, true, true)
+				latest := snapshots(40)
+				m.broadcastReturned(model.ReturnedEvent{Name: "voltou de novo"})
+				wantFull = append(wantFull, model.SSEEvent{Name: "snapshot", Data: last},
+					model.SSEEvent{Name: "completed", Data: completed},
+					model.SSEEvent{Name: "snapshot", Data: latest},
+					model.SSEEvent{Name: "returned", Data: model.ReturnedEvent{Name: "voltou de novo"}})
+				wantLifecycle = append(wantLifecycle, model.SSEEvent{Name: "completed", Data: completed},
+					model.SSEEvent{Name: "returned", Data: model.ReturnedEvent{Name: "voltou de novo"}})
+			}
+
+			for _, stream := range []struct {
+				name   string
+				events <-chan model.SSEEvent
+				want   []model.SSEEvent
+			}{{"full", full, wantFull}, {"lifecycle", lifecycle, wantLifecycle}} {
+				timeout := time.After(time.Second)
+				for i, want := range stream.want {
+					select {
+					case got := <-stream.events:
+						if !reflect.DeepEqual(got, want) {
+							t.Fatalf("%s evento %d: recebi %+v, esperava %+v", stream.name, i, got, want)
+						}
+					case <-timeout:
+						t.Fatalf("%s evento %d ausente", stream.name, i)
+					}
+				}
 			}
 		})
 	}

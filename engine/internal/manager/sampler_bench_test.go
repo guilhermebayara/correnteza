@@ -9,11 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"correnteza/engine/internal/model"
+
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 )
 
-func setupSamplerTick4096Files(tb testing.TB) func() {
+func setupSamplerTick4096Files(tb testing.TB, partial bool) func() {
 	tb.Helper()
 	const files = 4096
 	const pieceSize = 16 << 10
@@ -43,8 +45,15 @@ func setupSamplerTick4096Files(tb testing.TB) func() {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { _ = m.Close() })
-	if _, err := m.AddTorrentBytes(raw.Bytes(), "", false); err != nil {
+	added, err := m.AddTorrentBytes(raw.Bytes(), "", false)
+	if err != nil {
 		tb.Fatal(err)
+	}
+	if partial {
+		selected := false
+		if _, err := m.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 0, Selected: &selected}}); err != nil {
+			tb.Fatal(err)
+		}
 	}
 	m.mu.Lock()
 	tb.Cleanup(m.mu.Unlock)
@@ -56,18 +65,25 @@ func setupSamplerTick4096Files(tb testing.TB) func() {
 }
 
 func TestSamplerTickAvoidsFileProjection(t *testing.T) {
-	tick := setupSamplerTick4096Files(t)
+	tick := setupSamplerTick4096Files(t, true)
 	if allocs := testing.AllocsPerRun(40, tick); allocs > 100 {
 		t.Fatalf("alocações por tick sem assinantes full: %.0f", allocs)
 	}
 }
 
 func BenchmarkSamplerTick4096Files(b *testing.B) {
-	tick := setupSamplerTick4096Files(b)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		tick()
+	for _, tc := range []struct {
+		name    string
+		partial bool
+	}{{"todos", false}, {"um_desmarcado", true}} {
+		b.Run(tc.name, func(b *testing.B) {
+			tick := setupSamplerTick4096Files(b, tc.partial)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				tick()
+			}
+			b.StopTimer()
+		})
 	}
-	b.StopTimer()
 }

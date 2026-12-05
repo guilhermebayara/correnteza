@@ -13,9 +13,15 @@ type sseSubscriber struct {
 	stop   chan struct{}
 	done   chan struct{}
 
-	mu       sync.Mutex
-	reliable []model.SSEEvent
-	periodic *model.SSEEvent
+	mu     sync.Mutex
+	queue  []queuedSSEEvent
+	lastID uint64
+}
+
+type queuedSSEEvent struct {
+	event   model.SSEEvent
+	id      uint64
+	initial bool
 }
 
 func newSSESubscriber() *sseSubscriber {
@@ -27,19 +33,15 @@ func newSSESubscriber() *sseSubscriber {
 	return s
 }
 
-func (s *sseSubscriber) enqueue(event model.SSEEvent, periodic bool) {
+func (s *sseSubscriber) enqueue(event model.SSEEvent, initial bool) {
 	s.mu.Lock()
-	if periodic {
-		if s.periodic == nil {
-			s.periodic = &event
-		} else {
-			*s.periodic = event
-		}
+	s.lastID++
+	item := queuedSSEEvent{event: event, id: s.lastID, initial: initial}
+	last := len(s.queue) - 1
+	if last >= 0 && !s.queue[last].initial && s.queue[last].event.Name == "snapshot" && event.Name == "snapshot" {
+		s.queue[last] = item
 	} else {
-		if event.Name == "snapshot" {
-			s.periodic = nil
-		}
-		s.reliable = append(s.reliable, event)
+		s.queue = append(s.queue, item)
 	}
 	s.mu.Unlock()
 	select {
@@ -48,47 +50,46 @@ func (s *sseSubscriber) enqueue(event model.SSEEvent, periodic bool) {
 	}
 }
 
-func (s *sseSubscriber) dequeue() (model.SSEEvent, bool) {
+func (s *sseSubscriber) front() (queuedSSEEvent, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.reliable) > 0 {
-		event := s.reliable[0]
-		s.reliable[0] = model.SSEEvent{}
-		if len(s.reliable) == 1 {
-			s.reliable = nil
-		} else {
-			s.reliable = s.reliable[1:]
-		}
-		return event, true
+	if len(s.queue) == 0 {
+		return queuedSSEEvent{}, false
 	}
-	if s.periodic != nil {
-		event := *s.periodic
-		s.periodic = nil
-		return event, true
-	}
-	return model.SSEEvent{}, false
+	return s.queue[0], true
 }
 
-// Roda sozinho: entrega eventos somente quando há dados e enquanto a inscrição SSE existir.
+func (s *sseSubscriber) removeDelivered(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Um snapshot mais novo pode ter ocupado esta posição durante a entrega.
+	if s.queue[0].id == id {
+		s.queue[0] = queuedSSEEvent{}
+		s.queue = s.queue[1:]
+	}
+}
+
+// Roda sozinho: entrega eventos ao chegar trabalho, enquanto a inscrição SSE
+// existir. Se a fila mudar enquanto o leitor está ocupado, consulta a fila de novo.
 func (s *sseSubscriber) deliver() {
 	defer close(s.done)
 	defer close(s.events)
 	for {
+		item, ok := s.front()
+		if !ok {
+			select {
+			case <-s.stop:
+				return
+			case <-s.ready:
+			}
+			continue
+		}
 		select {
 		case <-s.stop:
 			return
 		case <-s.ready:
-		}
-		for {
-			event, ok := s.dequeue()
-			if !ok {
-				break
-			}
-			select {
-			case <-s.stop:
-				return
-			case s.events <- event:
-			}
+		case s.events <- item.event:
+			s.removeDelivered(item.id)
 		}
 	}
 }
@@ -155,7 +156,7 @@ func (m *Manager) subscribe(full bool) (<-chan model.SSEEvent, func()) {
 	subscribers := m.lifecycleSubscribers
 	if full {
 		subscribers = m.fullSubscribers
-		s.enqueue(initial, false)
+		s.enqueue(initial, true)
 	}
 	subscribers[s] = struct{}{}
 	m.sseMu.Unlock()
@@ -184,27 +185,23 @@ func (m *Manager) subscribe(full bool) (<-chan model.SSEEvent, func()) {
 }
 
 func (m *Manager) broadcastSnapshot(snap model.SnapshotEvent) {
-	m.broadcast(model.SSEEvent{Name: "snapshot", Data: snap}, true, false, false)
-}
-
-func (m *Manager) broadcastPeriodicSnapshot(snap model.SnapshotEvent) {
-	m.broadcast(model.SSEEvent{Name: "snapshot", Data: snap}, true, false, true)
+	m.broadcast(model.SSEEvent{Name: "snapshot", Data: snap}, true, false)
 }
 
 func (m *Manager) broadcastCompleted(evt model.CompletedEvent) {
-	m.broadcast(model.SSEEvent{Name: "completed", Data: evt}, false, true, false)
+	m.broadcast(model.SSEEvent{Name: "completed", Data: evt}, false, true)
 }
 
 func (m *Manager) broadcastReturned(evt model.ReturnedEvent) {
-	m.broadcast(model.SSEEvent{Name: "returned", Data: evt}, true, true, false)
+	m.broadcast(model.SSEEvent{Name: "returned", Data: evt}, true, true)
 }
 
-func (m *Manager) broadcast(event model.SSEEvent, full, lifecycle, periodic bool) {
+func (m *Manager) broadcast(event model.SSEEvent, full, lifecycle bool) {
 	m.sseMu.Lock()
 	defer m.sseMu.Unlock()
 	if full {
 		for s := range m.fullSubscribers {
-			s.enqueue(event, periodic)
+			s.enqueue(event, false)
 		}
 	}
 	if lifecycle {

@@ -243,9 +243,9 @@ Returns current engine settings.
 
 ### `PATCH /api/v1/settings`
 
-Atualiza os campos enviados e grava as configurações em `state.json`. Os limites normais e do modo leve usam bytes por segundo. O motor arredonda qualquer valor de 1 a 63.999 B/s para 64.000 B/s (64 KB/s). O valor `0` significa sem limite.
+Atualiza os campos enviados e grava as configurações em `state.json`. Os limites normais e do modo leve usam bytes por segundo. O motor arredonda qualquer valor de 1 a 63.999 B/s para 64.000 B/s (64 KB/s). O valor `0` significa sem limite. O máximo aceito em cada um dos quatro campos é 1.000.000.000 B/s (1 GB/s).
 
-A resposta já contém os valores arredondados. O motor muda os limites sem reiniciar o cliente e mantém os torrents carregados. Mudar um limite ou ligar ou desligar o modo leve pode levar até cerca de 5 s para surtir efeito na transferência, enquanto as esperas já agendadas terminam.
+A resposta já contém os valores arredondados. O motor muda os limites sem reiniciar o cliente e mantém os torrents carregados. Mudar um limite ou ligar ou desligar o modo leve pode levar até cerca de 5 s para surtir efeito na transferência, enquanto as esperas já agendadas terminam. Em testes locais, o primeiro avanço ao passar do mínimo para ilimitado apareceu perto de 0,25 s no recebimento por peer, de 0,5 s no recebimento por web seed e de 4 s no envio ao peer, dentro do prazo de até cerca de 5 s.
 
 - **Request Body**:
 ```json
@@ -259,7 +259,7 @@ A resposta já contém os valores arredondados. O motor muda os limites sem rein
 }
 ```
 - **Response `200 OK`**: `<Settings>`
-- **Errors**: `400 bad_request` if `defaultSavePath` is empty or cannot be created/resolved as a directory, or if any limit is negative.
+- **Erros**. O PATCH devolve `400 bad_request` se algum limite for negativo ou exceder 1.000.000.000 B/s, ou se `defaultSavePath` estiver vazio ou não puder ser resolvido ou criado como pasta. Nenhuma configuração muda quando o PATCH é rejeitado.
 
 ### `GET /api/v1/torrents`
 
@@ -379,6 +379,8 @@ Server-Sent Events stream with demand-driven emission:
     - `"lifecycle"`: Used when the window is closed and at least one torrent is downloading. Sends zero periodic snapshots; emits `event: completed` when a torrent transitions to `isCompleted == true` and `event: returned` when a torrent reaches `ratio >= 1.0`.
   - Invalid `mode` values return `400 bad_request`.
 
+Se a entrega ao cliente atrasar, snapshots periódicos e discretos consecutivos na fila dão lugar ao mais recente. O snapshot inicial é preservado. As transições são entregues na ordem em que entraram na fila.
+
 - **Response Headers**:
   - `Content-Type: text/event-stream`
   - `Cache-Control: no-cache`
@@ -424,7 +426,7 @@ data: {"infoHash":"0123456789abcdef0123456789abcdef01234567","name":"ubuntu-24.0
 
 O motor grava a fila de forma atômica, trocando `state.json.tmp` por `state.json`. O debounce de 300 ms agrupa inclusões, pausas e retomadas, além de mudanças na seleção de arquivos, na prioridade, nos metadados, em `returned` e nas configurações. Uma remoção confirmada grava a saída da fila e o acumulado na mesma troca de arquivo, antes de apagar o cache do torrent. A gravação periódica dos contadores ocorre no máximo uma vez a cada 5 minutos. Se o amostrador parar com bytes pendentes, o motor aguarda o próximo prazo para gravá-los. O encerramento grava o estado de forma síncrona.
 
-Na abertura, o motor corrige limites salvos entre 1 e 63.999 B/s para 64.000 B/s e agenda a gravação da correção. Valores iguais a zero continuam sem limite.
+Na abertura, o motor eleva limites salvos entre 1 e 63.999 B/s para 64.000 B/s e reduz valores acima de 1.000.000.000 B/s para esse máximo, nos quatro campos. O motor agenda a gravação quando corrige algum valor. Zero continua sem limite.
 
 ```json
 {
