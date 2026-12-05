@@ -55,6 +55,82 @@ func authedRequest(t *testing.T, method, url string, body io.Reader, contentType
 	return resp
 }
 
+func TestMinimumRateLimits(t *testing.T) {
+	const (
+		belowMinimum = `{"downloadLimit":1,"uploadLimit":63999,"lightDownloadLimit":123,"lightUploadLimit":63000}`
+		unlimited    = `{"downloadLimit":0,"uploadLimit":0,"lightDownloadLimit":0,"lightUploadLimit":0}`
+		minimum      = 64_000
+	)
+	matches := func(got model.Settings, want int64) bool {
+		return got.DownloadLimit == want && got.UploadLimit == want &&
+			got.LightDownloadLimit == want && got.LightUploadLimit == want
+	}
+	request := func(t *testing.T, ts *httptest.Server, method, body string, want int64) {
+		t.Helper()
+		resp := authedRequest(t, method, ts.URL+"/api/v1/settings", strings.NewReader(body), "application/json")
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s settings: status %d", method, resp.StatusCode)
+		}
+		var got model.Settings
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if !matches(got, want) {
+			t.Fatalf("%s settings: esperava os quatro limites em %d, obtive %+v", method, want, got)
+		}
+	}
+
+	t.Run("PATCH", func(t *testing.T) {
+		mgr, ts := newTestServer(t, t.TempDir())
+		defer mgr.Close()
+		defer ts.Close()
+		request(t, ts, http.MethodPatch, belowMinimum, minimum)
+		request(t, ts, http.MethodPatch, unlimited, 0)
+	})
+
+	t.Run("abertura", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, state string
+			want        int64
+		}{
+			{name: "abaixo do mínimo", state: belowMinimum, want: minimum},
+			{name: "sem limite", state: unlimited, want: 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				statePath := filepath.Join(dir, "state.json")
+				if err := os.WriteFile(statePath, []byte(tc.state), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				mgr, ts := newTestServer(t, dir)
+				defer mgr.Close()
+				defer ts.Close()
+				request(t, ts, http.MethodGet, "", tc.want)
+
+				deadline := time.Now().Add(3 * time.Second)
+				for {
+					raw, err := os.ReadFile(statePath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var persisted model.Settings
+					if err := json.Unmarshal(raw, &persisted); err != nil {
+						t.Fatal(err)
+					}
+					if matches(persisted, tc.want) {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("state.json ficou com limites incorretos: %s", raw)
+					}
+					time.Sleep(15 * time.Millisecond)
+				}
+			})
+		}
+	})
+}
+
 func buildSyntheticTorrent(t *testing.T, name string, files []string) []byte {
 	t.Helper()
 	const pieceLen = 16384
@@ -133,6 +209,29 @@ func TestAuthRejectionAndHealth(t *testing.T) {
 	if h.Status != "ok" {
 		t.Fatalf("expected status ok, got %q", h.Status)
 	}
+
+	respStats := authedRequest(t, http.MethodGet, ts.URL+"/api/v1/stats", nil, "")
+	defer respStats.Body.Close()
+	if respStats.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/stats status = %d", respStats.StatusCode)
+	}
+	var st model.StatsResponse
+	if err := json.NewDecoder(respStats.Body).Decode(&st); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+
+	respHist := authedRequest(t, http.MethodGet, ts.URL+"/api/v1/speed-history", nil, "")
+	defer respHist.Body.Close()
+	if respHist.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/speed-history status = %d", respHist.StatusCode)
+	}
+	var hist model.SpeedHistoryResponse
+	if err := json.NewDecoder(respHist.Body).Decode(&hist); err != nil {
+		t.Fatalf("decode speed history: %v", err)
+	}
+	if hist.Samples == nil {
+		t.Fatalf("expected non-nil samples array")
+	}
 }
 
 func TestSettingsAndValidation(t *testing.T) {
@@ -142,7 +241,7 @@ func TestSettingsAndValidation(t *testing.T) {
 	defer mgr.Close()
 
 	customDir := filepath.Join(t.TempDir(), "custom-downloads")
-	body, _ := json.Marshal(model.PatchSettingsRequest{DefaultSavePath: customDir})
+	body, _ := json.Marshal(model.PatchSettingsRequest{DefaultSavePath: &customDir})
 	resp := authedRequest(t, http.MethodPatch, ts.URL+"/api/v1/settings", bytes.NewReader(body), "application/json")
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -154,6 +253,27 @@ func TestSettingsAndValidation(t *testing.T) {
 	}
 	if settings.DefaultSavePath != customDir {
 		t.Fatalf("expected %q, got %q", customDir, settings.DefaultSavePath)
+	}
+
+	dl := int64(512_000)
+	ul := int64(128_000)
+	lm := true
+	patchBody, _ := json.Marshal(model.PatchSettingsRequest{
+		DownloadLimit: &dl,
+		UploadLimit:   &ul,
+		LightMode:     &lm,
+	})
+	respLimits := authedRequest(t, http.MethodPatch, ts.URL+"/api/v1/settings", bytes.NewReader(patchBody), "application/json")
+	defer respLimits.Body.Close()
+	if respLimits.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH limits status = %d", respLimits.StatusCode)
+	}
+	var updatedSettings model.Settings
+	if err := json.NewDecoder(respLimits.Body).Decode(&updatedSettings); err != nil {
+		t.Fatalf("decode updated settings: %v", err)
+	}
+	if updatedSettings.DefaultSavePath != customDir || updatedSettings.DownloadLimit != dl || updatedSettings.UploadLimit != ul || !updatedSettings.LightMode {
+		t.Fatalf("unexpected partial patch result: %+v", updatedSettings)
 	}
 
 	// Invalid magnet -> 400
@@ -210,9 +330,14 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 		t.Fatalf("expected metadata with 2 files, got hasMetadata=%v files=%d", added.HasMetadata, len(added.Files))
 	}
 
-	// Deselect file index 1
+	// Deselect file index 1 and set priority high on index 0
+	selFalse := false
+	prioHigh := model.FilePriorityHigh
 	filesPayload, _ := json.Marshal(model.UpdateFilesRequest{
-		Files: []model.FileSelectionUpdate{{Index: 1, Selected: false}},
+		Files: []model.FileSelectionUpdate{
+			{Index: 0, Priority: &prioHigh},
+			{Index: 1, Selected: &selFalse},
+		},
 	})
 	respFiles := authedRequest(t, http.MethodPut, ts.URL+"/api/v1/torrents/"+added.InfoHash+"/files", bytes.NewReader(filesPayload), "application/json")
 	if respFiles.StatusCode != http.StatusOK {
@@ -225,8 +350,22 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 	if updated.Files[1].Selected {
 		t.Fatalf("expected file 1 deselected")
 	}
+	if updated.Files[0].Priority != model.FilePriorityHigh || updated.Files[1].Priority != model.FilePriorityNormal {
+		t.Fatalf("unexpected file priorities: %+v", updated.Files)
+	}
 	if updated.TotalBytes != 1024 {
 		t.Fatalf("expected totalBytes 1024 after deselecting file 1, got %d", updated.TotalBytes)
+	}
+
+	// Invalid file priority -> 400
+	badPrio := model.FilePriority("urgent")
+	badFilesPayload, _ := json.Marshal(model.UpdateFilesRequest{
+		Files: []model.FileSelectionUpdate{{Index: 0, Priority: &badPrio}},
+	})
+	respBadFiles := authedRequest(t, http.MethodPut, ts.URL+"/api/v1/torrents/"+added.InfoHash+"/files", bytes.NewReader(badFilesPayload), "application/json")
+	respBadFiles.Body.Close()
+	if respBadFiles.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid file priority, got %d", respBadFiles.StatusCode)
 	}
 
 	// Pause torrent
@@ -306,6 +445,24 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 	respResume.Body.Close()
 	if respResume.StatusCode != http.StatusOK {
 		t.Fatalf("resume status=%d", respResume.StatusCode)
+	}
+
+	// Verify endpoint
+	respVerify := authedRequest(t, http.MethodPost, ts2.URL+"/api/v1/torrents/"+added.InfoHash+"/verify", nil, "")
+	if respVerify.StatusCode != http.StatusOK {
+		respVerify.Body.Close()
+		t.Fatalf("verify status=%d", respVerify.StatusCode)
+	}
+	var verifying model.Torrent
+	_ = json.NewDecoder(respVerify.Body).Decode(&verifying)
+	respVerify.Body.Close()
+	if verifying.Status != model.StatusVerifying {
+		t.Fatalf("expected status verifying from POST /verify, got %q", verifying.Status)
+	}
+	respVerifyMissing := authedRequest(t, http.MethodPost, ts2.URL+"/api/v1/torrents/deadbeefdeadbeefdeadbeefdeadbeefdeadbeef/verify", nil, "")
+	respVerifyMissing.Body.Close()
+	if respVerifyMissing.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown verify, got %d", respVerifyMissing.StatusCode)
 	}
 
 	// Create dummy downloaded folder and delete with deleteFiles=true

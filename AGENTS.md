@@ -67,25 +67,31 @@ Todo timer ou laço em segundo plano tem um comentário `// Roda sozinho:` junto
 
 | Onde | O que faz | Frequência | Motivo e comportamento com janela fechada |
 |---|---|---|---|
-| `engine/internal/manager/manager.go` (`tickerLoop`) | Calcula velocidades e emite `event: snapshot` | 1 s sob demanda | Só roda quando existe cliente inscrito em `mode=full` e pelo menos um torrent ativo (baixando, buscando metadados ou semeando com peers). Com janela fechada ou fila ociosa, fica desligado, e a goroutine antiga sempre sai antes de um novo ticker iniciar. |
-| `engine/internal/manager/manager.go` (`watchCompletion`) | Observa conclusão via `SubscribePieceStateChanges` | Sob demanda por peça concluída | Assina peças apenas enquanto houver inscrito em `mode=lifecycle` ou em `mode=full` sem ticker ativo, conferindo somente o torrent daquela peça sem remontar o snapshot inteiro. Sem ouvintes ou com tudo concluído, nada fica assinado. |
-| `engine/internal/manager/manager.go` (`scheduleSaveLocked`) | Grava `state.json` de forma atômica | Debounce de 300 ms após mudança | Agrupa vários cliques seguidos na seleção de arquivos numa única gravação; descarregado de forma síncrona no `Close()`. |
+| `engine/internal/manager/manager.go` (`samplerLoop`) | Amostra velocidades no anel de 600 posições e emite `event: snapshot` se houver inscrito | 1 s durante transferência | Roda com ou sem janela aberta enquanto houver arquivos selecionados para baixar, metadados pendentes ou semeadura com conexões. Um torrent sem seleção só mantém o laço ativo quando está enviando dados. A lista de arquivos é montada apenas para `mode=full`. Após 60 s sem tráfego em semeadura, o timer para e a próxima atividade do storage acorda o laço. |
+| `engine/internal/manager/manager.go` (`watchCompletion`) | Observa conclusão via `SubscribePieceStateChanges` | Sob demanda por peça | Assina peças enquanto houver inscrito em `mode=lifecycle` ou em `mode=full` sem amostrador ativo. Confere o torrent daquela peça. |
+| `engine/internal/manager/manager.go` (`scheduleSaveLocked` e `scheduleFinalCounterSaveLocked`) | Grava `state.json` de forma atômica | Ações agrupadas em 300 ms e contadores em até uma gravação periódica a cada 5 min | A última gravação pendente espera o próximo prazo mesmo com o amostrador parado. A remoção confirmada e o encerramento gravam de forma síncrona. |
+| `engine/internal/manager/sse.go` (`deliver`) | Entrega eventos enquanto a inscrição SSE existir | Ao chegar um evento | Guarda as transições em ordem quando o cliente demora a ler. Conserva apenas o snapshot periódico mais recente da fila. |
 | `app/Sources/State/TorrentStore.swift` (`streamTask`) | Lê stream SSE `mode=full` | Reagindo a eventos do motor (reconexão em 1 s se cair) | Cancelado assim que a janela fecha (`setWindowVisible(false)`) ou quando o `EngineManager` entra em `.failed` ou `.stopped`. |
 | `app/Sources/State/TorrentStore.swift` (`lifecycleTask`) | Lê stream SSE `mode=lifecycle` | Zero envio periódico (reconexão em 2 s se cair) | Aberto com janela fechada apenas enquanto houver download pendente para disparar notificação nativa ao concluir. Para automaticamente quando `EngineManager` entra em `.failed` ou `.stopped`, ou quando não há download pendente. |
 | `app/Sources/Services/EngineManager.swift` (`stopSync` e `handleTermination`) | Espera saída limpa ou backoff de reinício | Passos de 50 ms até 3 s no encerramento; 1 a 4 s até 5 vezes em queda | Executados somente em encerramento pelo menu ou recuperação de falha inesperada do processo filho. |
 
 ### Alarme de regressão
 
-A pegada física (`footprint`) é a medida de memória do app, porque o RSS sozinho inclui páginas compartilhadas pelo sistema. Os números abaixo foram medidos no `Correnteza Debug.app` em cenários de 3 minutos cada com enxame local em `127.0.0.1`, usando `top` (amostras de 5 s), `ps` e `footprint`. Servem exclusivamente como alarme de regressão: aumento acima dessa ordem pede investigação antes do merge.
+As duas branches foram medidas na mesma sessão com o mesmo script e o `Correnteza Debug.app`. Os builds medidos correspondem a `7f3c249` na `main` e `ff9469f` na `tst-motor`. Cada cenário durou 180 s em um enxame local em `127.0.0.1`. O download ativo usou um arquivo de 128 MiB, com a fonte limitada a 256 KiB/s. Na semeadura, o peer manteve a conexão com keep-alive sem pedir blocos.
 
-Os cenários (a) e (b) vêm da medição inicial da COR-1; os cenários (c) e (d) foram medidos novamente na COR-3 após a correção da assinatura de peças e da troca do ticker.
+```sh
+top -l 37 -s 5 -c d -n 2 -pid "$APP_PID" -pid "$MOTOR_PID" -stats pid,cpu,rsize,idlew
+ps -o pid=,rss= -p "$APP_PID,$MOTOR_PID"
+footprint -f bytes -p "$APP_PID"
+```
 
-| Cenário (3 min) | App CPU | App pegada física (`footprint`) | App RSS | App wakeups/s | Motor CPU | Motor RSS | Motor wakeups/s |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| (a) Sem torrent, janela fechada | 0,164% | n/d | 78,36 MB | 0,261 | 0,131% | 19,02 MB | 1,260 |
-| (b) Sem torrent, janela aberta | 0,008% | n/d | 57,14 MB | 0,011 | 0,133% | 19,38 MB | 1,021 |
-| (c) Torrent ativo, janela fechada | 0,325% | 62,92 MB | 46,24 MB | 0,644 | 0,831% | 37,98 MB | 7,861 |
-| (d) Torrent ativo, janela aberta | 0,922% | 52,59 MB | 95,33 MB | 0,883 | 0,811% | 35,49 MB | 9,589 |
+Descarte a primeira amostra do `top`. Use a média de CPU nas 36 amostras seguintes e some o `IDLEW` em delta, dividindo o total por 180 para obter despertares por segundo. Calcule o RSS médio com o `ps` a cada 5 s. A pegada física do app é a média do campo `phys_footprint` nos segundos 10, 90 e 170. Pegada e RSS estão em MiB. Use a tabela como alarme de regressão de consumo.
+
+| Cenário (3 min) | App main (CPU / pegada / RSS / IDLEW/s) | App tst-motor (CPU / pegada / RSS / IDLEW/s) | Motor main (CPU / RSS / IDLEW/s) | Motor tst-motor (CPU / RSS / IDLEW/s) |
+|---|---:|---:|---:|---:|
+| (c) Torrent ativo, janela fechada | 0,000% / 52,79 / 88,28 / 0,083 | 0,003% / 50,68 / 90,58 / 0,061 | 1,192% / 45,75 / 13,256 | 1,331% / 47,34 / 17,250 |
+| (d) Torrent ativo, janela aberta | 0,800% / 60,83 / 118,13 / 1,033 | 1,000% / 53,18 / 110,13 / 0,694 | 1,094% / 49,09 / 16,544 | 1,061% / 48,94 / 14,583 |
+| (e) Só semeando, conectado e sem envio, janela fechada | 0,117% / 50,60 / 30,56 / 0,194 | 0,028% / 51,42 / 41,23 / 0,139 | 0,192% / 21,50 / 2,350 | 0,206% / 18,95 / 1,911 |
 
 ## Fim de toda sessão
 

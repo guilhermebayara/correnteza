@@ -5,6 +5,11 @@ import "time"
 // EngineVersion is reported by GET /api/v1/health.
 const EngineVersion = "0.1.0"
 
+const (
+	DefaultLightDownloadLimit int64 = 1_000_000
+	DefaultLightUploadLimit   int64 = 200_000
+)
+
 // TorrentStatus enumerates the API status values defined in SPEC.md.
 type TorrentStatus string
 
@@ -13,17 +18,43 @@ const (
 	StatusDownloading TorrentStatus = "downloading"
 	StatusSeeding     TorrentStatus = "seeding"
 	StatusPaused      TorrentStatus = "paused"
+	StatusVerifying   TorrentStatus = "verifying"
 	StatusError       TorrentStatus = "error"
+)
+
+// TorrentErrorCode enumerates stable machine-readable torrent error codes.
+type TorrentErrorCode string
+
+const (
+	TorrentErrorMissingFolder TorrentErrorCode = "missing_folder"
+	TorrentErrorVolumeOffline TorrentErrorCode = "volume_offline"
+	TorrentErrorDiskFull      TorrentErrorCode = "disk_full"
+	TorrentErrorOther         TorrentErrorCode = "other"
+)
+
+// TorrentError describes an actionable storage or runtime error for a torrent.
+type TorrentError struct {
+	Code    TorrentErrorCode `json:"code"`
+	Message string           `json:"message"`
+}
+
+// FilePriority enumerates per-file download priority values.
+type FilePriority string
+
+const (
+	FilePriorityNormal FilePriority = "normal"
+	FilePriorityHigh   FilePriority = "high"
 )
 
 // TorrentFile represents a single file entry inside a torrent.
 type TorrentFile struct {
-	Index          int     `json:"index"`
-	Path           string  `json:"path"`
-	Length         int64   `json:"length"`
-	CompletedBytes int64   `json:"completedBytes"`
-	Progress       float64 `json:"progress"`
-	Selected       bool    `json:"selected"`
+	Index          int          `json:"index"`
+	Path           string       `json:"path"`
+	Length         int64        `json:"length"`
+	CompletedBytes int64        `json:"completedBytes"`
+	Progress       float64      `json:"progress"`
+	Selected       bool         `json:"selected"`
+	Priority       FilePriority `json:"priority"`
 }
 
 // Torrent is the public REST & SSE representation of a torrent.
@@ -31,10 +62,16 @@ type Torrent struct {
 	InfoHash        string        `json:"infoHash"`
 	Name            string        `json:"name"`
 	Status          TorrentStatus `json:"status"`
+	Error           *TorrentError `json:"error"`
 	IsCompleted     bool          `json:"isCompleted"`
 	Progress        float64       `json:"progress"`
 	TotalBytes      int64         `json:"totalBytes"`
 	DownloadedBytes int64         `json:"downloadedBytes"`
+	ReceivedBytes   int64         `json:"receivedBytes"`
+	SentBytes       int64         `json:"sentBytes"`
+	Ratio           float64       `json:"ratio"`
+	Returned        bool          `json:"returned"`
+	ReturnedAt      *string       `json:"returnedAt"`
 	DownloadSpeed   int64         `json:"downloadSpeed"`
 	UploadSpeed     int64         `json:"uploadSpeed"`
 	ETASeconds      *int64        `json:"etaSeconds"`
@@ -46,13 +83,34 @@ type Torrent struct {
 	Files           []TorrentFile `json:"files"`
 }
 
+// SpeedSample represents a 1-second aggregate transfer speed sample.
+type SpeedSample struct {
+	Timestamp     string `json:"timestamp"`
+	DownloadSpeed int64  `json:"downloadSpeed"`
+	UploadSpeed   int64  `json:"uploadSpeed"`
+}
+
+// SpeedHistoryResponse is returned by GET /api/v1/speed-history.
+type SpeedHistoryResponse struct {
+	Samples []SpeedSample `json:"samples"`
+}
+
 // SnapshotEvent is emitted over SSE (/api/v1/events?mode=full) on connect,
-// on state changes, and every 1 second while at least one torrent is active.
+// on state changes, and every 1 second while active.
 type SnapshotEvent struct {
-	Timestamp          string    `json:"timestamp"`
-	TotalDownloadSpeed int64     `json:"totalDownloadSpeed"`
-	TotalUploadSpeed   int64     `json:"totalUploadSpeed"`
-	Torrents           []Torrent `json:"torrents"`
+	Timestamp             string       `json:"timestamp"`
+	TotalDownloadSpeed    int64        `json:"totalDownloadSpeed"`
+	TotalUploadSpeed      int64        `json:"totalUploadSpeed"`
+	LifetimeReceivedBytes int64        `json:"lifetimeReceivedBytes"`
+	LifetimeSentBytes     int64        `json:"lifetimeSentBytes"`
+	LatestSpeedSample     *SpeedSample `json:"latestSpeedSample"`
+	Torrents              []Torrent    `json:"torrents"`
+}
+
+// StatsResponse is returned by GET /api/v1/stats.
+type StatsResponse struct {
+	LifetimeReceivedBytes int64 `json:"lifetimeReceivedBytes"`
+	LifetimeSentBytes     int64 `json:"lifetimeSentBytes"`
 }
 
 // CompletedEvent is emitted over SSE (/api/v1/events?mode=lifecycle) when a
@@ -60,6 +118,18 @@ type SnapshotEvent struct {
 type CompletedEvent struct {
 	InfoHash string `json:"infoHash"`
 	Name     string `json:"name"`
+}
+
+// ReturnedEvent is emitted over SSE in both modes when a torrent reaches ratio 1.0.
+type ReturnedEvent struct {
+	InfoHash string `json:"infoHash"`
+	Name     string `json:"name"`
+}
+
+// SSEEvent represents a named Server-Sent Event payload.
+type SSEEvent struct {
+	Name string
+	Data any
 }
 
 // HealthResponse is returned by GET /api/v1/health.
@@ -70,13 +140,23 @@ type HealthResponse struct {
 
 // Settings is returned by GET/PATCH /api/v1/settings.
 type Settings struct {
-	DefaultSavePath string `json:"defaultSavePath"`
-	ListenPort      int    `json:"listenPort"`
+	DefaultSavePath    string `json:"defaultSavePath"`
+	ListenPort         int    `json:"listenPort"`
+	DownloadLimit      int64  `json:"downloadLimit"`
+	UploadLimit        int64  `json:"uploadLimit"`
+	LightMode          bool   `json:"lightMode"`
+	LightDownloadLimit int64  `json:"lightDownloadLimit"`
+	LightUploadLimit   int64  `json:"lightUploadLimit"`
 }
 
 // PatchSettingsRequest is the body for PATCH /api/v1/settings.
 type PatchSettingsRequest struct {
-	DefaultSavePath string `json:"defaultSavePath"`
+	DefaultSavePath    *string `json:"defaultSavePath,omitempty"`
+	DownloadLimit      *int64  `json:"downloadLimit,omitempty"`
+	UploadLimit        *int64  `json:"uploadLimit,omitempty"`
+	LightMode          *bool   `json:"lightMode,omitempty"`
+	LightDownloadLimit *int64  `json:"lightDownloadLimit,omitempty"`
+	LightUploadLimit   *int64  `json:"lightUploadLimit,omitempty"`
 }
 
 // TorrentsListResponse is returned by GET /api/v1/torrents.
@@ -91,10 +171,11 @@ type AddMagnetRequest struct {
 	Paused   bool   `json:"paused,omitempty"`
 }
 
-// FileSelectionUpdate specifies selection state for one file index.
+// FileSelectionUpdate specifies selection state and/or priority for one file index.
 type FileSelectionUpdate struct {
-	Index    int  `json:"index"`
-	Selected bool `json:"selected"`
+	Index    int           `json:"index"`
+	Selected *bool         `json:"selected,omitempty"`
+	Priority *FilePriority `json:"priority,omitempty"`
 }
 
 // UpdateFilesRequest is the body for PUT /api/v1/torrents/{infoHash}/files.
@@ -123,13 +204,25 @@ type PersistedTorrent struct {
 	HasTorrentFile bool         `json:"hasTorrentFile"`
 	SavePath       string       `json:"savePath"`
 	Paused         bool         `json:"paused"`
-	AddedAt        time.Time    `json:"addedAt"`
-	SelectedFiles  map[int]bool `json:"selectedFiles,omitempty"`
+	AddedAt        time.Time            `json:"addedAt"`
+	SelectedFiles  map[int]bool         `json:"selectedFiles,omitempty"`
+	FilePriorities map[int]FilePriority `json:"filePriorities,omitempty"`
+	ReceivedBytes  int64                `json:"receivedBytes,omitempty"`
+	SentBytes      int64        `json:"sentBytes,omitempty"`
+	Returned       bool         `json:"returned,omitempty"`
+	ReturnedAt     *time.Time   `json:"returnedAt,omitempty"`
 }
 
 // PersistedState is the root JSON schema for <data-dir>/state.json.
 type PersistedState struct {
-	DefaultSavePath string             `json:"defaultSavePath"`
-	ListenPort      int                `json:"listenPort,omitempty"`
-	Torrents        []PersistedTorrent `json:"torrents"`
+	DefaultSavePath       string             `json:"defaultSavePath"`
+	ListenPort            int                `json:"listenPort,omitempty"`
+	DownloadLimit         int64              `json:"downloadLimit,omitempty"`
+	UploadLimit           int64              `json:"uploadLimit,omitempty"`
+	LightMode             bool               `json:"lightMode,omitempty"`
+	LightDownloadLimit    *int64             `json:"lightDownloadLimit,omitempty"`
+	LightUploadLimit      *int64             `json:"lightUploadLimit,omitempty"`
+	ArchivedReceivedBytes int64              `json:"archivedReceivedBytes,omitempty"`
+	ArchivedSentBytes     int64              `json:"archivedSentBytes,omitempty"`
+	Torrents              []PersistedTorrent `json:"torrents"`
 }

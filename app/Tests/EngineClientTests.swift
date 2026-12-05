@@ -286,4 +286,95 @@ final class EngineClientTests: XCTestCase {
         }
         XCTAssertEqual(completions, [CompletedEvent(infoHash: "0123456789abcdef0123456789abcdef01234567", name: "sample.iso")])
     }
+
+    func testDecodeExtendedMotorModelsAndValues() throws {
+        let json: [String: Any] = [
+            "timestamp": "2026-12-05T12:00:00Z",
+            "totalDownloadSpeed": 1000,
+            "totalUploadSpeed": 2000,
+            "lifetimeReceivedBytes": 100_000,
+            "lifetimeSentBytes": 250_000,
+            "latestSpeedSample": [
+                "timestamp": "2026-12-05T12:00:00Z",
+                "downloadSpeed": 1000,
+                "uploadSpeed": 2000,
+            ],
+            "torrents": [
+                [
+                    "infoHash": "0123456789abcdef0123456789abcdef01234567",
+                    "name": "verifying.iso",
+                    "status": "verifying",
+                    "error": [
+                        "code": "volume_offline",
+                        "message": "O disco externo configurado para este torrent está desconectado.",
+                    ],
+                    "isCompleted": false,
+                    "progress": 0.65,
+                    "totalBytes": 4096,
+                    "downloadedBytes": 2048,
+                    "receivedBytes": 2048,
+                    "sentBytes": 4096,
+                    "ratio": 2.0,
+                    "returned": true,
+                    "returnedAt": "2026-12-05T11:59:00Z",
+                    "downloadSpeed": 0,
+                    "uploadSpeed": 0,
+                    "etaSeconds": NSNull(),
+                    "activePeers": 0,
+                    "totalPeers": 0,
+                    "savePath": "/Volumes/Disk/Downloads",
+                    "addedAt": "2026-12-05T10:00:00Z",
+                    "hasMetadata": true,
+                    "files": [
+                        [
+                            "index": 0,
+                            "path": "verifying.iso",
+                            "length": 4096,
+                            "completedBytes": 2048,
+                            "progress": 0.5,
+                            "selected": true,
+                            "priority": "high",
+                        ]
+                    ],
+                ]
+            ],
+        ]
+        let snapData = try JSONSerialization.data(withJSONObject: json)
+        let snap = try JSONDecoder().decode(SnapshotEvent.self, from: snapData)
+        XCTAssertEqual(snap.lifetimeReceivedBytes, 100_000)
+        XCTAssertEqual(snap.lifetimeSentBytes, 250_000)
+        XCTAssertEqual(snap.latestSpeedSample?.uploadSpeed, 2000)
+        let t = try XCTUnwrap(snap.torrents.first)
+        XCTAssertEqual(t.status, .verifying)
+        XCTAssertEqual(t.error?.code, .volumeOffline)
+        XCTAssertEqual(t.receivedBytes, 2048)
+        XCTAssertEqual(t.sentBytes, 4096)
+        XCTAssertEqual(t.ratio, 2.0)
+        XCTAssertEqual(t.returned, true)
+        XCTAssertEqual(t.returnedAt, "2026-12-05T11:59:00Z")
+        XCTAssertEqual(t.files.first?.priority, .high)
+
+        let settingsJSON = """
+        {"defaultSavePath":"/tmp/dl","listenPort":55000,"downloadLimit":5000000,"uploadLimit":0,"lightMode":true,"lightDownloadLimit":1000000,"lightUploadLimit":200000}
+        """
+        let settings = try JSONDecoder().decode(EngineSettings.self, from: Data(settingsJSON.utf8))
+        XCTAssertEqual(settings.downloadLimit, 5_000_000)
+        XCTAssertEqual(settings.uploadLimit, 0)
+        XCTAssertEqual(settings.lightMode, true)
+        XCTAssertEqual(settings.lightDownloadLimit, 1_000_000)
+        XCTAssertEqual(settings.lightUploadLimit, 200_000)
+
+        let statsJSON = #"{"lifetimeReceivedBytes":123,"lifetimeSentBytes":456}"#
+        let stats = try JSONDecoder().decode(EngineStats.self, from: Data(statsJSON.utf8))
+        XCTAssertEqual(stats, EngineStats(lifetimeReceivedBytes: 123, lifetimeSentBytes: 456))
+
+        let histJSON = #"{"samples":[{"timestamp":"2026-12-05T12:00:00Z","downloadSpeed":10,"uploadSpeed":20}]}"#
+        let hist = try JSONDecoder().decode(SpeedHistoryResponse.self, from: Data(histJSON.utf8))
+        XCTAssertEqual(hist.samples.count, 1)
+        XCTAssertEqual(hist.samples[0].downloadSpeed, 10)
+
+        let retJSON = #"{"infoHash":"abc","name":"test"}"#
+        let ret = try JSONDecoder().decode(ReturnedEvent.self, from: Data(retJSON.utf8))
+        XCTAssertEqual(ret, ReturnedEvent(infoHash: "abc", name: "test"))
+    }
 }

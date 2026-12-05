@@ -33,6 +33,8 @@ func NewHandler(mgr *manager.Manager, token string, logger *log.Logger) http.Han
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/stats", s.handleGetStats)
+	mux.HandleFunc("GET /api/v1/speed-history", s.handleGetSpeedHistory)
 	mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
 	mux.HandleFunc("PATCH /api/v1/settings", s.handlePatchSettings)
 	mux.HandleFunc("GET /api/v1/torrents", s.handleListTorrents)
@@ -41,6 +43,7 @@ func NewHandler(mgr *manager.Manager, token string, logger *log.Logger) http.Han
 	mux.HandleFunc("POST /api/v1/torrents/file", s.handleAddFile)
 	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/pause", s.handlePause)
 	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/resume", s.handleResume)
+	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/verify", s.handleVerify)
 	mux.HandleFunc("PUT /api/v1/torrents/{infoHash}/files", s.handleUpdateFiles)
 	mux.HandleFunc("DELETE /api/v1/torrents/{infoHash}", s.handleDeleteTorrent)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
@@ -72,6 +75,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func (s *Server) handleGetStats(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.mgr.GetStats())
+}
+
+func (s *Server) handleGetSpeedHistory(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.mgr.GetSpeedHistory())
+}
+
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.mgr.GetSettings())
 }
@@ -82,7 +93,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	settings, err := s.mgr.UpdateSettings(req.DefaultSavePath)
+	settings, err := s.mgr.UpdateSettings(req)
 	if err != nil {
 		writeManagerError(w, err)
 		return
@@ -176,6 +187,16 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, t)
 }
 
+func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
+	ih := r.PathValue("infoHash")
+	t, err := s.mgr.Verify(ih)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
 func (s *Server) handleUpdateFiles(w http.ResponseWriter, r *http.Request) {
 	ih := r.PathValue("infoHash")
 	var req model.UpdateFilesRequest
@@ -227,42 +248,29 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if mode == "lifecycle" {
 		ch, unsub := s.mgr.SubscribeLifecycle()
 		defer unsub()
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case evt, open := <-ch:
-				if !open {
-					return
-				}
-				payload, err := json.Marshal(evt)
-				if err != nil {
-					continue
-				}
-				if _, err := fmt.Fprintf(w, "event: completed\ndata: %s\n\n", payload); err != nil {
-					return
-				}
-				flusher.Flush()
-			}
-		}
+		streamSSE(w, flusher, r, ch)
+		return
 	}
 
 	ch, unsub := s.mgr.Subscribe()
 	defer unsub()
+	streamSSE(w, flusher, r, ch)
+}
 
+func streamSSE(w http.ResponseWriter, flusher http.Flusher, r *http.Request, ch <-chan model.SSEEvent) {
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case snap, open := <-ch:
+		case evt, open := <-ch:
 			if !open {
 				return
 			}
-			payload, err := json.Marshal(snap)
+			payload, err := json.Marshal(evt.Data)
 			if err != nil {
 				continue
 			}
-			if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", payload); err != nil {
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evt.Name, payload); err != nil {
 				return
 			}
 			flusher.Flush()

@@ -5,6 +5,7 @@ enum TorrentStatus: String, Codable, Sendable, Hashable {
     case downloading
     case seeding
     case paused
+    case verifying
     case error
 
     var displayLabel: String {
@@ -13,9 +14,33 @@ enum TorrentStatus: String, Codable, Sendable, Hashable {
         case .downloading: return "Baixando"
         case .seeding: return "Semeando"
         case .paused: return "Pausado"
+        case .verifying: return "Verificando"
         case .error: return "Erro"
         }
     }
+}
+
+enum FilePriority: String, Codable, Sendable, Hashable {
+    case normal
+    case high
+}
+
+enum TorrentErrorCode: String, Codable, Sendable, Hashable {
+    case missingFolder = "missing_folder"
+    case volumeOffline = "volume_offline"
+    case diskFull = "disk_full"
+    case other
+}
+
+struct TorrentError: Codable, Hashable, Sendable {
+    let code: TorrentErrorCode
+    let message: String
+}
+
+struct SpeedSample: Codable, Hashable, Sendable {
+    let timestamp: String
+    let downloadSpeed: Int64
+    let uploadSpeed: Int64
 }
 
 struct TorrentFile: Codable, Identifiable, Hashable, Sendable {
@@ -25,6 +50,7 @@ struct TorrentFile: Codable, Identifiable, Hashable, Sendable {
     let completedBytes: Int64
     let progress: Double
     var selected: Bool
+    let priority: FilePriority?
 
     var id: Int { index }
 
@@ -37,10 +63,16 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     let infoHash: String
     let name: String
     let status: TorrentStatus
+    let error: TorrentError?
     let isCompleted: Bool
     let progress: Double
     let totalBytes: Int64
     let downloadedBytes: Int64
+    let receivedBytes: Int64?
+    let sentBytes: Int64?
+    let ratio: Double?
+    let returned: Bool?
+    let returnedAt: String?
     let downloadSpeed: Int64
     let uploadSpeed: Int64
     let etaSeconds: Int64?
@@ -58,12 +90,29 @@ struct SnapshotEvent: Codable, Sendable {
     let timestamp: String
     let totalDownloadSpeed: Int64
     let totalUploadSpeed: Int64
+    let lifetimeReceivedBytes: Int64?
+    let lifetimeSentBytes: Int64?
+    let latestSpeedSample: SpeedSample?
     let torrents: [Torrent]
 }
 
 struct CompletedEvent: Codable, Sendable, Equatable {
     let infoHash: String
     let name: String
+}
+
+struct ReturnedEvent: Codable, Sendable, Equatable {
+    let infoHash: String
+    let name: String
+}
+
+struct EngineStats: Codable, Sendable, Equatable {
+    let lifetimeReceivedBytes: Int64
+    let lifetimeSentBytes: Int64
+}
+
+struct SpeedHistoryResponse: Codable, Sendable, Equatable {
+    let samples: [SpeedSample]
 }
 
 struct TorrentsListResponse: Codable, Sendable {
@@ -73,6 +122,11 @@ struct TorrentsListResponse: Codable, Sendable {
 struct EngineSettings: Codable, Sendable {
     let defaultSavePath: String
     let listenPort: Int?
+    let downloadLimit: Int64?
+    let uploadLimit: Int64?
+    let lightMode: Bool?
+    let lightDownloadLimit: Int64?
+    let lightUploadLimit: Int64?
 }
 
 struct AddMagnetRequest: Codable, Sendable {
@@ -83,7 +137,14 @@ struct AddMagnetRequest: Codable, Sendable {
 
 struct FileSelectionUpdate: Codable, Sendable {
     let index: Int
-    let selected: Bool
+    let selected: Bool?
+    let priority: FilePriority?
+
+    init(index: Int, selected: Bool? = nil, priority: FilePriority? = nil) {
+        self.index = index
+        self.selected = selected
+        self.priority = priority
+    }
 }
 
 struct UpdateFilesRequest: Codable, Sendable {
