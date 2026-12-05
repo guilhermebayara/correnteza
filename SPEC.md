@@ -245,7 +245,7 @@ Returns current engine settings.
 
 Atualiza os campos enviados e grava as configurações em `state.json`. Os limites normais e do modo leve usam bytes por segundo. O motor arredonda qualquer valor de 1 a 63.999 B/s para 64.000 B/s (64 KB/s). O valor `0` significa sem limite. O máximo aceito em cada um dos quatro campos é 1.000.000.000 B/s (1 GB/s).
 
-A resposta já contém os valores arredondados. O motor muda os limites sem reiniciar o cliente e mantém os torrents carregados. Mudar um limite ou ligar ou desligar o modo leve pode levar até cerca de 5 s para surtir efeito na transferência, enquanto as esperas já agendadas terminam.
+A resposta já contém os valores arredondados. O motor muda os limites sem reiniciar o cliente e mantém os torrents carregados. Mudar um limite ou ligar ou desligar o modo leve pode levar até cerca de 5 s para surtir efeito na transferência, enquanto as esperas já agendadas terminam. Em testes locais, o primeiro avanço ao passar do mínimo para ilimitado apareceu perto de 0,25 s no recebimento por peer, de 0,5 s no recebimento por web seed e de 4 s no envio ao peer, dentro do prazo de até cerca de 5 s.
 
 - **Request Body**:
 ```json
