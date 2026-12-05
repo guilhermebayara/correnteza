@@ -2028,14 +2028,17 @@ func buildTorrentModelWithStats(e *entry, stats torrent.TorrentStats) model.Torr
 	if hasMetadata {
 		tFiles := e.t.Files()
 		filesOut = make([]model.TorrentFile, 0, len(tFiles))
+		progress := e.selectedProgress
+		if progress != nil {
+			progress.refresh(e)
+		}
 		for i, f := range tFiles {
 			length := f.Length()
-			completed := f.BytesCompleted()
-			if completed > length {
-				completed = length
-			}
-			if completed < 0 {
-				completed = 0
+			var completed int64
+			if progress != nil {
+				completed = progress.completedFileBytes(i)
+			} else {
+				completed = min(max(f.BytesCompleted(), 0), length)
 			}
 			sel := isFileSelected(e.selectedFiles, i)
 			fProg := 1.0

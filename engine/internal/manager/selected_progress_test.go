@@ -64,14 +64,19 @@ func TestSelectedProgressMatchesFileSum(t *testing.T) {
 		t.Helper()
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		view := buildTorrentModel(e)
 		var expected int64
 		for i, f := range e.t.Files() {
+			completed := min(max(f.BytesCompleted(), 0), f.Length())
+			if view.Files[i].CompletedBytes != completed {
+				t.Fatalf("%s. Progresso do arquivo %d = %d, esperado %d", location, i, view.Files[i].CompletedBytes, completed)
+			}
 			if isFileSelected(e.selectedFiles, i) {
-				expected += min(max(f.BytesCompleted(), 0), f.Length())
+				expected += completed
 			}
 		}
-		if got := selectedBytesCompleted(e); got != expected {
-			t.Fatalf("%s. Progresso incremental %d, soma completa %d", location, got, expected)
+		if got := selectedBytesCompleted(e); got != expected || view.DownloadedBytes != expected {
+			t.Fatalf("%s. Progresso incremental %d, snapshot %d, soma completa %d", location, got, view.DownloadedBytes, expected)
 		}
 	}
 	selectFiles := func(all bool) {
