@@ -37,19 +37,64 @@ private struct EngineReadyEvent: Decodable, Sendable {
 @MainActor
 @Observable
 final class EngineManager {
-    private(set) var state: EngineState = .idle
+    private(set) var state: EngineState = .idle {
+        didSet {
+            if oldValue != state {
+                onStateChange?(state)
+            }
+        }
+    }
     private(set) var baseURL: URL?
     private(set) var token: String
+    var onStateChange: (@MainActor (EngineState) -> Void)?
 
     private var process: Process?
+    private var stdinPipe: Pipe?
     private var stdoutPipe: Pipe?
     private var stderrPipe: Pipe?
     private var isShuttingDown = false
     private var restartAttempt = 0
-    private let maxRestarts = 5
+    private let maxRestarts: Int
+    private let binaryURLProvider: @Sendable () -> URL?
+    private let dataDirectoryProvider: @Sendable () throws -> URL
+    private let defaultSavePathProvider: @Sendable () -> URL?
+    private let isDebugProvider: @Sendable () -> Bool
+    private let restartBackoffSeconds: @Sendable (Int) -> Double
     private var onReadyCallback: (@MainActor (URL, String) -> Void)?
 
-    init() {
+    init(
+        binaryURLProvider: @escaping @Sendable () -> URL? = {
+            if let bundled = Bundle.main.url(forResource: "correnteza-engine", withExtension: nil) {
+                return bundled
+            }
+            if let resURL = Bundle.main.resourceURL?.appendingPathComponent("correnteza-engine"),
+               FileManager.default.fileExists(atPath: resURL.path) {
+                return resURL
+            }
+            return nil
+        },
+        dataDirectoryProvider: @escaping @Sendable () throws -> URL = {
+            let dir = AppIdentity.current.dataDirectory
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        },
+        defaultSavePathProvider: @escaping @Sendable () -> URL? = {
+            AppIdentity.current.defaultSavePath
+        },
+        isDebugProvider: @escaping @Sendable () -> Bool = {
+            AppIdentity.current.isDebug
+        },
+        restartBackoffSeconds: @escaping @Sendable (Int) -> Double = { attempt in
+            Double(min(attempt, 4))
+        },
+        maxRestarts: Int = 5
+    ) {
+        self.binaryURLProvider = binaryURLProvider
+        self.dataDirectoryProvider = dataDirectoryProvider
+        self.defaultSavePathProvider = defaultSavePathProvider
+        self.isDebugProvider = isDebugProvider
+        self.restartBackoffSeconds = restartBackoffSeconds
+        self.maxRestarts = maxRestarts
         self.token = Self.generateHexToken(byteCount: 32)
     }
 
@@ -76,9 +121,12 @@ final class EngineManager {
 
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
+        try? stdinPipe?.fileHandleForWriting.close()
 
         if proc.isRunning {
             proc.terminate()
+            // Roda sozinho: aguarda ate 3 s em passos de 50 ms apenas durante o encerramento
+            // do app pelo menu, antes de recorrer ao SIGKILL.
             let deadline = Date().addingTimeInterval(3.0)
             while proc.isRunning && Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.05)
@@ -89,6 +137,7 @@ final class EngineManager {
         }
 
         process = nil
+        stdinPipe = nil
         stdoutPipe = nil
         stderrPipe = nil
         baseURL = nil
@@ -115,16 +164,30 @@ final class EngineManager {
             state = .starting
         }
 
-        let proc = Process()
-        proc.executableURL = binaryURL
-        proc.arguments = [
+        var arguments = [
             "--port", "0",
+            "--exit-on-stdin-eof",
             "--token", token,
             "--data-dir", dataDir.path,
         ]
+        if isDebugProvider() {
+            arguments.append(contentsOf: ["--listen-port", "0"])
+        } else {
+            arguments.append("--persist-listen-port")
+        }
+        if let defaultSave = defaultSavePathProvider() {
+            try? FileManager.default.createDirectory(at: defaultSave, withIntermediateDirectories: true)
+            arguments.append(contentsOf: ["--default-save-path", defaultSave.path])
+        }
 
+        let proc = Process()
+        proc.executableURL = binaryURL
+        proc.arguments = arguments
+
+        let inPipe = Pipe()
         let outPipe = Pipe()
         let errPipe = Pipe()
+        proc.standardInput = inPipe
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
@@ -179,6 +242,7 @@ final class EngineManager {
         do {
             try proc.run()
             self.process = proc
+            self.stdinPipe = inPipe
             self.stdoutPipe = outPipe
             self.stderrPipe = errPipe
         } catch {
@@ -203,7 +267,9 @@ final class EngineManager {
     private func handleTermination(status: Int32, reason: Process.TerminationReason) {
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
+        try? stdinPipe?.fileHandleForWriting.close()
         process = nil
+        stdinPipe = nil
         stdoutPipe = nil
         stderrPipe = nil
         baseURL = nil
@@ -221,8 +287,10 @@ final class EngineManager {
         restartAttempt += 1
         let attempt = restartAttempt
         state = .restarting(attempt: attempt)
-        let delay = Double(min(attempt, 4))
+        let delay = restartBackoffSeconds(attempt)
 
+        // Roda sozinho: espera de backoff (1 a 4 s) disparada apenas se o motor cair
+        // inesperadamente, limitada a 5 tentativas de recuperacao automatica.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !self.isShuttingDown else { return }
@@ -231,14 +299,7 @@ final class EngineManager {
     }
 
     private func locateEngineBinary() -> URL? {
-        if let bundled = Bundle.main.url(forResource: "correnteza-engine", withExtension: nil) {
-            return bundled
-        }
-        if let resURL = Bundle.main.resourceURL?.appendingPathComponent("correnteza-engine"),
-           FileManager.default.fileExists(atPath: resURL.path) {
-            return resURL
-        }
-        return nil
+        binaryURLProvider()
     }
 
     private func ensureExecutablePermissions(at url: URL) {
@@ -248,15 +309,7 @@ final class EngineManager {
     }
 
     private func resolveDataDirectory() throws -> URL {
-        let appSupport = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let dir = appSupport.appendingPathComponent("Correnteza", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        try dataDirectoryProvider()
     }
 
     private static func generateHexToken(byteCount: Int) -> String {

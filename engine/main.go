@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -19,9 +20,15 @@ import (
 )
 
 func main() {
+	signal.Ignore(syscall.SIGPIPE)
+
 	port := flag.Int("port", 8080, "TCP port to listen on 127.0.0.1 (0 for ephemeral)")
 	token := flag.String("token", "", "Bearer token for API authentication (required)")
 	dataDir := flag.String("data-dir", "./data", "Directory for persistent state and cache")
+	defaultSavePath := flag.String("default-save-path", "", "Initial default download folder when no persisted setting exists")
+	listenPort := flag.Int("listen-port", 0, "BitTorrent peer listen port (0 for ephemeral)")
+	persistListenPort := flag.Bool("persist-listen-port", false, "Persist and reuse a fixed BitTorrent listen port in state.json when --listen-port is 0")
+	exitOnStdinEOF := flag.Bool("exit-on-stdin-eof", false, "Exit cleanly when stdin closes (prevents orphan process)")
 	flag.Parse()
 
 	// Send all diagnostic logs to stderr so stdout stays strictly reserved
@@ -36,8 +43,16 @@ func main() {
 		logger.Printf("error: invalid --port %d", *port)
 		os.Exit(2)
 	}
+	if *listenPort < 0 || *listenPort > 65535 {
+		logger.Printf("error: invalid --listen-port %d", *listenPort)
+		os.Exit(2)
+	}
 
-	mgr, err := manager.New(*dataDir, logger)
+	mgr, err := manager.NewWithOptions(*dataDir, manager.Options{
+		DefaultSavePath:   *defaultSavePath,
+		ListenPort:        *listenPort,
+		PersistListenPort: *persistListenPort,
+	}, logger)
 	if err != nil {
 		logger.Printf("error initializing torrent manager: %v", err)
 		os.Exit(1)
@@ -80,12 +95,23 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
+	stdinEOFCh := make(chan struct{})
+	if *exitOnStdinEOF {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			close(stdinEOFCh)
+		}()
+	}
+
+	var shutdownReason string
 	select {
 	case sig := <-sigCh:
-		logger.Printf("received signal %s, shutting down...", sig)
+		shutdownReason = fmt.Sprintf("received signal %s, shutting down...", sig)
+	case <-stdinEOFCh:
+		shutdownReason = "stdin closed (EOF), shutting down..."
 	case serveErr := <-errCh:
 		if serveErr != nil {
-			logger.Printf("http server error: %v", serveErr)
+			shutdownReason = fmt.Sprintf("http server error: %v", serveErr)
 		}
 	}
 
@@ -93,10 +119,16 @@ func main() {
 	defer cancel()
 
 	mgr.StopSSE()
-	if err := srv.Shutdown(ctx); err != nil {
-		logger.Printf("http shutdown error: %v", err)
+	shutdownErr := srv.Shutdown(ctx)
+	closeErr := mgr.Close()
+
+	if shutdownReason != "" {
+		logger.Println(shutdownReason)
 	}
-	if err := mgr.Close(); err != nil {
-		logger.Printf("manager close error: %v", err)
+	if shutdownErr != nil {
+		logger.Printf("http shutdown error: %v", shutdownErr)
+	}
+	if closeErr != nil {
+		logger.Printf("manager close error: %v", closeErr)
 	}
 }

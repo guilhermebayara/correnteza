@@ -61,12 +61,18 @@ struct SnapshotEvent: Codable, Sendable {
     let torrents: [Torrent]
 }
 
+struct CompletedEvent: Codable, Sendable, Equatable {
+    let infoHash: String
+    let name: String
+}
+
 struct TorrentsListResponse: Codable, Sendable {
     let torrents: [Torrent]
 }
 
 struct EngineSettings: Codable, Sendable {
     let defaultSavePath: String
+    let listenPort: Int?
 }
 
 struct AddMagnetRequest: Codable, Sendable {

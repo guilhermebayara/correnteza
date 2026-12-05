@@ -12,12 +12,34 @@ final class TorrentStore {
     var totalDownloadSpeed: Int64 = 0
     var totalUploadSpeed: Int64 = 0
     var lastError: String?
+    private(set) var isWindowVisible: Bool = true
+    private(set) var activeStreamMode: StreamMode = .none
+    private(set) var isEngineAvailable: Bool = true
+
+    enum StreamMode: Equatable, Sendable {
+        case none
+        case full
+        case lifecycle
+    }
 
     private var client: EngineClient?
     private var streamTask: Task<Void, Never>?
+    private var lifecycleTask: Task<Void, Never>?
     private var pendingURLs: [URL] = []
     private var knownCompletion: [String: Bool] = [:]
     private var hasSeededInitialState = false
+    private let session: URLSession
+    private let completionNotifier: @MainActor (String, String) -> Void
+
+    init(
+        session: URLSession = .shared,
+        completionNotifier: @escaping @MainActor (String, String) -> Void = { name, infoHash in
+            NotificationManager.shared.notifyDownloadCompleted(torrentName: name, infoHash: infoHash)
+        }
+    ) {
+        self.session = session
+        self.completionNotifier = completionNotifier
+    }
 
     var selectedTorrent: Torrent? {
         guard let selectedTorrentID else { return nil }
@@ -34,25 +56,49 @@ final class TorrentStore {
         }
     }
 
+    private var hasDownloadingTorrent: Bool {
+        torrents.contains { !$0.isCompleted && ($0.status == .downloading || $0.status == .metadata) }
+    }
+
     func count(for filter: SidebarFilter) -> Int {
         torrents.filter { filter.matches($0) }.count
     }
 
     func connect(baseURL: URL, token: String) {
-        let newClient = EngineClient(baseURL: baseURL, token: token)
+        let newClient = EngineClient(baseURL: baseURL, token: token, session: session)
         self.client = newClient
+        self.isEngineAvailable = true
         self.lastError = nil
 
-        streamTask?.cancel()
+        cancelStreams()
+        // Roda sozinho: busca estado inicial e mantem stream SSE adequado a visibilidade da janela.
+        // Com janela fechada, fecha mode=full e usa mode=lifecycle apenas se houver download ativo.
         streamTask = Task { [weak self] in
-            await self?.bootstrapAndStream(client: newClient)
+            await self?.bootstrapAndSync(client: newClient)
+        }
+    }
+
+    func handleEngineState(_ state: EngineState) {
+        switch state {
+        case .failed, .stopped:
+            isEngineAvailable = false
+            disconnect()
+        case .running:
+            isEngineAvailable = true
+        case .idle, .starting, .restarting:
+            break
         }
     }
 
     func disconnect() {
-        streamTask?.cancel()
-        streamTask = nil
+        cancelStreams()
         client = nil
+    }
+
+    func setWindowVisible(_ visible: Bool) {
+        guard isWindowVisible != visible else { return }
+        isWindowVisible = visible
+        syncStreamsForVisibility()
     }
 
     func handleIncomingURLs(_ urls: [URL]) {
@@ -80,6 +126,9 @@ final class TorrentStore {
             upsert(torrent)
             selectedTorrentID = torrent.id
             lastError = nil
+            if !isWindowVisible {
+                syncStreamsForVisibility()
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -103,6 +152,9 @@ final class TorrentStore {
             upsert(torrent)
             selectedTorrentID = torrent.id
             lastError = nil
+            if !isWindowVisible {
+                syncStreamsForVisibility()
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -123,6 +175,9 @@ final class TorrentStore {
         do {
             let updated = try await client.resume(infoHash: torrent.infoHash)
             upsert(updated)
+            if !isWindowVisible {
+                syncStreamsForVisibility()
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -144,6 +199,9 @@ final class TorrentStore {
             knownCompletion.removeValue(forKey: torrent.infoHash)
             if selectedTorrentID == torrent.infoHash {
                 selectedTorrentID = nil
+            }
+            if !isWindowVisible {
+                syncStreamsForVisibility()
             }
         } catch {
             lastError = error.localizedDescription
@@ -173,7 +231,7 @@ final class TorrentStore {
         }
     }
 
-    private func bootstrapAndStream(client: EngineClient) async {
+    private func bootstrapAndSync(client: EngineClient) async {
         do {
             let settings = try await client.getSettings()
             defaultSavePath = settings.defaultSavePath
@@ -195,20 +253,98 @@ final class TorrentStore {
             await processURLs(queued)
         }
 
-        while !Task.isCancelled {
+        guard !Task.isCancelled else { return }
+        syncStreamsForVisibility()
+    }
+
+    private func syncStreamsForVisibility() {
+        guard isEngineAvailable, let client else {
+            cancelStreams()
+            return
+        }
+
+        if isWindowVisible {
+            lifecycleTask?.cancel()
+            lifecycleTask = nil
+            activeStreamMode = .full
+            streamTask?.cancel()
+            // Roda sozinho: mantem SSE mode=full apenas com janela aberta;
+            // o motor envia snapshots a cada 1s somente se houver torrent ativo.
+            streamTask = Task { [weak self] in
+                await self?.runFullStream(client: client)
+            }
+        } else {
+            streamTask?.cancel()
+            streamTask = nil
+            totalDownloadSpeed = 0
+            totalUploadSpeed = 0
+            if hasDownloadingTorrent {
+                if lifecycleTask == nil || activeStreamMode != .lifecycle {
+                    activeStreamMode = .lifecycle
+                    // Roda sozinho: SSE mode=lifecycle sem envios periodicos com janela fechada,
+                    // ativo apenas enquanto houver download pendente para disparar notificacao.
+                    lifecycleTask = Task { [weak self] in
+                        await self?.runLifecycleStream(client: client)
+                    }
+                }
+            } else {
+                lifecycleTask?.cancel()
+                lifecycleTask = nil
+                activeStreamMode = .none
+            }
+        }
+    }
+
+    private func runFullStream(client: EngineClient) async {
+        while !Task.isCancelled && isEngineAvailable {
             do {
                 for try await snapshot in client.eventStream() {
-                    if Task.isCancelled { break }
+                    if Task.isCancelled || !isEngineAvailable { break }
                     totalDownloadSpeed = snapshot.totalDownloadSpeed
                     totalUploadSpeed = snapshot.totalUploadSpeed
                     applyTorrents(snapshot.torrents, allowNotifications: hasSeededInitialState)
                     hasSeededInitialState = true
                 }
             } catch {
-                if Task.isCancelled { break }
+                if Task.isCancelled || !isEngineAvailable { break }
             }
+            if Task.isCancelled || !isEngineAvailable { break }
             try? await Task.sleep(for: .seconds(1))
         }
+    }
+
+    private func runLifecycleStream(client: EngineClient) async {
+        while !Task.isCancelled && isEngineAvailable {
+            do {
+                for try await completed in client.lifecycleStream() {
+                    if Task.isCancelled || !isEngineAvailable { break }
+                    if knownCompletion[completed.infoHash] != true {
+                        knownCompletion[completed.infoHash] = true
+                        completionNotifier(completed.name, completed.infoHash)
+                    }
+                    if let refreshed = try? await client.fetchTorrents() {
+                        applyTorrents(refreshed, allowNotifications: false)
+                    }
+                    if !hasDownloadingTorrent {
+                        activeStreamMode = .none
+                        lifecycleTask = nil
+                        return
+                    }
+                }
+            } catch {
+                if Task.isCancelled || !isEngineAvailable { break }
+            }
+            if Task.isCancelled || !isEngineAvailable { break }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    private func cancelStreams() {
+        streamTask?.cancel()
+        streamTask = nil
+        lifecycleTask?.cancel()
+        lifecycleTask = nil
+        activeStreamMode = .none
     }
 
     private func processURLs(_ urls: [URL]) async {
@@ -225,10 +361,7 @@ final class TorrentStore {
         for t in incoming {
             let wasCompleted = knownCompletion[t.infoHash]
             if allowNotifications, t.isCompleted, wasCompleted == false {
-                NotificationManager.shared.notifyDownloadCompleted(
-                    torrentName: t.name,
-                    infoHash: t.infoHash
-                )
+                completionNotifier(t.name, t.infoHash)
             }
             knownCompletion[t.infoHash] = t.isCompleted
         }

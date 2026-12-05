@@ -209,10 +209,43 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode == "" {
+		mode = "full"
+	}
+	if mode != "full" && mode != "lifecycle" {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid events mode: expected 'full' or 'lifecycle'")
+		return
+	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	if mode == "lifecycle" {
+		ch, unsub := s.mgr.SubscribeLifecycle()
+		defer unsub()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case evt, open := <-ch:
+				if !open {
+					return
+				}
+				payload, err := json.Marshal(evt)
+				if err != nil {
+					continue
+				}
+				if _, err := fmt.Fprintf(w, "event: completed\ndata: %s\n\n", payload); err != nil {
+					return
+				}
+				flusher.Flush()
+			}
+		}
+	}
 
 	ch, unsub := s.mgr.Subscribe()
 	defer unsub()

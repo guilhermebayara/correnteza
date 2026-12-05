@@ -1,0 +1,289 @@
+import Foundation
+import os
+import XCTest
+@testable import Correnteza
+
+final class StubURLProtocol: URLProtocol, @unchecked Sendable {
+    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
+
+    private static let lock = OSAllocatedUnfairLock<Handler?>(initialState: nil)
+
+    static func setHandler(_ handler: Handler?) {
+        lock.withLock { $0 = handler }
+    }
+
+    static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        let handler = Self.lock.withLock { $0 }
+        guard let handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unknown))
+            return
+        }
+        do {
+            let (response, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !data.isEmpty {
+                client?.urlProtocol(self, didLoad: data)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+final class EngineClientTests: XCTestCase {
+    private let baseURL = URL(string: "http://127.0.0.1:49999")!
+    private let token = "test-secret-token"
+
+    override func tearDown() {
+        StubURLProtocol.setHandler(nil)
+        super.tearDown()
+    }
+
+    private func makeClient() -> EngineClient {
+        EngineClient(baseURL: baseURL, token: token, session: StubURLProtocol.makeSession())
+    }
+
+    private static func readBody(_ request: URLRequest) -> Data {
+        if let body = request.httpBody {
+            return body
+        }
+        guard let stream = request.httpBodyStream else {
+            return Data()
+        }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count <= 0 { break }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+
+    private func sampleTorrentJSON(infoHash: String = "0123456789abcdef0123456789abcdef01234567", status: String = "downloading") -> [String: Any] {
+        [
+            "infoHash": infoHash,
+            "name": "sample.iso",
+            "status": status,
+            "isCompleted": status == "seeding",
+            "progress": status == "seeding" ? 1.0 : 0.5,
+            "totalBytes": 2048,
+            "downloadedBytes": status == "seeding" ? 2048 : 1024,
+            "downloadSpeed": 512,
+            "uploadSpeed": 128,
+            "etaSeconds": 2,
+            "activePeers": 1,
+            "totalPeers": 3,
+            "savePath": "/tmp/downloads",
+            "addedAt": "2026-12-05T10:00:00Z",
+            "hasMetadata": true,
+            "files": [
+                [
+                    "index": 0,
+                    "path": "sample.iso",
+                    "length": 2048,
+                    "completedBytes": status == "seeding" ? 2048 : 1024,
+                    "progress": status == "seeding" ? 1.0 : 0.5,
+                    "selected": true,
+                ]
+            ],
+        ]
+    }
+
+    func testRestEndpointsRequestAssemblyAndResponseDecoding() async throws {
+        let recorded = OSAllocatedUnfairLock<[(String, String, String)]>(initialState: [])
+        let torrentDict = sampleTorrentJSON()
+        let torrentsListData = try JSONSerialization.data(withJSONObject: ["torrents": [torrentDict]])
+        let settingsData = try JSONSerialization.data(withJSONObject: ["defaultSavePath": "/tmp/dl", "listenPort": 54321])
+        let updatedSettingsData = try JSONSerialization.data(withJSONObject: ["defaultSavePath": "/tmp/dl2", "listenPort": 54321])
+        let torrentData = try JSONSerialization.data(withJSONObject: torrentDict)
+        let pausedTorrentData = try JSONSerialization.data(withJSONObject: sampleTorrentJSON(status: "paused"))
+        let deletedData = try JSONSerialization.data(withJSONObject: [
+            "deleted": true,
+            "infoHash": "0123456789abcdef0123456789abcdef01234567",
+            "deletedFiles": true,
+        ])
+        let notFoundData = try JSONSerialization.data(withJSONObject: ["error": "not_found", "message": "unknown"])
+
+        StubURLProtocol.setHandler { req in
+            let auth = req.value(forHTTPHeaderField: "Authorization") ?? ""
+            let path = req.url?.path ?? ""
+            let query = req.url?.query.map { "?\($0)" } ?? ""
+            let method = req.httpMethod ?? ""
+            recorded.withLock { $0.append((method, path + query, auth)) }
+
+            let url = req.url!
+            let data: Data
+            let statusCode: Int
+            switch (method, path) {
+            case ("GET", "/api/v1/torrents"):
+                statusCode = 200
+                data = torrentsListData
+            case ("GET", "/api/v1/settings"):
+                statusCode = 200
+                data = settingsData
+            case ("PATCH", "/api/v1/settings"):
+                statusCode = 200
+                data = updatedSettingsData
+            case ("POST", "/api/v1/torrents/magnet"):
+                statusCode = 201
+                data = torrentData
+            case ("POST", "/api/v1/torrents/file"):
+                let body = Self.readBody(req)
+                let bodyStr = String(decoding: body, as: UTF8.self)
+                XCTAssertTrue(bodyStr.contains("name=\"file\""), "Multipart body missing file field")
+                statusCode = 201
+                data = torrentData
+            case ("POST", "/api/v1/torrents/0123456789abcdef0123456789abcdef01234567/pause"):
+                statusCode = 200
+                data = pausedTorrentData
+            case ("POST", "/api/v1/torrents/0123456789abcdef0123456789abcdef01234567/resume"):
+                statusCode = 200
+                data = torrentData
+            case ("PUT", "/api/v1/torrents/0123456789abcdef0123456789abcdef01234567/files"):
+                statusCode = 200
+                data = torrentData
+            case ("DELETE", "/api/v1/torrents/0123456789abcdef0123456789abcdef01234567"):
+                statusCode = 200
+                data = deletedData
+            default:
+                statusCode = 404
+                data = notFoundData
+            }
+
+            let resp = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            return (resp, data)
+        }
+
+        let client = makeClient()
+        let torrents = try await client.fetchTorrents()
+        XCTAssertEqual(torrents.count, 1)
+        XCTAssertEqual(torrents[0].name, "sample.iso")
+
+        let settings = try await client.getSettings()
+        XCTAssertEqual(settings.defaultSavePath, "/tmp/dl")
+        XCTAssertEqual(settings.listenPort, 54321)
+
+        let updatedSettings = try await client.updateDefaultSavePath("/tmp/dl2")
+        XCTAssertEqual(updatedSettings.defaultSavePath, "/tmp/dl2")
+
+        let addedMag = try await client.addMagnet(uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+        XCTAssertEqual(addedMag.infoHash, "0123456789abcdef0123456789abcdef01234567")
+
+        let tempTorrent = FileManager.default.temporaryDirectory.appendingPathComponent("test-\(UUID().uuidString).torrent")
+        try Data("d4:infod4:name4:teste4:teste".utf8).write(to: tempTorrent)
+        defer { try? FileManager.default.removeItem(at: tempTorrent) }
+        let addedFile = try await client.addTorrentFile(fileURL: tempTorrent, savePath: "/tmp/dl")
+        XCTAssertEqual(addedFile.name, "sample.iso")
+
+        let paused = try await client.pause(infoHash: addedMag.infoHash)
+        XCTAssertEqual(paused.status, .paused)
+
+        let resumed = try await client.resume(infoHash: addedMag.infoHash)
+        XCTAssertEqual(resumed.status, .downloading)
+
+        let filesUpdated = try await client.updateFiles(infoHash: addedMag.infoHash, updates: [FileSelectionUpdate(index: 0, selected: true)])
+        XCTAssertEqual(filesUpdated.files.count, 1)
+
+        let deleted = try await client.remove(infoHash: addedMag.infoHash, deleteFiles: true)
+        XCTAssertTrue(deleted.deleted)
+        XCTAssertTrue(deleted.deletedFiles)
+
+        let calls = recorded.withLock { $0 }
+        XCTAssertEqual(calls.count, 9)
+        for (_, _, auth) in calls {
+            XCTAssertEqual(auth, "Bearer \(token)")
+        }
+        XCTAssertTrue(calls.contains { $0.0 == "DELETE" && $0.1 == "/api/v1/torrents/\(addedMag.infoHash)?deleteFiles=true" })
+    }
+
+    func testServerErrorDecoding() async {
+        StubURLProtocol.setHandler { req in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "error": "bad_request",
+                "message": "invalid magnet URI",
+            ])
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 400, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            return (resp, data)
+        }
+
+        let client = makeClient()
+        do {
+            _ = try await client.addMagnet(uri: "invalid")
+            XCTFail("Expected serverError")
+        } catch let EngineClientError.serverError(code, msg) {
+            XCTAssertEqual(code, 400)
+            XCTAssertEqual(msg, "invalid magnet URI")
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testSSEFullAndLifecycleStreams() async throws {
+        let torrentDict = sampleTorrentJSON()
+        let snapPayload = try JSONSerialization.data(withJSONObject: [
+            "timestamp": "2026-12-05T10:00:01Z",
+            "totalDownloadSpeed": 512,
+            "totalUploadSpeed": 128,
+            "torrents": [torrentDict],
+        ])
+        let snapLine = String(decoding: snapPayload, as: UTF8.self)
+        let compPayload = try JSONSerialization.data(withJSONObject: [
+            "infoHash": "0123456789abcdef0123456789abcdef01234567",
+            "name": "sample.iso",
+        ])
+        let compLine = String(decoding: compPayload, as: UTF8.self)
+
+        StubURLProtocol.setHandler { req in
+            let mode = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "mode" })?.value
+            let sseText: String
+            if mode == "lifecycle" {
+                sseText = "event: completed\ndata: \(compLine)\n\n"
+            } else {
+                sseText = "event: snapshot\ndata: \(snapLine)\n\n"
+            }
+            let resp = HTTPURLResponse(
+                url: req.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "text/event-stream"]
+            )!
+            return (resp, Data(sseText.utf8))
+        }
+
+        let client = makeClient()
+        var snapshots: [SnapshotEvent] = []
+        for try await snap in client.eventStream() {
+            snapshots.append(snap)
+        }
+        XCTAssertEqual(snapshots.count, 1)
+        XCTAssertEqual(snapshots[0].totalDownloadSpeed, 512)
+        XCTAssertEqual(snapshots[0].torrents.first?.name, "sample.iso")
+
+        var completions: [CompletedEvent] = []
+        for try await evt in client.lifecycleStream() {
+            completions.append(evt)
+        }
+        XCTAssertEqual(completions, [CompletedEvent(infoHash: "0123456789abcdef0123456789abcdef01234567", name: "sample.iso")])
+    }
+}
