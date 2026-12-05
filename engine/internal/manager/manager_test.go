@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,7 +82,7 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) bool {
 	return cond()
 }
 
-func TestNoTickerWithoutSubscriber(t *testing.T) {
+func TestSamplerRunsOnlyDuringTransfer(t *testing.T) {
 	dataDir := t.TempDir()
 	saveDir := t.TempDir()
 	logger := log.New(io.Discard, "", 0)
@@ -95,14 +96,36 @@ func TestNoTickerWithoutSubscriber(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	raw := buildTestTorrent(t, "active-no-sub.bin", "", bytes.Repeat([]byte("a"), 32768))
-	if _, err := mgr.AddTorrentBytes(raw, saveDir, false); err != nil {
+	// Paused torrent -> no sampler running.
+	raw := buildTestTorrent(t, "paused-no-sub.bin", "", bytes.Repeat([]byte("a"), 32768))
+	added, err := mgr.AddTorrentBytes(raw, saveDir, true)
+	if err != nil {
 		t.Fatalf("AddTorrentBytes: %v", err)
 	}
-
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(80 * time.Millisecond)
 	if got := mgr.ActiveTickers(); got != 0 {
-		t.Fatalf("expected 0 active tickers without subscriber, got %d", got)
+		t.Fatalf("expected 0 active samplers for paused torrent, got %d", got)
+	}
+	if hist := mgr.GetSpeedHistory(); len(hist.Samples) != 0 {
+		t.Fatalf("expected 0 speed samples while paused, got %d", len(hist.Samples))
+	}
+
+	// Resuming an incomplete torrent starts sampling even with no SSE subscriber (for speed history).
+	if _, err := mgr.Resume(added.InfoHash); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if !waitUntil(t, time.Second, func() bool {
+		return mgr.ActiveTickers() == 1 && len(mgr.GetSpeedHistory().Samples) > 0
+	}) {
+		t.Fatalf("expected sampler running and recording history without subscriber")
+	}
+
+	// Pausing again stops sampling.
+	if _, err := mgr.Pause(added.InfoHash); err != nil {
+		t.Fatalf("Pause: %v", err)
+	}
+	if !waitUntil(t, time.Second, func() bool { return mgr.ActiveTickers() == 0 }) {
+		t.Fatalf("expected sampler to stop after pause, got %d", mgr.ActiveTickers())
 	}
 }
 
@@ -1533,5 +1556,189 @@ func TestVerifyTransitionsAndDetectsCorruption(t *testing.T) {
 	}) {
 		got, _ := mgr.GetTorrent(added.InfoHash)
 		t.Fatalf("expected status downloading and isCompleted=false after verifying corrupted file, got status=%s completed=%v", got.Status, got.IsCompleted)
+	}
+}
+
+func TestSpeedHistoryRingMax600AndSnapshotLatestSample(t *testing.T) {
+	dataDir := t.TempDir()
+	saveDir := t.TempDir()
+	logger := log.New(io.Discard, "", 0)
+
+	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  2 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+	defer mgr.Close()
+
+	// Unpaused incomplete torrent samples continuously into the 600-slot ring.
+	raw := buildTestTorrent(t, "ring600.bin", "", bytes.Repeat([]byte("z"), 32768))
+	if _, err := mgr.AddTorrentBytes(raw, saveDir, false); err != nil {
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+
+	// Wait until more than 620 ticks have fired so wrap-around occurs.
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(mgr.GetSpeedHistory().Samples) == 600 {
+			time.Sleep(150 * time.Millisecond)
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	hist := mgr.GetSpeedHistory()
+	if len(hist.Samples) != 600 {
+		t.Fatalf("expected speed history ring capped at 600 samples, got %d", len(hist.Samples))
+	}
+	for i := 1; i < len(hist.Samples); i++ {
+		prevT, err1 := time.Parse(time.RFC3339, hist.Samples[i-1].Timestamp)
+		curT, err2 := time.Parse(time.RFC3339, hist.Samples[i].Timestamp)
+		if err1 != nil || err2 != nil {
+			t.Fatalf("invalid timestamp in speed history: %v %v", err1, err2)
+		}
+		if curT.Before(prevT) {
+			t.Fatalf("expected oldest-first ordering at index %d: %v before %v", i, curT, prevT)
+		}
+	}
+
+	snap := mgr.Snapshot()
+	if snap.LatestSpeedSample == nil {
+		t.Fatalf("expected non-nil SnapshotEvent.LatestSpeedSample")
+	}
+	last := hist.Samples[len(hist.Samples)-1]
+	if *snap.LatestSpeedSample != last {
+		t.Fatalf("expected LatestSpeedSample=%+v to match last ring sample=%+v", *snap.LatestSpeedSample, last)
+	}
+}
+
+func TestSeedingIdleZeroPauseAndInstantWakeOnTransfer(t *testing.T) {
+	payload := make([]byte, 32*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	raw := buildTestTorrent(t, "idle-seed.bin", "", payload)
+
+	saveDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(saveDir, "idle-seed.bin"), payload, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	dataDir := t.TempDir()
+	preCfg := torrent.NewDefaultClientConfig()
+	preCfg.DataDir = dataDir
+	preCfg.ListenPort = 0
+	preCfg.NoDHT = true
+	preCfg.NoDefaultPortForwarding = true
+	preCfg.DisableIPv6 = true
+	preCfg.DefaultStorage = storage.NewFile(saveDir)
+	preClient, err := torrent.NewClient(preCfg)
+	if err != nil {
+		t.Fatalf("preClient: %v", err)
+	}
+	mi, _ := metainfo.Load(bytes.NewReader(raw))
+	pt, _ := preClient.AddTorrent(mi)
+	<-pt.GotInfo()
+	pt.VerifyData()
+	preClient.Close()
+
+	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath:   saveDir,
+		TickerInterval:    25 * time.Millisecond,
+		IdleZeroThreshold: 3,
+	}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+	defer mgr.Close()
+
+	added, err := mgr.AddTorrentBytes(raw, saveDir, false)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+
+	// Seeding with 0 peers -> sampler does not run.
+	time.Sleep(80 * time.Millisecond)
+	if mgr.ActiveTickers() != 0 {
+		t.Fatalf("expected 0 active samplers while seeding with 0 peers, got %d", mgr.ActiveTickers())
+	}
+
+	// Connect an idle BitTorrent peer over TCP (68-byte handshake) that stays connected without requesting pieces.
+	ihBytes, err := hex.DecodeString(added.InfoHash)
+	if err != nil {
+		t.Fatalf("hex.DecodeString: %v", err)
+	}
+	idleConn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", mgr.LocalPort()), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial mgr: %v", err)
+	}
+	defer idleConn.Close()
+	handshake := make([]byte, 68)
+	handshake[0] = 19
+	copy(handshake[1:20], "BitTorrent protocol")
+	copy(handshake[28:48], ihBytes)
+	copy(handshake[48:68], []byte("-TEST01-000000000001"))
+	if _, err := idleConn.Write(handshake); err != nil {
+		t.Fatalf("write handshake: %v", err)
+	}
+	// Drain mgr's handshake in background so TCP buffers never stall.
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			if _, rErr := idleConn.Read(buf); rErr != nil {
+				return
+			}
+		}
+	}()
+
+	// Wait for peer connection to register while sending 0 B/s.
+	if !waitUntil(t, 5*time.Second, func() bool {
+		got, err := mgr.GetTorrent(added.InfoHash)
+		return err == nil && got.ActivePeers > 0
+	}) {
+		t.Fatal("timed out waiting for idle peer connection")
+	}
+
+	// Subscribe briefly to trigger syncTickerLocked while peer is connected at 0 B/s,
+	// then wait for IdleZeroThreshold (3 ticks * 25ms) to shut down the sampler.
+	lcCh, unsubLC := mgr.SubscribeLifecycle()
+	defer unsubLC()
+	_, unsub := mgr.Subscribe()
+	unsub()
+
+	if !waitUntil(t, 3*time.Second, func() bool {
+		return mgr.ActiveTickers() == 0 && len(mgr.GetSpeedHistory().Samples) >= 3
+	}) {
+		t.Fatalf("expected sampler to shut down after 3 zero ticks while seeding with idle peer (tickers=%d samples=%d)",
+			mgr.ActiveTickers(), len(mgr.GetSpeedHistory().Samples))
+	}
+
+	// Now a real leecher connects and downloads: storage ReadAt/WriteTo wakes sampler automatically and emits returned without polling GetTorrent!
+	leechCfg := torrent.NewDefaultClientConfig()
+	leechCfg.DataDir = t.TempDir()
+	leechCfg.ListenHost = func(string) string { return "127.0.0.1" }
+	leechCfg.ListenPort = 0
+	leechCfg.NoDHT = true
+	leechCfg.NoDefaultPortForwarding = true
+	leechCfg.DisableIPv6 = true
+	leechCfg.DefaultStorage = storage.NewFile(t.TempDir())
+	leechClient, err := torrent.NewClient(leechCfg)
+	if err != nil {
+		t.Fatalf("leechClient: %v", err)
+	}
+	defer leechClient.Close()
+
+	lt, _ := leechClient.AddTorrent(mi)
+	<-lt.GotInfo()
+	lt.AddPeers([]torrent.PeerInfo{{Addr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: mgr.LocalPort()}}})
+	lt.DownloadAll()
+	select {
+	case sseEvt := <-lcCh:
+		if sseEvt.Name != "returned" {
+			t.Fatalf("expected returned event on lifecycle stream after wake, got %+v", sseEvt)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for automatic wake and returned event")
 	}
 }

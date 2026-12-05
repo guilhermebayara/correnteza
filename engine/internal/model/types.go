@@ -83,15 +83,28 @@ type Torrent struct {
 	Files           []TorrentFile `json:"files"`
 }
 
+// SpeedSample represents a 1-second aggregate transfer speed sample.
+type SpeedSample struct {
+	Timestamp     string `json:"timestamp"`
+	DownloadSpeed int64  `json:"downloadSpeed"`
+	UploadSpeed   int64  `json:"uploadSpeed"`
+}
+
+// SpeedHistoryResponse is returned by GET /api/v1/speed-history.
+type SpeedHistoryResponse struct {
+	Samples []SpeedSample `json:"samples"`
+}
+
 // SnapshotEvent is emitted over SSE (/api/v1/events?mode=full) on connect,
-// on state changes, and every 1 second while at least one torrent is active.
+// on state changes, and every 1 second while active.
 type SnapshotEvent struct {
-	Timestamp             string    `json:"timestamp"`
-	TotalDownloadSpeed    int64     `json:"totalDownloadSpeed"`
-	TotalUploadSpeed      int64     `json:"totalUploadSpeed"`
-	LifetimeReceivedBytes int64     `json:"lifetimeReceivedBytes"`
-	LifetimeSentBytes     int64     `json:"lifetimeSentBytes"`
-	Torrents              []Torrent `json:"torrents"`
+	Timestamp             string       `json:"timestamp"`
+	TotalDownloadSpeed    int64        `json:"totalDownloadSpeed"`
+	TotalUploadSpeed      int64        `json:"totalUploadSpeed"`
+	LifetimeReceivedBytes int64        `json:"lifetimeReceivedBytes"`
+	LifetimeSentBytes     int64        `json:"lifetimeSentBytes"`
+	LatestSpeedSample     *SpeedSample `json:"latestSpeedSample"`
+	Torrents              []Torrent    `json:"torrents"`
 }
 
 // StatsResponse is returned by GET /api/v1/stats.

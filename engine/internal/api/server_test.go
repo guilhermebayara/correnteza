@@ -143,6 +143,19 @@ func TestAuthRejectionAndHealth(t *testing.T) {
 	if err := json.NewDecoder(respStats.Body).Decode(&st); err != nil {
 		t.Fatalf("decode stats: %v", err)
 	}
+
+	respHist := authedRequest(t, http.MethodGet, ts.URL+"/api/v1/speed-history", nil, "")
+	defer respHist.Body.Close()
+	if respHist.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/speed-history status = %d", respHist.StatusCode)
+	}
+	var hist model.SpeedHistoryResponse
+	if err := json.NewDecoder(respHist.Body).Decode(&hist); err != nil {
+		t.Fatalf("decode speed history: %v", err)
+	}
+	if hist.Samples == nil {
+		t.Fatalf("expected non-nil samples array")
+	}
 }
 
 func TestSettingsAndValidation(t *testing.T) {
