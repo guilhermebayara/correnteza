@@ -54,15 +54,15 @@ type nonClosingPieceCompletion struct {
 func (nonClosingPieceCompletion) Close() error { return nil }
 
 type entry struct {
-	t             *torrent.Torrent
-	infoHash      string
-	name          string
-	magnetURI     string
-	hasTorrent    bool
-	savePath      string
-	paused        bool
-	wasCompleted  bool
-	cancelWatch   context.CancelFunc
+	t              *torrent.Torrent
+	infoHash       string
+	name           string
+	magnetURI      string
+	hasTorrent     bool
+	savePath       string
+	paused         bool
+	wasCompleted   bool
+	cancelWatch    context.CancelFunc
 	addedAt        time.Time
 	selectedFiles  map[int]bool
 	filePriorities map[int]model.FilePriority
@@ -76,6 +76,7 @@ type entry struct {
 	verifying      bool
 	verifyProgress float64
 	cancelVerify   context.CancelFunc
+	verifyDone     chan struct{}
 	storageRef     *managedStorage
 
 	lastReadBytes    int64
@@ -115,20 +116,22 @@ type Manager struct {
 	listenPort        int
 	logger            *log.Logger
 
-	downloadLimiter    *rate.Limiter
-	uploadLimiter      *rate.Limiter
 	downloadLimit      int64
 	uploadLimit        int64
 	lightMode          bool
 	lightDownloadLimit int64
 	lightUploadLimit   int64
 
-	entries map[string]*entry
+	// queueMu serializes add/remove/close across library calls without holding mu during Drop.
+	queueMu         sync.Mutex
+	entries         map[string]*entry
+	pendingRemovals map[string]model.PersistedTorrent
 
 	archivedReceivedBytes int64
 	archivedSentBytes     int64
 
 	saveTimer              *time.Timer
+	counterSaveTimer       *time.Timer
 	counterFlushInterval   time.Duration
 	lastCounterSaveAt      time.Time
 	lastSavedTotalTransfer int64
@@ -187,10 +190,7 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 	defaultSave := resolveInitialSavePath(absDataDir, opts.DefaultSavePath)
 	statePath := filepath.Join(absDataDir, "state.json")
 
-	downloadLimiter := rate.NewLimiter(rate.Inf, maxRateBurst)
-	uploadLimiter := rate.NewLimiter(rate.Inf, maxRateBurst)
-
-	client, persistedPort, needsSavePort, err := openTorrentClient(absDataDir, defaultSave, statePath, opts, pc, downloadLimiter, uploadLimiter, logger)
+	client, persistedPort, needsSavePort, err := openTorrentClient(absDataDir, defaultSave, statePath, opts, pc, logger)
 	if err != nil {
 		_ = pc.Close()
 		return nil, fmt.Errorf("start torrent client: %w", err)
@@ -227,11 +227,10 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		persistListenPort:    opts.PersistListenPort && opts.ListenPort == 0,
 		listenPort:           persistedPort,
 		logger:               logger,
-		downloadLimiter:      downloadLimiter,
-		uploadLimiter:        uploadLimiter,
 		lightDownloadLimit:   model.DefaultLightDownloadLimit,
 		lightUploadLimit:     model.DefaultLightUploadLimit,
 		entries:              make(map[string]*entry),
+		pendingRemovals:      make(map[string]model.PersistedTorrent),
 		counterFlushInterval: flushInterval,
 		lastCounterSaveAt:    time.Now(),
 		tickerInterval:       interval,
@@ -263,8 +262,6 @@ func openTorrentClient(
 	statePath string,
 	opts Options,
 	pc storage.PieceCompletion,
-	downloadLimiter *rate.Limiter,
-	uploadLimiter *rate.Limiter,
 	logger *log.Logger,
 ) (*torrent.Client, int, bool, error) {
 	newConfig := func(port int) *torrent.ClientConfig {
@@ -277,8 +274,9 @@ func openTorrentClient(
 			PieceCompletion: nonClosingPieceCompletion{pc},
 		})
 		cfg.Seed = true
-		cfg.DownloadRateLimiter = downloadLimiter
-		cfg.UploadRateLimiter = uploadLimiter
+		cfg.DownloadRateLimiter = rate.NewLimiter(rate.Inf, maxRateBurst)
+		cfg.UploadRateLimiter = rate.NewLimiter(rate.Inf, cfg.MaxAllocPeerRequestDataPerConn)
+		cfg.DynamicRateLimits = true
 		return cfg
 	}
 
@@ -599,7 +597,13 @@ func (m *Manager) ActiveCompletionWatchers() int32 {
 
 // Close flushes pending state, stops background goroutines, and closes the torrent client and DB.
 func (m *Manager) Close() error {
+	m.queueMu.Lock()
+	defer m.queueMu.Unlock()
 	m.closeMu.Lock()
+	if m.closed {
+		m.closeMu.Unlock()
+		return nil
+	}
 	m.closed = true
 	m.cancel()
 	m.closeMu.Unlock()
@@ -613,6 +617,7 @@ func (m *Manager) Close() error {
 		m.saveTimer.Stop()
 		m.saveTimer = nil
 	}
+	m.cancelCounterSaveLocked()
 	for _, e := range m.entries {
 		if e.cancelWait != nil {
 			e.cancelWait()
@@ -681,12 +686,15 @@ func (m *Manager) Subscribe() (<-chan model.SSEEvent, func()) {
 	m.mu.Lock()
 	snap := m.sampleAndBuildSnapshotLocked(time.Now().UTC(), false)
 	m.syncTickerLocked()
-	m.mu.Unlock()
-
-	select {
-	case ch <- model.SSEEvent{Name: "snapshot", Data: snap}:
-	default:
+	m.sseMu.Lock()
+	if _, subscribed := m.fullSubscribers[ch]; subscribed {
+		select {
+		case ch <- model.SSEEvent{Name: "snapshot", Data: snap}:
+		default:
+		}
 	}
+	m.sseMu.Unlock()
+	m.mu.Unlock()
 
 	return ch, func() {
 		m.sseMu.Lock()
@@ -883,6 +891,7 @@ func (m *Manager) samplerLoop(ctx context.Context) {
 		m.mu.Lock()
 		m.tickerCancel = nil
 		m.tickerStopping = false
+		m.scheduleFinalCounterSaveLocked()
 		if shouldRun, _, _ := m.hasTransferWorkLocked(); m.ctx.Err() == nil && shouldRun {
 			m.syncTickerLocked()
 		} else {
@@ -1183,6 +1192,10 @@ func (m *Manager) buildSnapshotLocked(now time.Time) model.SnapshotEvent {
 	var totalDown, totalUp int64
 	lifetimeRec := m.archivedReceivedBytes
 	lifetimeSent := m.archivedSentBytes
+	for _, pending := range m.pendingRemovals {
+		lifetimeRec += pending.ReceivedBytes
+		lifetimeSent += pending.SentBytes
+	}
 	for _, t := range list {
 		totalDown += t.DownloadSpeed
 		totalUp += t.UploadSpeed
@@ -1206,6 +1219,10 @@ func (m *Manager) GetStats() model.StatsResponse {
 	defer m.mu.Unlock()
 	rec := m.archivedReceivedBytes
 	sent := m.archivedSentBytes
+	for _, pending := range m.pendingRemovals {
+		rec += pending.ReceivedBytes
+		sent += pending.SentBytes
+	}
 	for _, e := range m.entries {
 		eRec, eSent := entryTransferTotals(e, e.t.Stats())
 		rec += eRec
@@ -1291,8 +1308,9 @@ func (m *Manager) applyRateLimitersLocked() {
 		effDown = effectiveLightLimit(m.downloadLimit, m.lightDownloadLimit)
 		effUp = effectiveLightLimit(m.uploadLimit, m.lightUploadLimit)
 	}
-	applyLimiter(m.downloadLimiter, effDown)
-	applyLimiter(m.uploadLimiter, effUp)
+	down, downCredit := rateLimit(effDown)
+	up, upCredit := rateLimit(effUp)
+	m.client.SetTransferRateLimits(down, up, downCredit, upCredit)
 }
 
 func effectiveLightLimit(normalLimit, lightLimit int64) int64 {
@@ -1305,24 +1323,12 @@ func effectiveLightLimit(normalLimit, lightLimit int64) int64 {
 	return lightLimit
 }
 
-func applyLimiter(lim *rate.Limiter, bytesPerSec int64) {
-	if lim == nil {
-		return
+func rateLimit(bytesPerSec int64) (rate.Limit, int) {
+	if bytesPerSec == 0 {
+		return rate.Inf, 0
 	}
-	if bytesPerSec <= 0 {
-		lim.SetLimit(rate.Inf)
-		lim.SetBurst(maxRateBurst)
-		return
-	}
-	burst := int(bytesPerSec / 2)
-	if burst < minRateBurst {
-		burst = minRateBurst
-	}
-	if burst > maxRateBurst {
-		burst = maxRateBurst
-	}
-	lim.SetLimit(rate.Limit(bytesPerSec))
-	lim.SetBurst(burst)
+	credit := min(max(bytesPerSec/2, minRateBurst), maxRateBurst)
+	return rate.Limit(bytesPerSec), int(credit)
 }
 
 func validateAndEnsureDir(p string) (string, error) {
@@ -1441,6 +1447,17 @@ func (m *Manager) addSpec(
 	}
 
 	ih := strings.ToLower(spec.InfoHash.HexString())
+	m.queueMu.Lock()
+	defer m.queueMu.Unlock()
+	m.mu.Lock()
+	_, removalPending := m.pendingRemovals[ih]
+	m.mu.Unlock()
+	if removalPending {
+		return model.Torrent{}, errors.New("a remoção anterior ainda precisa ser gravada")
+	}
+	if m.ctx.Err() != nil {
+		return model.Torrent{}, m.ctx.Err()
+	}
 	managedStor := m.storageFor(ih, cleanedDir)
 	spec.Storage = managedStor
 	spec.DisallowDataDownload = paused || pathErr != nil
@@ -1541,7 +1558,7 @@ func (m *Manager) waitForMetadata(ctx context.Context, infoHash string, t *torre
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.entries[infoHash]
-	if !ok {
+	if !ok || e.t != t || ctx.Err() != nil {
 		return
 	}
 	if rawBuf.Len() > 0 && !e.hasTorrent {
@@ -1872,9 +1889,10 @@ func (m *Manager) Verify(infoHash string) (model.Torrent, error) {
 
 	verifyCtx, cancelVerify := context.WithCancel(m.ctx)
 	e.cancelVerify = cancelVerify
+	e.verifyDone = make(chan struct{})
 
 	m.wg.Add(1)
-	go m.runVerify(verifyCtx, key, e.t)
+	go m.runVerify(verifyCtx, key, e.t, e.verifyDone)
 
 	res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
 	m.emitSnapshotIfSubscribedLocked()
@@ -1882,8 +1900,10 @@ func (m *Manager) Verify(infoHash string) (model.Torrent, error) {
 	return res, nil
 }
 
-func (m *Manager) runVerify(ctx context.Context, infoHash string, t *torrent.Torrent) {
+// Roda sozinho: verifica uma peça por vez após a ação do usuário, mesmo com a janela fechada.
+func (m *Manager) runVerify(ctx context.Context, infoHash string, t *torrent.Torrent, done chan<- struct{}) {
 	defer m.wg.Done()
+	defer close(done)
 
 	numPieces := t.NumPieces()
 	var verifyErr error
@@ -2006,43 +2026,69 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 // Remove drops a torrent from the engine and optionally removes downloaded data.
 func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrentResponse, error) {
 	key := strings.ToLower(strings.TrimSpace(infoHash))
+	m.queueMu.Lock()
+	defer m.queueMu.Unlock()
 
 	m.mu.Lock()
-	e, ok := m.entries[key]
-	if !ok {
+	e, active := m.entries[key]
+	pending, retry := m.pendingRemovals[key]
+	if !active && !retry {
 		m.mu.Unlock()
 		return model.DeleteTorrentResponse{}, ErrNotFound
 	}
 
-	if e.cancelWait != nil {
-		e.cancelWait()
-	}
-	if e.cancelWatch != nil {
-		e.cancelWatch()
-		e.cancelWatch = nil
-	}
-	if e.cancelVerify != nil {
-		e.cancelVerify()
-		e.cancelVerify = nil
+	if active {
+		delete(m.entries, key)
+		pending = persistedTorrent(e)
+		m.pendingRemovals[key] = pending
+		if e.cancelWait != nil {
+			e.cancelWait()
+		}
+		if e.cancelWatch != nil {
+			e.cancelWatch()
+		}
+		if e.cancelVerify != nil {
+			e.cancelVerify()
+		}
+		m.mu.Unlock()
+
+		// Drop waits for storage reads that may be reporting an error under mu.
+		e.t.Drop()
+		if e.verifyDone != nil {
+			<-e.verifyDone
+		}
+
+		m.mu.Lock()
+		pending.ReceivedBytes, pending.SentBytes = entryTransferTotals(e, e.t.Stats())
 	}
 
-	var bestName string
-	if info := e.t.Info(); info != nil {
-		bestName = info.BestName()
+	// Commit the queue removal and archived transfer in the same state.json rename.
+	delete(m.pendingRemovals, key)
+	m.archivedReceivedBytes += pending.ReceivedBytes
+	m.archivedSentBytes += pending.SentBytes
+	if err := m.saveStateLocked(); err != nil {
+		m.archivedReceivedBytes -= pending.ReceivedBytes
+		m.archivedSentBytes -= pending.SentBytes
+		m.pendingRemovals[key] = pending
+		m.emitSnapshotIfSubscribedLocked()
+		m.mu.Unlock()
+		return model.DeleteTorrentResponse{}, fmt.Errorf("save torrent removal: %w", err)
 	}
-	savePath := e.savePath
-
-	rec, sent := entryTransferTotals(e, e.t.Stats())
-	m.archivedReceivedBytes += rec
-	m.archivedSentBytes += sent
-
-	e.t.Drop()
-	delete(m.entries, key)
+	bestName := ""
+	if e != nil {
+		if info := e.t.Info(); info != nil {
+			bestName = info.BestName()
+		}
+	} else if mi, err := metainfo.LoadFromFile(m.torrentCachePath(key)); err == nil {
+		if info, err := mi.UnmarshalInfo(); err == nil {
+			bestName = info.BestName()
+		}
+	}
 	_ = os.Remove(m.torrentCachePath(key))
-
-	m.scheduleSaveLocked()
 	m.emitSnapshotIfSubscribedLocked()
 	m.mu.Unlock()
+
+	savePath := pending.SavePath
 
 	deletedFiles := false
 	if deleteFiles && bestName != "" {
@@ -2294,12 +2340,23 @@ func (m *Manager) maybeFlushCountersLocked(now time.Time) {
 	if now.Sub(m.lastCounterSaveAt) < m.counterFlushInterval {
 		return
 	}
-	var totalTransfer int64
+	m.flushCountersLocked(m.totalTransferLocked())
+}
+
+func (m *Manager) totalTransferLocked() int64 {
+	total := m.archivedReceivedBytes + m.archivedSentBytes
+	for _, pending := range m.pendingRemovals {
+		total += pending.ReceivedBytes + pending.SentBytes
+	}
 	for _, e := range m.entries {
 		rec, sent := entryTransferTotals(e, e.t.Stats())
-		totalTransfer += rec + sent
+		total += rec + sent
 	}
-	if totalTransfer == m.lastSavedTotalTransfer {
+	return total
+}
+
+func (m *Manager) flushCountersLocked(total int64) {
+	if total == m.lastSavedTotalTransfer {
 		return
 	}
 	if err := m.saveStateLocked(); err != nil {
@@ -2307,27 +2364,63 @@ func (m *Manager) maybeFlushCountersLocked(now time.Time) {
 	}
 }
 
+func (m *Manager) cancelCounterSaveLocked() {
+	if m.counterSaveTimer != nil {
+		m.counterSaveTimer.Stop()
+		m.counterSaveTimer = nil
+	}
+}
+
+func (m *Manager) scheduleFinalCounterSaveLocked() {
+	if m.ctx.Err() != nil || m.counterSaveTimer != nil ||
+		m.totalTransferLocked() == m.lastSavedTotalTransfer {
+		return
+	}
+	delay := time.Until(m.lastCounterSaveAt.Add(m.counterFlushInterval))
+	// Roda sozinho: grava os contadores uma vez após parar o sampler, com ou sem janela aberta.
+	var timer *time.Timer
+	timer = time.AfterFunc(max(delay, 0), func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.counterSaveTimer != timer {
+			return
+		}
+		m.counterSaveTimer = nil
+		m.maybeFlushCountersLocked(time.Now())
+	})
+	m.counterSaveTimer = timer
+}
+
+func persistedTorrent(e *entry) model.PersistedTorrent {
+	rec, sent := entryTransferTotals(e, e.t.Stats())
+	return model.PersistedTorrent{
+		InfoHash:       e.infoHash,
+		Name:           e.name,
+		MagnetURI:      e.magnetURI,
+		HasTorrentFile: e.hasTorrent,
+		SavePath:       e.savePath,
+		Paused:         e.paused,
+		AddedAt:        e.addedAt,
+		SelectedFiles:  copySelectedMap(e.selectedFiles),
+		FilePriorities: copyPriorityMap(e.filePriorities),
+		ReceivedBytes:  rec,
+		SentBytes:      sent,
+		Returned:       e.returned,
+		ReturnedAt:     copyTimePtr(e.returnedAt),
+	}
+}
+
 func (m *Manager) saveStateLocked() error {
-	torrents := make([]model.PersistedTorrent, 0, len(m.entries))
-	var totalTransfer int64
+	torrents := make([]model.PersistedTorrent, 0, len(m.entries)+len(m.pendingRemovals))
+	totalTransfer := m.archivedReceivedBytes + m.archivedSentBytes
+	for _, pending := range m.pendingRemovals {
+		totalTransfer += pending.ReceivedBytes + pending.SentBytes
+		torrents = append(torrents, pending)
+	}
 	for _, e := range m.entries {
-		rec, sent := entryTransferTotals(e, e.t.Stats())
-		totalTransfer += rec + sent
-		torrents = append(torrents, model.PersistedTorrent{
-			InfoHash:       e.infoHash,
-			Name:           e.name,
-			MagnetURI:      e.magnetURI,
-			HasTorrentFile: e.hasTorrent,
-			SavePath:       e.savePath,
-			Paused:         e.paused,
-			AddedAt:        e.addedAt,
-			SelectedFiles:  copySelectedMap(e.selectedFiles),
-			FilePriorities: copyPriorityMap(e.filePriorities),
-			ReceivedBytes:  rec,
-			SentBytes:      sent,
-			Returned:       e.returned,
-			ReturnedAt:     copyTimePtr(e.returnedAt),
-		})
+		saved := persistedTorrent(e)
+		totalTransfer += saved.ReceivedBytes + saved.SentBytes
+		torrents = append(torrents, saved)
 	}
 	sort.Slice(torrents, func(i, j int) bool {
 		if torrents[i].AddedAt.Equal(torrents[j].AddedAt) {
@@ -2363,6 +2456,7 @@ func (m *Manager) saveStateLocked() error {
 	if err := os.Rename(tmp, m.statePath); err != nil {
 		return err
 	}
+	m.cancelCounterSaveLocked()
 	m.lastCounterSaveAt = time.Now()
 	m.lastSavedTotalTransfer = totalTransfer
 	return nil

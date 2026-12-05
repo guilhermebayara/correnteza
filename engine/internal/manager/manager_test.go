@@ -33,12 +33,16 @@ import (
 	"correnteza/engine/internal/model"
 )
 
-func boolPtr(v bool) *bool { return &v }
+func boolPtr(v bool) *bool                             { return &v }
 func prioPtr(v model.FilePriority) *model.FilePriority { return &v }
 
 func buildTestTorrent(t *testing.T, name string, announce string, content []byte) []byte {
 	t.Helper()
-	const pieceLen = 16384
+	return buildTestTorrentWithPieceSize(t, name, announce, content, 16384)
+}
+
+func buildTestTorrentWithPieceSize(t *testing.T, name string, announce string, content []byte, pieceLen int) []byte {
+	t.Helper()
 	numPieces := (len(content) + pieceLen - 1) / pieceLen
 	if numPieces == 0 {
 		numPieces = 1
@@ -52,7 +56,7 @@ func buildTestTorrent(t *testing.T, name string, announce string, content []byte
 	info := metainfo.Info{
 		Name:        name,
 		Length:      int64(len(content)),
-		PieceLength: pieceLen,
+		PieceLength: int64(pieceLen),
 		Pieces:      pieces,
 	}
 	infoBytes, err := bencode.Marshal(info)
@@ -1292,7 +1296,8 @@ func TestFilePriorityPersistsAndUnselectedNeverDownloads(t *testing.T) {
 
 type errInjectStorage struct {
 	storage.ClientImplCloser
-	writeErr atomic.Pointer[error]
+	writeErr  atomic.Pointer[error]
+	readError atomic.Pointer[readFault]
 }
 
 func (s *errInjectStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, infoHash metainfo.Hash) (storage.TorrentImpl, error) {
