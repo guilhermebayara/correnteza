@@ -35,7 +35,9 @@ Do mesmo codigo saem dois aplicativos que podem rodar ao mesmo tempo sem conflit
 - Build Debug (padrao na worktree): `./scripts/build.sh debug`
   Gera o binario do motor em `app/Resources/correnteza-engine`, atualiza o projeto pelo `xcodegen` e compila `app/.build/Build/Products/Debug/Correnteza Debug.app`.
 - Build de uso (Release): `./scripts/build.sh uso`
-  Apenas compila `app/.build/Build/Products/Release/Correnteza.app`. O script nunca instala, substitui ou fecha qualquer app em execucao. A instalacao e feita pelo Gui.
+  Apenas compila `app/.build/Build/Products/Release/Correnteza.app` e desfaz o registro do build de desenvolvimento no LaunchServices para que links `magnet:` e arquivos `.torrent` continuem apontando para `/Applications`. O script nunca instala, substitui ou fecha qualquer app em execução.
+- Instalar o app de uso em `/Applications` em um passo:
+  `ditto app/.build/Build/Products/Release/Correnteza.app /Applications/Correnteza.app`
 - Testes do motor em Go: `go -C engine test -v ./...`
 - A suite automatizada do app SwiftUI e o script `scripts/test.sh` estao descritos em `docs/a-construir.md`.
 

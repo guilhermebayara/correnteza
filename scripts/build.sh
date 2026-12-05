@@ -50,4 +50,10 @@ xcodebuild \
   build
 
 APP_PATH="$APP_DIR/.build/Build/Products/$CONFIG/$APP_NAME"
+if [[ "$MODE" == "uso" ]]; then
+  LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  if [[ -x "$LSREGISTER" ]]; then
+    "$LSREGISTER" -u "$APP_PATH" >/dev/null 2>&1 || true
+  fi
+fi
 echo "==> Build concluido: $APP_PATH"
