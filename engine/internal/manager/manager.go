@@ -59,20 +59,21 @@ type nonClosingPieceCompletion struct {
 func (nonClosingPieceCompletion) Close() error { return nil }
 
 type entry struct {
-	t                *torrent.Torrent
-	infoHash         string
-	name             string
-	magnetURI        string
-	hasTorrent       bool
-	savePath         string
-	paused           bool
-	wasCompleted     bool
-	cancelWatch      context.CancelFunc
-	addedAt          time.Time
-	selectedFiles    map[int]bool
-	filePriorities   map[int]model.FilePriority
-	selectedBytes    int64
-	allFilesSelected bool
+	t                 *torrent.Torrent
+	infoHash          string
+	name              string
+	magnetURI         string
+	hasTorrent        bool
+	savePath          string
+	paused            bool
+	wasCompleted      bool
+	cancelWatch       context.CancelFunc
+	addedAt           time.Time
+	selectedFiles     map[int]bool
+	filePriorities    map[int]model.FilePriority
+	selectedBytes     int64
+	selectedFileCount int
+	selectedProgress  *selectedProgress
 
 	baseReceivedBytes int64
 	baseSentBytes     int64
@@ -434,6 +435,7 @@ type managedStorage struct {
 	mu           sync.Mutex
 	torrents     []*managedTorrent
 	verification atomic.Pointer[verificationReadFault]
+	pieceChanges atomic.Pointer[pieceChanges]
 }
 
 func (s *managedStorage) Close() error {
@@ -445,9 +447,10 @@ func (s *managedStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, i
 		openFn: func() (storage.TorrentImpl, error) {
 			return s.inner.OpenTorrent(ctx, info, infoHash)
 		},
-		infoHash:   s.infoHash,
-		onIOErr:    s.onIOErr,
-		onActivity: s.onActivity,
+		infoHash:     s.infoHash,
+		onIOErr:      s.onIOErr,
+		onActivity:   s.onActivity,
+		pieceChanges: &s.pieceChanges,
 	}
 	if err := mt.tryOpen(); err != nil {
 		mt.lastOpenErr = err
@@ -475,14 +478,15 @@ func (s *managedStorage) ensureOpen() error {
 }
 
 type managedTorrent struct {
-	mu          sync.Mutex
-	openFn      func() (storage.TorrentImpl, error)
-	opened      bool
-	inner       storage.TorrentImpl
-	lastOpenErr error
-	infoHash    string
-	onIOErr     func(infoHash string, err error)
-	onActivity  func()
+	pieceChanges *atomic.Pointer[pieceChanges]
+	mu           sync.Mutex
+	openFn       func() (storage.TorrentImpl, error)
+	opened       bool
+	inner        storage.TorrentImpl
+	lastOpenErr  error
+	infoHash     string
+	onIOErr      func(infoHash string, err error)
+	onActivity   func()
 }
 
 func (mt *managedTorrent) tryOpen() error {
@@ -502,12 +506,14 @@ func (mt *managedTorrent) tryOpen() error {
 	return nil
 }
 
-func (mt *managedTorrent) wrapPiece(p storage.PieceImpl) storage.PieceImpl {
+func (mt *managedTorrent) wrapPiece(p storage.PieceImpl, index int) storage.PieceImpl {
 	mp := &managedPiece{
-		PieceImpl:  p,
-		infoHash:   mt.infoHash,
-		onIOErr:    mt.onIOErr,
-		onActivity: mt.onActivity,
+		PieceImpl:    p,
+		infoHash:     mt.infoHash,
+		onIOErr:      mt.onIOErr,
+		onActivity:   mt.onActivity,
+		pieceChanges: mt.pieceChanges,
+		index:        index,
 	}
 	if _, ok := p.(io.WriterTo); ok {
 		return &managedPieceWriterTo{mp}
@@ -527,7 +533,7 @@ func (mt *managedTorrent) Piece(p metainfo.Piece) storage.PieceImpl {
 		}
 		return &unopenedPiece{err: err, infoHash: mt.infoHash, onIOErr: mt.onIOErr}
 	}
-	return mt.wrapPiece(ti.Piece(p))
+	return mt.wrapPiece(ti.Piece(p), p.Index())
 }
 
 func (mt *managedTorrent) Close() error {
@@ -554,9 +560,11 @@ func (mt *managedTorrent) CloseWriters() error {
 
 type managedPiece struct {
 	storage.PieceImpl
-	infoHash   string
-	onIOErr    func(infoHash string, err error)
-	onActivity func()
+	pieceChanges *atomic.Pointer[pieceChanges]
+	index        int
+	infoHash     string
+	onIOErr      func(infoHash string, err error)
+	onActivity   func()
 }
 
 func (mp *managedPiece) ReadAt(p []byte, off int64) (int, error) {
@@ -574,9 +582,44 @@ func (mp *managedPiece) WriteAt(p []byte, off int64) (int, error) {
 	if mp.onActivity != nil {
 		mp.onActivity()
 	}
-	// The client's OnWriteChunkError callback reports this after the write returns.
-	return mp.PieceImpl.WriteAt(p, off)
+	mp.recordChange()
+	n, err := mp.PieceImpl.WriteAt(p, off)
+	if err != nil {
+		err = &pieceWriteError{index: mp.index, cause: err}
+	}
+	return n, err
 }
+
+func (mp *managedPiece) Completion() storage.Completion {
+	mp.recordChange()
+	return mp.PieceImpl.Completion()
+}
+
+func (mp *managedPiece) MarkComplete() error {
+	err := mp.PieceImpl.MarkComplete()
+	mp.recordChange()
+	return err
+}
+
+func (mp *managedPiece) MarkNotComplete() error {
+	err := mp.PieceImpl.MarkNotComplete()
+	mp.recordChange()
+	return err
+}
+
+func (mp *managedPiece) recordChange() {
+	if changes := mp.pieceChanges.Load(); changes != nil {
+		changes.add(mp.index)
+	}
+}
+
+type pieceWriteError struct {
+	index int
+	cause error
+}
+
+func (err *pieceWriteError) Error() string { return err.cause.Error() }
+func (err *pieceWriteError) Unwrap() error { return err.cause }
 
 type managedPieceWriterTo struct {
 	*managedPiece
@@ -1310,6 +1353,11 @@ func (m *Manager) addSpec(
 	}
 
 	t.SetOnWriteChunkError(func(writeErr error) {
+		// A biblioteca devolve o bloco à fila antes de chamar este callback.
+		var failedPiece *pieceWriteError
+		if changes := managedStor.pieceChanges.Load(); changes != nil && errors.As(writeErr, &failedPiece) {
+			changes.add(failedPiece.index)
+		}
 		m.handleStorageError(managedStor, writeErr)
 	})
 
@@ -1425,7 +1473,13 @@ func (m *Manager) onMetadataReadyLocked(waitCtx context.Context, e *entry) {
 			e.filePriorities[i] = model.FilePriorityNormal
 		}
 	}
-	updateSelectedBytes(e)
+	for i, f := range files {
+		if isFileSelected(e.selectedFiles, i) {
+			e.selectedFileCount++
+			e.selectedBytes += f.Length()
+		}
+	}
+	e.syncSelectedProgress(files)
 	applyFilePriorities(e)
 
 	e.wasCompleted = isEntryCompleted(e)
@@ -1487,33 +1541,18 @@ func (m *Manager) markCompletedLocked(e *entry) {
 	}
 }
 
-func updateSelectedBytes(e *entry) {
-	e.selectedBytes = 0
-	e.allFilesSelected = true
-	for i, f := range e.t.Files() {
-		if isFileSelected(e.selectedFiles, i) {
-			e.selectedBytes += f.Length()
-		} else {
-			e.allFilesSelected = false
-		}
-	}
-}
-
 func isEntryCompleted(e *entry) bool {
 	return e.selectedBytes > 0 && selectedBytesCompleted(e) >= e.selectedBytes
 }
 
 func selectedBytesCompleted(e *entry) int64 {
-	if e.allFilesSelected && e.selectedBytes == e.t.Length() {
+	if e.selectedProgress != nil {
+		return e.selectedProgress.refresh(e)
+	}
+	if e.selectedBytes > 0 {
 		return e.t.BytesCompleted()
 	}
-	var completed int64
-	for i, f := range e.t.Files() {
-		if isFileSelected(e.selectedFiles, i) {
-			completed += min(max(f.BytesCompleted(), 0), f.Length())
-		}
-	}
-	return completed
+	return 0
 }
 
 func entryDisplayName(e *entry) string {
@@ -1770,6 +1809,9 @@ func (m *Manager) runVerify(ctx context.Context, infoHash string, t *torrent.Tor
 	if !exists || ctx.Err() != nil {
 		return
 	}
+	if e.selectedProgress != nil {
+		e.selectedProgress.refresh(e)
+	}
 	e.verifying = false
 	e.cancelVerify = nil
 	e.storageRef.verification.CompareAndSwap(fault, nil)
@@ -1835,14 +1877,14 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 		}
 	}
 	for _, u := range updates {
-		if u.Selected != nil {
-			e.selectedFiles[u.Index] = *u.Selected
+		if u.Selected != nil && *u.Selected != isFileSelected(e.selectedFiles, u.Index) {
+			e.setFileSelected(files[u.Index], u.Index, *u.Selected)
 		}
 		if u.Priority != nil {
 			e.filePriorities[u.Index] = *u.Priority
 		}
 	}
-	updateSelectedBytes(e)
+	e.syncSelectedProgress(files)
 	applyFilePriorities(e)
 
 	res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
