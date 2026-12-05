@@ -55,6 +55,82 @@ func authedRequest(t *testing.T, method, url string, body io.Reader, contentType
 	return resp
 }
 
+func TestMinimumRateLimits(t *testing.T) {
+	const (
+		belowMinimum = `{"downloadLimit":1,"uploadLimit":63999,"lightDownloadLimit":123,"lightUploadLimit":63000}`
+		unlimited    = `{"downloadLimit":0,"uploadLimit":0,"lightDownloadLimit":0,"lightUploadLimit":0}`
+		minimum      = 64_000
+	)
+	matches := func(got model.Settings, want int64) bool {
+		return got.DownloadLimit == want && got.UploadLimit == want &&
+			got.LightDownloadLimit == want && got.LightUploadLimit == want
+	}
+	request := func(t *testing.T, ts *httptest.Server, method, body string, want int64) {
+		t.Helper()
+		resp := authedRequest(t, method, ts.URL+"/api/v1/settings", strings.NewReader(body), "application/json")
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s settings: status %d", method, resp.StatusCode)
+		}
+		var got model.Settings
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if !matches(got, want) {
+			t.Fatalf("%s settings: esperava os quatro limites em %d, obtive %+v", method, want, got)
+		}
+	}
+
+	t.Run("PATCH", func(t *testing.T) {
+		mgr, ts := newTestServer(t, t.TempDir())
+		defer mgr.Close()
+		defer ts.Close()
+		request(t, ts, http.MethodPatch, belowMinimum, minimum)
+		request(t, ts, http.MethodPatch, unlimited, 0)
+	})
+
+	t.Run("abertura", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, state string
+			want        int64
+		}{
+			{name: "abaixo do mínimo", state: belowMinimum, want: minimum},
+			{name: "sem limite", state: unlimited, want: 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				statePath := filepath.Join(dir, "state.json")
+				if err := os.WriteFile(statePath, []byte(tc.state), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				mgr, ts := newTestServer(t, dir)
+				defer mgr.Close()
+				defer ts.Close()
+				request(t, ts, http.MethodGet, "", tc.want)
+
+				deadline := time.Now().Add(3 * time.Second)
+				for {
+					raw, err := os.ReadFile(statePath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var persisted model.Settings
+					if err := json.Unmarshal(raw, &persisted); err != nil {
+						t.Fatal(err)
+					}
+					if matches(persisted, tc.want) {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("state.json ficou com limites incorretos: %s", raw)
+					}
+					time.Sleep(15 * time.Millisecond)
+				}
+			})
+		}
+	})
+}
+
 func buildSyntheticTorrent(t *testing.T, name string, files []string) []byte {
 	t.Helper()
 	const pieceLen = 16384
