@@ -94,6 +94,12 @@ Descarte a primeira amostra do `top`. Use a média de CPU nas 36 amostras seguin
 | (d) Torrent ativo, janela aberta | 0,800% / 60,83 / 118,13 / 1,033 | 1,000% / 53,18 / 110,13 / 0,694 | 1,094% / 49,09 / 16,544 | 1,061% / 48,94 / 14,583 |
 | (e) Só semeando, conectado e sem envio, janela fechada | 0,117% / 50,60 / 30,56 / 0,194 | 0,028% / 51,42 / 41,23 / 0,139 | 0,192% / 21,50 / 2,350 | 0,206% / 18,95 / 1,911 |
 
+Na COR-15, a referência mais recente para o app no cenário (d) vem de `7b2b3bb` na `main` e `f0930e0` na `tst-janela`. Foram duas rodadas de 180 s por build em ordem alternada, com a janela visível a 1.080 pt, o mesmo enxame local a 256 KiB/s e carga de um minuto abaixo de 4 no início de cada coleta. A branch usou menos CPU, pegada e RSS nos dois pares. Os despertares subiram 0,072/s no primeiro par e 0,028/s no segundo.
+
+| Cenário (3 min) | App main (CPU / pegada / RSS / IDLEW/s) | App tst-janela (CPU / pegada / RSS / IDLEW/s) |
+|---|---:|---:|
+| (d) Torrent ativo, janela aberta, média das duas rodadas por build | 0,822% / 54,26 / 92,30 / 0,872 | 0,674% / 32,84 / 82,39 / 0,922 |
+
 ## Peso de cada achado
 
 Antes de decidir a próxima etapa, o chat do projeto pesa cada achado (defeito de revisão, caso de borda, pergunta de relatório, ideia de melhoria). A meta é cobrir com precisão os usos recorrentes e seguir construindo, sem ficar preso em caso raro.
