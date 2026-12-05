@@ -1108,19 +1108,19 @@ func (m *Manager) UpdateSettings(req model.PatchSettingsRequest) (model.Settings
 		m.defaultSavePath = *cleanedSavePath
 	}
 	if req.DownloadLimit != nil {
-		m.downloadLimit = *req.DownloadLimit
+		m.downloadLimit = normalizeRateLimit(*req.DownloadLimit)
 	}
 	if req.UploadLimit != nil {
-		m.uploadLimit = *req.UploadLimit
+		m.uploadLimit = normalizeRateLimit(*req.UploadLimit)
 	}
 	if req.LightMode != nil {
 		m.lightMode = *req.LightMode
 	}
 	if req.LightDownloadLimit != nil {
-		m.lightDownloadLimit = *req.LightDownloadLimit
+		m.lightDownloadLimit = normalizeRateLimit(*req.LightDownloadLimit)
 	}
 	if req.LightUploadLimit != nil {
-		m.lightUploadLimit = *req.LightUploadLimit
+		m.lightUploadLimit = normalizeRateLimit(*req.LightUploadLimit)
 	}
 	m.applyRateLimitersLocked()
 	m.scheduleSaveLocked()
@@ -1152,7 +1152,14 @@ func rateLimit(bytesPerSec int64) rate.Limit {
 	if bytesPerSec == 0 {
 		return rate.Inf
 	}
-	return rate.Limit(max(bytesPerSec, minTransferRate))
+	return rate.Limit(bytesPerSec)
+}
+
+func normalizeRateLimit(bytesPerSec int64) int64 {
+	if bytesPerSec > 0 {
+		return max(bytesPerSec, minTransferRate)
+	}
+	return bytesPerSec
 }
 
 func validateAndEnsureDir(p string) (string, error) {
@@ -2322,21 +2329,24 @@ func (m *Manager) loadState() error {
 		return err
 	}
 
+	limitsChanged := false
+	restoreLimit := func(saved int64, limit *int64) {
+		if saved >= 0 {
+			*limit = normalizeRateLimit(saved)
+			limitsChanged = limitsChanged || *limit != saved
+		}
+	}
 	m.mu.Lock()
 	m.archivedReceivedBytes = state.ArchivedReceivedBytes
 	m.archivedSentBytes = state.ArchivedSentBytes
-	if state.DownloadLimit >= 0 {
-		m.downloadLimit = state.DownloadLimit
-	}
-	if state.UploadLimit >= 0 {
-		m.uploadLimit = state.UploadLimit
-	}
+	restoreLimit(state.DownloadLimit, &m.downloadLimit)
+	restoreLimit(state.UploadLimit, &m.uploadLimit)
 	m.lightMode = state.LightMode
-	if state.LightDownloadLimit != nil && *state.LightDownloadLimit >= 0 {
-		m.lightDownloadLimit = *state.LightDownloadLimit
+	if state.LightDownloadLimit != nil {
+		restoreLimit(*state.LightDownloadLimit, &m.lightDownloadLimit)
 	}
-	if state.LightUploadLimit != nil && *state.LightUploadLimit >= 0 {
-		m.lightUploadLimit = *state.LightUploadLimit
+	if state.LightUploadLimit != nil {
+		restoreLimit(*state.LightUploadLimit, &m.lightUploadLimit)
 	}
 	m.applyRateLimitersLocked()
 	if state.DefaultSavePath != "" {
@@ -2350,6 +2360,11 @@ func (m *Manager) loadState() error {
 		if err := m.restoreTorrent(pt); err != nil {
 			m.logger.Printf("warning: failed restoring torrent %s: %v", pt.InfoHash, err)
 		}
+	}
+	if limitsChanged {
+		m.mu.Lock()
+		m.scheduleSaveLocked()
+		m.mu.Unlock()
 	}
 	return nil
 }
