@@ -94,6 +94,16 @@ Descarte a primeira amostra do `top`. Use a média de CPU nas 36 amostras seguin
 | (d) Torrent ativo, janela aberta | 0,800% / 60,83 / 118,13 / 1,033 | 1,000% / 53,18 / 110,13 / 0,694 | 1,094% / 49,09 / 16,544 | 1,061% / 48,94 / 14,583 |
 | (e) Só semeando, conectado e sem envio, janela fechada | 0,117% / 50,60 / 30,56 / 0,194 | 0,028% / 51,42 / 41,23 / 0,139 | 0,192% / 21,50 / 2,350 | 0,206% / 18,95 / 1,911 |
 
+## Peso de cada achado
+
+Antes de decidir a próxima etapa, o chat do projeto pesa cada achado (defeito de revisão, caso de borda, pergunta de relatório, ideia de melhoria). A meta é cobrir com precisão os usos recorrentes e seguir construindo, sem ficar preso em caso raro.
+
+- Ação imediata: o que grava dado errado, faz um texto afirmar algo falso ou quebra um uso que acontece de verdade. Segura o merge e vai para a sessão de correção.
+- Trava o que vem depois: o que a próxima feature vai precisar ou piorar se ficar. Entra antes dela.
+- Espera: o resto. Vai com uma linha para docs/a-construir.md e entra quando a tela ou a regra for mexida de novo.
+
+Quanto mais de borda e menos crítico, mais dá para esperar e ver se o problema existe de fato. Deixar um caso sem solução só vale se isso não gera dado inconsistente, regra espalhada ou conserto mais caro depois; se gera, sobe para ação imediata. A revisão continua procurando tudo, e o peso decide o que vira trabalho agora. A sessão de correção segue a lista que o chat escreve e traz como pergunta, no relatório, o achado que ela acha que está no grupo errado.
+
 ## Fim de toda sessão
 
 Termine toda sessão com um relatório curto em português contendo a tabela abaixo com endereços completos e clicáveis:
