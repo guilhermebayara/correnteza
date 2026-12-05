@@ -99,10 +99,16 @@ Common error codes:
   "infoHash": "0123456789abcdef0123456789abcdef01234567",
   "name": "ubuntu-24.04.1-desktop-amd64.iso",
   "status": "downloading",
+  "error": null,
   "isCompleted": false,
   "progress": 0.425,
   "totalBytes": 6123456789,
   "downloadedBytes": 2602469135,
+  "receivedBytes": 2602469135,
+  "sentBytes": 52428800,
+  "ratio": 0.0201,
+  "returned": false,
+  "returnedAt": null,
   "downloadSpeed": 12582912,
   "uploadSpeed": 524288,
   "etaSeconds": 280,
@@ -118,7 +124,8 @@ Common error codes:
       "length": 6123456789,
       "completedBytes": 2602469135,
       "progress": 0.425,
-      "selected": true
+      "selected": true,
+      "priority": "normal"
     }
   ]
 }
@@ -127,19 +134,26 @@ Common error codes:
 Field definitions:
 - `infoHash` (`string`): Lowercase 40-character hex SHA-1 infohash.
 - `name` (`string`): Torrent display name (from metadata, magnet `dn`, or fallback infohash).
-- `status` (`string`): One of `"metadata" | "downloading" | "seeding" | "paused" | "error"`.
+- `status` (`string`): One of `"metadata" | "downloading" | "seeding" | "paused" | "verifying" | "error"`.
+  - `"verifying"`: Engine is re-hashing pieces (`progress` reflects verification progress `0.0` to `1.0`).
+  - `"error"`: Actionable storage or runtime error (`error` is non-null; download and upload are halted until resolved).
   - `"paused"`: Torrent is paused by user.
   - `"metadata"`: Magnet added and not paused, waiting for torrent info/metadata.
   - `"seeding"`: Metadata present, not paused, and all selected files are completed (`isCompleted == true`).
   - `"downloading"`: Metadata present, not paused, and selected files are still downloading.
-  - `"error"`: Unrecoverable torrent error (if applicable).
-- `isCompleted` (`bool`): `true` when `hasMetadata == true` and all selected bytes (`totalBytes > 0`) are downloaded (`downloadedBytes >= totalBytes`), or when 0 files are selected and metadata is present? Specifically: `hasMetadata && totalBytes > 0 && downloadedBytes >= totalBytes`.
-- `progress` (`float64`): `0.0` to `1.0`, computed as `downloadedBytes / totalBytes` over **selected** files (`0.0` if `totalBytes == 0`).
+- `error` (`TorrentError | null`): `null` when healthy, or `{ "code": "missing_folder" | "volume_offline" | "disk_full" | "other", "message": "<pt-BR>" }`.
+- `isCompleted` (`bool`): `true` when `hasMetadata == true` and all selected bytes (`totalBytes > 0`) are downloaded (`downloadedBytes >= totalBytes`).
+- `progress` (`float64`): `0.0` to `1.0`, computed as `downloadedBytes / totalBytes` over **selected** files (`0.0` if `totalBytes == 0`), or piece verification progress while `status == "verifying"`.
 - `totalBytes` (`int64`): Sum of `length` for all files where `selected == true`.
 - `downloadedBytes` (`int64`): Sum of `completedBytes` for all files where `selected == true`.
-- `downloadSpeed` (`int64`): Current download rate in bytes/second (computed over 1-second intervals; `0` when paused).
-- `uploadSpeed` (`int64`): Current upload rate in bytes/second (computed over 1-second intervals; `0` when paused).
-- `etaSeconds` (`int64 | null`): Estimated remaining seconds `(totalBytes - downloadedBytes) / downloadSpeed`. `null` when paused, completed, metadata unavailable, or `downloadSpeed <= 0`.
+- `receivedBytes` (`int64`): Cumulative useful payload bytes received across sessions (persisted base + current session `BytesReadUsefulData`).
+- `sentBytes` (`int64`): Cumulative useful payload bytes sent across sessions (persisted base + current session `BytesWrittenData`).
+- `ratio` (`float64`): `sentBytes / max(receivedBytes, downloadedBytes)` (`0.0` when denominator is `0`).
+- `returned` (`bool`): `true` once `ratio >= 1.0`. Sticky once set (remains `true` even if file selection later changes).
+- `returnedAt` (`string | null`): RFC 3339 UTC timestamp when `returned` became `true`, or `null`.
+- `downloadSpeed` (`int64`): Current download rate in bytes/second (computed over 1-second intervals; `0` when paused, verifying, or in error).
+- `uploadSpeed` (`int64`): Current upload rate in bytes/second (computed over 1-second intervals; `0` when paused, verifying, or in error).
+- `etaSeconds` (`int64 | null`): Estimated remaining seconds `(totalBytes - downloadedBytes) / downloadSpeed`. `null` when paused, verifying, in error, completed, metadata unavailable, or `downloadSpeed <= 0`.
 - `activePeers` (`int`): Number of currently connected active peers.
 - `totalPeers` (`int`): Total known peers (active + half-open + pending).
 - `savePath` (`string`): Destination directory path for this torrent.
@@ -155,6 +169,13 @@ Field definitions:
 - `completedBytes` (`int64`): Completed bytes for this file.
 - `progress` (`float64`): `0.0` to `1.0` (`1.0` if `length == 0`).
 - `selected` (`bool`): Whether this file is selected for download.
+- `priority` (`string`): `"normal" | "high"`. Unselected files always stay at `PiecePriorityNone` regardless of `priority`.
+
+### `SpeedSample`
+
+- `timestamp` (`string`): RFC 3339 UTC timestamp.
+- `downloadSpeed` (`int64`): Aggregate download speed across all torrents (bytes/sec).
+- `uploadSpeed` (`int64`): Aggregate upload speed across all torrents (bytes/sec).
 
 ---
 
@@ -174,6 +195,35 @@ Health check.
 }
 ```
 
+### `GET /api/v1/stats`
+
+Returns cumulative lifetime transfer totals (current torrents plus archived totals from removed torrents).
+
+- **Response `200 OK`**:
+```json
+{
+  "lifetimeReceivedBytes": 12884901888,
+  "lifetimeSentBytes": 6442450944
+}
+```
+
+### `GET /api/v1/speed-history`
+
+Returns up to the last 600 1-second aggregate speed samples held in memory, ordered oldest first.
+
+- **Response `200 OK`**:
+```json
+{
+  "samples": [
+    {
+      "timestamp": "2026-12-05T15:00:00Z",
+      "downloadSpeed": 12582912,
+      "uploadSpeed": 524288
+    }
+  ]
+}
+```
+
 ### `GET /api/v1/settings`
 
 Returns current engine settings.
@@ -182,28 +232,32 @@ Returns current engine settings.
 ```json
 {
   "defaultSavePath": "/Users/alice/Downloads",
-  "listenPort": 54321
+  "listenPort": 54321,
+  "downloadLimit": 0,
+  "uploadLimit": 0,
+  "lightMode": false,
+  "lightDownloadLimit": 1000000,
+  "lightUploadLimit": 200000
 }
 ```
 
 ### `PATCH /api/v1/settings`
 
-Updates engine settings (e.g. default destination folder for future torrents). Persists to `state.json`.
+Updates engine settings partially (any subset of fields), applies rate limits immediately without restart, and persists to `state.json`. Limits are in bytes/second (`0` = unlimited).
 
 - **Request Body**:
 ```json
 {
-  "defaultSavePath": "/Users/alice/Downloads/Torrents"
-}
-```
-- **Response `200 OK`**:
-```json
-{
   "defaultSavePath": "/Users/alice/Downloads/Torrents",
-  "listenPort": 54321
+  "downloadLimit": 5000000,
+  "uploadLimit": 0,
+  "lightMode": true,
+  "lightDownloadLimit": 1000000,
+  "lightUploadLimit": 200000
 }
 ```
-- **Errors**: `400 bad_request` if `defaultSavePath` is empty or cannot be created/resolved as a directory.
+- **Response `200 OK`**: `<Settings>`
+- **Errors**: `400 bad_request` if `defaultSavePath` is empty or cannot be created/resolved as a directory, or if any limit is negative.
 
 ### `GET /api/v1/torrents`
 
@@ -261,20 +315,29 @@ Pauses downloading and uploading for the specified torrent and persists paused s
 
 ### `POST /api/v1/torrents/{infoHash}/resume`
 
-Resumes downloading/uploading for the specified torrent, re-applying file priorities for selected files, and persists state.
+Resumes downloading/uploading for the specified torrent, checks destination folder/volume availability (clearing any resolved storage error), re-applies file priorities for selected files, and persists state.
+
+- **Response `200 OK`**: `<Torrent>` (may remain in `status: "error"` if the destination folder/volume is still unavailable)
+- **Errors**: `404 not_found` if `infoHash` is unknown.
+
+### `POST /api/v1/torrents/{infoHash}/verify`
+
+Triggers background piece re-hashing (`status: "verifying"` with `progress` from `0.0` to `1.0`). Upon completion, restores `seeding`, `downloading`, `paused`, or `error` depending on verified data and storage health.
 
 - **Response `200 OK`**: `<Torrent>`
-- **Errors**: `404 not_found` if `infoHash` is unknown.
+- **Errors**:
+  - `404 not_found` if `infoHash` is unknown.
+  - `400 bad_request` if metadata is not yet available.
 
 ### `PUT /api/v1/torrents/{infoHash}/files`
 
-Updates file selection inside a torrent (sets `PiecePriorityNormal` for selected files and `PiecePriorityNone` for unselected files when unpaused).
+Updates file selection and/or priority inside a torrent (`selected` and `priority` can be sent together or separately; applies `PiecePriorityHigh` / `PiecePriorityNormal` for selected files and `PiecePriorityNone` for unselected files when unpaused).
 
 - **Request Body**:
 ```json
 {
   "files": [
-    { "index": 0, "selected": true },
+    { "index": 0, "selected": true, "priority": "high" },
     { "index": 1, "selected": false }
   ]
 }
@@ -282,7 +345,7 @@ Updates file selection inside a torrent (sets `PiecePriorityNormal` for selected
 - **Response `200 OK`**: `<Torrent>`
 - **Errors**:
   - `404 not_found` if `infoHash` is unknown.
-  - `400 bad_request` if metadata is not yet available or any file `index` is out of bounds.
+  - `400 bad_request` if metadata is not yet available, any file `index` is out of bounds, or `priority` is invalid.
 
 ### `DELETE /api/v1/torrents/{infoHash}?deleteFiles=false`
 
@@ -310,8 +373,8 @@ Server-Sent Events stream with demand-driven emission:
 
 - **Query Parameters**:
   - `mode` (`string`, optional, default `"full"`):
-    - `"full"`: Used while the app window is open. Sends an initial `snapshot` immediately on connect, emits `snapshot` whenever queue state changes, and runs the 1-second `snapshot` ticker **only while at least one torrent is active** (`downloading`, `metadata`, or `seeding` with `activePeers > 0`). With no active torrents, no periodic ticks occur.
-    - `"lifecycle"`: Used when the window is closed and at least one torrent is downloading. Sends zero periodic snapshots; emits `event: completed` only when a torrent transitions to `isCompleted == true`.
+    - `"full"`: Used while the app window is open. Sends an initial `snapshot` immediately on connect, emits `snapshot` whenever queue state changes, forwards periodic 1-second `snapshot` ticks from the engine sampler when active, and emits `event: returned` when a torrent reaches `ratio >= 1.0`.
+    - `"lifecycle"`: Used when the window is closed and at least one torrent is downloading. Sends zero periodic snapshots; emits `event: completed` when a torrent transitions to `isCompleted == true` and `event: returned` when a torrent reaches `ratio >= 1.0`.
   - Invalid `mode` values return `400 bad_request`.
 
 - **Response Headers**:
@@ -322,7 +385,7 @@ Server-Sent Events stream with demand-driven emission:
 
 ```
 event: snapshot
-data: {"timestamp":"2026-12-04T22:31:00Z","totalDownloadSpeed":12582912,"totalUploadSpeed":524288,"torrents":[...]}
+data: {"timestamp":"2026-12-04T22:31:00Z","totalDownloadSpeed":12582912,"totalUploadSpeed":524288,"lifetimeReceivedBytes":12884901888,"lifetimeSentBytes":6442450944,"latestSpeedSample":{"timestamp":"2026-12-04T22:31:00Z","downloadSpeed":12582912,"uploadSpeed":524288},"torrents":[...]}
 
 ```
 
@@ -332,14 +395,23 @@ data: {"infoHash":"0123456789abcdef0123456789abcdef01234567","name":"ubuntu-24.0
 
 ```
 
+```
+event: returned
+data: {"infoHash":"0123456789abcdef0123456789abcdef01234567","name":"ubuntu-24.04.1-desktop-amd64.iso"}
+
+```
+
 ### `SnapshotEvent` Payload
 
 - `timestamp` (`string`): RFC 3339 UTC timestamp.
 - `totalDownloadSpeed` (`int64`): Sum of `downloadSpeed` across all torrents (bytes/sec).
 - `totalUploadSpeed` (`int64`): Sum of `uploadSpeed` across all torrents (bytes/sec).
+- `lifetimeReceivedBytes` (`int64`): Cumulative lifetime bytes received across active and removed torrents.
+- `lifetimeSentBytes` (`int64`): Cumulative lifetime bytes sent across active and removed torrents.
+- `latestSpeedSample` (`SpeedSample | null`): Most recent 1-second sample from the speed history ring, or `null` when empty.
 - `torrents` (`Torrent[]`): Current snapshot of all torrents.
 
-### `CompletedEvent` Payload
+### `CompletedEvent` & `ReturnedEvent` Payloads
 
 - `infoHash` (`string`): Lowercase 40-char hex infohash.
 - `name` (`string`): Torrent display name.
@@ -348,12 +420,19 @@ data: {"infoHash":"0123456789abcdef0123456789abcdef01234567","name":"ubuntu-24.0
 
 ## 6. Disk Persistence (`<data-dir>/state.json`)
 
-The engine persists queue state atomically (`state.json.tmp` -> `state.json`) whenever torrents are added, paused, resumed, removed, updated (file selection or metadata resolved), or settings change, coalesced with a 300 ms debounce timer and flushed synchronously on shutdown.
+The engine persists queue state atomically (`state.json.tmp` -> `state.json`) whenever torrents are added, paused, resumed, removed, updated (file selection, priority, metadata resolved, or marked `returned`), or settings change (coalesced with a 300 ms debounce timer), at most once every 5 minutes while transfer counters change, and synchronously on shutdown.
 
 ```json
 {
   "defaultSavePath": "/Users/alice/Downloads",
   "listenPort": 54321,
+  "downloadLimit": 0,
+  "uploadLimit": 0,
+  "lightMode": false,
+  "lightDownloadLimit": 1000000,
+  "lightUploadLimit": 200000,
+  "archivedReceivedBytes": 0,
+  "archivedSentBytes": 0,
   "torrents": [
     {
       "infoHash": "0123456789abcdef0123456789abcdef01234567",
@@ -365,7 +444,13 @@ The engine persists queue state atomically (`state.json.tmp` -> `state.json`) wh
       "addedAt": "2026-12-04T22:30:00Z",
       "selectedFiles": {
         "0": true
-      }
+      },
+      "filePriorities": {
+        "0": "normal"
+      },
+      "receivedBytes": 2602469135,
+      "sentBytes": 52428800,
+      "returned": false
     }
   ]
 }

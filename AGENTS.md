@@ -67,7 +67,7 @@ Todo timer ou laço em segundo plano tem um comentário `// Roda sozinho:` junto
 
 | Onde | O que faz | Frequência | Motivo e comportamento com janela fechada |
 |---|---|---|---|
-| `engine/internal/manager/manager.go` (`tickerLoop`) | Calcula velocidades e emite `event: snapshot` | 1 s sob demanda | Só roda quando existe cliente inscrito em `mode=full` e pelo menos um torrent ativo (baixando, buscando metadados ou semeando com peers). Com janela fechada ou fila ociosa, fica desligado, e a goroutine antiga sempre sai antes de um novo ticker iniciar. |
+| `engine/internal/manager/manager.go` (`samplerLoop`) | Amostra velocidades no anel de 600 posições, atualiza contadores a cada 5 min e emite `event: snapshot` se houver inscrito | 1 s durante transferência | Roda com ou sem janela aberta enquanto houver torrent baixando, buscando metadados ou semeando com conexões; só monta `snapshot` quando há inscrito em `mode=full`. Ao semear com conexões em 0 B/s por 60 s seguidos, desliga o timer e arma um load atômico no storage (`ReadAt`/`WriteAt`/`WriteTo`), religando na próxima transferência. |
 | `engine/internal/manager/manager.go` (`watchCompletion`) | Observa conclusão via `SubscribePieceStateChanges` | Sob demanda por peça concluída | Assina peças apenas enquanto houver inscrito em `mode=lifecycle` ou em `mode=full` sem ticker ativo, conferindo somente o torrent daquela peça sem remontar o snapshot inteiro. Sem ouvintes ou com tudo concluído, nada fica assinado. |
 | `engine/internal/manager/manager.go` (`scheduleSaveLocked`) | Grava `state.json` de forma atômica | Debounce de 300 ms após mudança | Agrupa vários cliques seguidos na seleção de arquivos numa única gravação; descarregado de forma síncrona no `Close()`. |
 | `app/Sources/State/TorrentStore.swift` (`streamTask`) | Lê stream SSE `mode=full` | Reagindo a eventos do motor (reconexão em 1 s se cair) | Cancelado assim que a janela fecha (`setWindowVisible(false)`) ou quando o `EngineManager` entra em `.failed` ou `.stopped`. |
@@ -78,14 +78,15 @@ Todo timer ou laço em segundo plano tem um comentário `// Roda sozinho:` junto
 
 A pegada física (`footprint`) é a medida de memória do app, porque o RSS sozinho inclui páginas compartilhadas pelo sistema. Os números abaixo foram medidos no `Correnteza Debug.app` em cenários de 3 minutos cada com enxame local em `127.0.0.1`, usando `top` (amostras de 5 s), `ps` e `footprint`. Servem exclusivamente como alarme de regressão: aumento acima dessa ordem pede investigação antes do merge.
 
-Os cenários (a) e (b) vêm da medição inicial da COR-1; os cenários (c) e (d) foram medidos novamente na COR-3 após a correção da assinatura de peças e da troca do ticker.
+Os cenários (a) e (b) vêm da medição inicial da COR-1; os cenários (c), (d) e (e) foram atualizados na COR-6 após a entrada do anel de 600 amostras no motor.
 
 | Cenário (3 min) | App CPU | App pegada física (`footprint`) | App RSS | App wakeups/s | Motor CPU | Motor RSS | Motor wakeups/s |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | (a) Sem torrent, janela fechada | 0,164% | n/d | 78,36 MB | 0,261 | 0,131% | 19,02 MB | 1,260 |
 | (b) Sem torrent, janela aberta | 0,008% | n/d | 57,14 MB | 0,011 | 0,133% | 19,38 MB | 1,021 |
-| (c) Torrent ativo, janela fechada | 0,325% | 62,92 MB | 46,24 MB | 0,644 | 0,831% | 37,98 MB | 7,861 |
-| (d) Torrent ativo, janela aberta | 0,922% | 52,59 MB | 95,33 MB | 0,883 | 0,811% | 35,49 MB | 9,589 |
+| (c) Torrent ativo, janela fechada | 0,006% | 52,33 MB | 60,97 MB | 0,106 | 1,117% | 45,53 MB | 8,733 |
+| (d) Torrent ativo, janela aberta | 1,006% | 49,67 MB | 91,41 MB | 0,361 | 0,953% | 42,76 MB | 13,006 |
+| (e) Só semeando, com conexão e zero envio, janela fechada | 0,000% | 50,00 MB | 87,88 MB | 0,061 | 0,147% | 25,08 MB | 1,472 |
 
 ## Fim de toda sessão
 
