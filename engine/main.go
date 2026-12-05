@@ -20,6 +20,8 @@ import (
 )
 
 func main() {
+	signal.Ignore(syscall.SIGPIPE)
+
 	port := flag.Int("port", 8080, "TCP port to listen on 127.0.0.1 (0 for ephemeral)")
 	token := flag.String("token", "", "Bearer token for API authentication (required)")
 	dataDir := flag.String("data-dir", "./data", "Directory for persistent state and cache")
@@ -99,14 +101,15 @@ func main() {
 		}()
 	}
 
+	var shutdownReason string
 	select {
 	case sig := <-sigCh:
-		logger.Printf("received signal %s, shutting down...", sig)
+		shutdownReason = fmt.Sprintf("received signal %s, shutting down...", sig)
 	case <-stdinEOFCh:
-		logger.Println("stdin closed (EOF), shutting down...")
+		shutdownReason = "stdin closed (EOF), shutting down..."
 	case serveErr := <-errCh:
 		if serveErr != nil {
-			logger.Printf("http server error: %v", serveErr)
+			shutdownReason = fmt.Sprintf("http server error: %v", serveErr)
 		}
 	}
 
@@ -114,10 +117,16 @@ func main() {
 	defer cancel()
 
 	mgr.StopSSE()
-	if err := srv.Shutdown(ctx); err != nil {
-		logger.Printf("http shutdown error: %v", err)
+	shutdownErr := srv.Shutdown(ctx)
+	closeErr := mgr.Close()
+
+	if shutdownReason != "" {
+		logger.Println(shutdownReason)
 	}
-	if err := mgr.Close(); err != nil {
-		logger.Printf("manager close error: %v", err)
+	if shutdownErr != nil {
+		logger.Printf("http shutdown error: %v", shutdownErr)
+	}
+	if closeErr != nil {
+		logger.Printf("manager close error: %v", closeErr)
 	}
 }
