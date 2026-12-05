@@ -1,4 +1,94 @@
+import AppKit
 import SwiftUI
+
+@MainActor
+final class WindowTrafficLights {
+    static let stripHeight: CGFloat = 42
+    static let sidebarButtonLeading: CGFloat = 84
+    static let sidebarButtonSize: CGFloat = 28
+
+    private static let firstCenterX: CGFloat = 24
+    private static let spacing: CGFloat = 23
+    private static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+
+    private weak var window: NSWindow?
+    private var observers: [NSObjectProtocol] = []
+    private var enabledFrameNotifications: [NSView] = []
+    private var isPositioning = false
+    private var hasScheduledPosition = false
+
+    func start(in window: NSWindow) {
+        self.window = window
+        let center = NotificationCenter.default
+
+        // Roda sozinho: repõe os botões quando o AppKit reorganiza a faixa, sem timer.
+        // Os observadores são removidos ao fechar a janela.
+        observers = [NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification,
+                     NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification].map { name in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.positionAfterLayout() }
+            }
+        }
+        if let (strip, buttons) = Self.views(in: window) {
+            for view in [strip] + buttons {
+                if !view.postsFrameChangedNotifications {
+                    view.postsFrameChangedNotifications = true
+                    enabledFrameNotifications.append(view)
+                }
+                observers.append(center.addObserver(
+                    forName: NSView.frameDidChangeNotification, object: view, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.positionAfterLayout() }
+                })
+            }
+        }
+        positionAfterLayout()
+    }
+
+    func stop() {
+        window = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        enabledFrameNotifications.forEach { $0.postsFrameChangedNotifications = false }
+        enabledFrameNotifications.removeAll()
+    }
+
+    private static func views(in window: NSWindow) -> (NSView, [NSButton])? {
+        let buttons = buttonTypes.compactMap { window.standardWindowButton($0) }
+        guard buttons.count == buttonTypes.count, let strip = buttons.first?.superview?.superview else { return nil }
+        return (strip, buttons)
+    }
+
+    private func positionAfterLayout() {
+        guard !isPositioning, !hasScheduledPosition else { return }
+        // O AppKit pode reposicionar vários botões no mesmo ciclo de layout.
+        hasScheduledPosition = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            hasScheduledPosition = false
+            position()
+        }
+    }
+
+    private func position() {
+        guard let window, !window.styleMask.contains(.fullScreen),
+              let (strip, buttons) = Self.views(in: window) else { return }
+        isPositioning = true
+        defer { isPositioning = false }
+
+        var frame = strip.frame
+        frame.size.height = Self.stripHeight
+        frame.origin.y = window.frame.height - Self.stripHeight
+        if strip.frame != frame { strip.frame = frame }
+        for (index, button) in buttons.enumerated() {
+            let origin = NSPoint(
+                x: Self.firstCenterX + Self.spacing * CGFloat(index) - button.frame.width / 2,
+                y: (Self.stripHeight - button.frame.height) / 2
+            )
+            if button.frame.origin != origin { button.setFrameOrigin(origin) }
+        }
+    }
+}
 
 enum WindowColor {
     static let content = rgb(0x151413)

@@ -29,6 +29,8 @@ Barra lateral (216 pt). Semáforo da janela no alto da barra (barra de título u
 
 Os filtros de estado são disjuntos. Torrents em verifying ou error aparecem só em Todos. No pé da barra, o estado da porta: ponto e texto em 12 pt secundário. Por enquanto o motor só informa o número da porta, então o texto é "Porta 54321" com ponto #6f6a63; a indicação "Porta aberta no roteador" em verde chega com a sessão de rede (GUI-300).
 
+O semáforo segue o recuo do Uai e do BFO. O centro do vermelho fica a 24 pt da esquerda e a 21 pt do topo, com 23 pt entre centros. O botão da barra lateral começa a 84 pt da esquerda e acompanha o eixo do semáforo. O modo estreito usa o mesmo recuo dos botões nativos.
+
 Topo do conteúdo (52 pt, divisória embaixo). O nome do filtro ativo (15 pt semibold), um espaço, a busca (200 por 30 pt, ícone de lupa, texto "Buscar") e o botão Adicionar (principal, 30 pt). Adicionar abre a folha que já existe hoje; a folha nova vem numa sessão seguinte.
 
 Resumo (recuo 22 pt em cima, 24 dos lados, 18 embaixo; divisória embaixo).

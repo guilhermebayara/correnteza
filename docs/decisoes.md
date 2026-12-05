@@ -91,3 +91,7 @@ Se um torrent sai das linhas visíveis por filtro, busca, mudança de estado ou 
 ## 05/12/2026, chat do Correnteza: o estado define o filtro
 
 Devolvidos inclui apenas torrents em `seeding` com `returned` verdadeiro. Um devolvido que volta a baixar fica em Baixando, com barra e velocidade de recebimento em azul e “ · ✓ Devolvido” em âmbar no fim do texto de estado. Cada torrent pertence a no máximo um filtro de estado.
+
+## 05/12/2026, Gui: recuo do semáforo como no Uai e no BFO
+
+Na janela normal e na estreita, o centro do vermelho fica a 24 pt da borda esquerda e a 21 pt do topo. O passo entre centros é de 23 pt. O botão da barra lateral começa a 84 pt da esquerda e fica no mesmo eixo. O topo do conteúdo mantém 52 pt e a divisória na borda inferior.

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Correnteza
 
@@ -104,6 +105,39 @@ final class MainWindowTests: XCTestCase {
     func testSelectionSummaryUsesSingularAndPlural() {
         XCTAssertEqual(TorrentSelectionBar.summary(count: 1, totalBytes: 2_000_000), "1 selecionado · 2 MB")
         XCTAssertEqual(TorrentSelectionBar.summary(count: 2, totalBytes: 4_000_000), "2 selecionados · 4 MB")
+    }
+
+    @MainActor
+    func testTrafficLightsRetainTheNativeWindowInsetAfterLayoutChanges() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 680),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        let trafficLights = WindowTrafficLights()
+        trafficLights.start(in: window)
+        defer {
+            trafficLights.stop()
+            window.close()
+        }
+
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        let buttons = try types.map { try XCTUnwrap(window.standardWindowButton($0)) }
+        for width in [1080, 640] {
+            window.setContentSize(NSSize(width: CGFloat(width), height: 680))
+            buttons[0].setFrameOrigin(NSPoint(x: 3, y: 3))
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            for (button, centerX) in zip(buttons, [24.0, 47.0, 70.0]) {
+                let frame = button.convert(button.bounds, to: nil)
+                XCTAssertEqual(frame.midX, centerX, accuracy: 0.5)
+                XCTAssertEqual(window.frame.height - frame.midY, 21, accuracy: 0.5)
+            }
+        }
     }
 
     func testErrorTextForEachCode() {

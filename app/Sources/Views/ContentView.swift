@@ -40,14 +40,14 @@ struct ContentView: View {
                         Image(systemName: "sidebar.left")
                             .font(.system(size: 14))
                             .foregroundStyle(WindowColor.tertiary)
-                            .frame(width: 28, height: 26)
+                            .frame(width: WindowTrafficLights.sidebarButtonSize, height: WindowTrafficLights.sidebarButtonSize)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(showsSidebar ? "Ocultar barra lateral" : "Mostrar barra lateral")
                     .accessibilityLabel(showsSidebar ? "Ocultar barra lateral" : "Mostrar barra lateral")
-                    .padding(.leading, 80)
-                    .padding(.top, 1)
+                    .padding(.leading, WindowTrafficLights.sidebarButtonLeading)
+                    .padding(.top, (WindowTrafficLights.stripHeight - WindowTrafficLights.sidebarButtonSize) / 2)
                 }
             }
             .onChange(of: compact, initial: true) { _, compact in
@@ -96,7 +96,7 @@ struct ContentView: View {
     private func header(compact: Bool, showsSidebar: Bool) -> some View {
         HStack(spacing: 12) {
             if compact {
-                Spacer(minLength: 66)
+                Spacer(minLength: WindowTrafficLights.sidebarButtonLeading)
                 filterMenu
             } else if showsSidebar {
                 Text(store.selectedFilter.rawValue)
@@ -241,6 +241,7 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
         private let onVisible: @MainActor () -> Void
         private let onClose: @MainActor () -> Void
         var onKey: @MainActor (NSEvent) -> Bool
+        private let trafficLights = WindowTrafficLights()
         private var keyMonitor: Any?
         private var closeObserver: NSObjectProtocol?
         private var openObservers: [NSObjectProtocol] = []
@@ -283,8 +284,9 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
         }
 
         private func reportVisible() {
-            guard !reportedVisible, observedWindow?.isVisible == true else { return }
+            guard !reportedVisible, let observedWindow, observedWindow.isVisible else { return }
             reportedVisible = true
+            trafficLights.start(in: observedWindow)
             startKeyMonitor()
             onVisible()
         }
@@ -292,6 +294,7 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
         private func reportClosed() {
             guard reportedVisible else { return }
             reportedVisible = false
+            trafficLights.stop()
             stopKeyMonitor()
             onClose()
         }
