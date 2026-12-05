@@ -781,13 +781,9 @@ func (m *Manager) startSamplerLocked() {
 	go m.samplerLoop(tCtx)
 }
 
-// Roda sozinho: laco unico de 1 s que alimenta o anel fixo de 600 amostras de
-// velocidade (10 minutos) e emite event: snapshot somente quando ha inscrito em
-// mode=full. Roda com ou sem janela aberta enquanto houver transferencia (torrent
-// baixando, obtendo metadados ou semeando com peers). Quando esta apenas semeando
-// com peers e registra 60 s seguidos em 0 B/s, desliga o timer e arma um load
-// atomico no ReadAt/WriteAt/WriteTo do storage (custo zero sem transferencias e
-// ~1 ns no caminho ativo), religando no primeiro pedido de pedaco ou nova acao.
+// Roda sozinho: amostra a cada segundo enquanto há trabalho, mesmo com a janela fechada.
+// O anel guarda 600 amostras. Só há snapshots periódicos com inscrição full.
+// Em semeadura ociosa, o sampler para após 60 s em 0 B/s e volta na próxima atividade do storage.
 func (m *Manager) samplerLoop(ctx context.Context) {
 	cur := m.activeTickers.Add(1)
 	for {
@@ -1419,9 +1415,9 @@ func (m *Manager) onMetadataReadyLocked(waitCtx context.Context, e *entry) {
 	m.syncCompletionWatchersLocked()
 }
 
-// watchCompletion listens to piece state changes from anacrolix/torrent only while
-// a lifecycle subscriber is connected or a full subscriber is connected without an
-// active 1-second ticker.
+// Roda sozinho: reage às mudanças de peça enquanto há inscrição lifecycle ou uma
+// inscrição full sem sampler. Com a janela fechada, termina quando a inscrição
+// lifecycle deixa de ser necessária ou o download conclui.
 func (m *Manager) watchCompletion(ctx context.Context, infoHash string, t *torrent.Torrent) {
 	m.activeWatchers.Add(1)
 	defer func() {
