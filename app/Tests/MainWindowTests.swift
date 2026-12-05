@@ -1,0 +1,86 @@
+import XCTest
+@testable import Correnteza
+
+final class MainWindowTests: XCTestCase {
+    func testFilterCountsIncludeMetadataAndExcludeTransitionalErrors() throws {
+        let torrents = try [
+            torrent(.metadata), torrent(.downloading), torrent(.downloading, returned: true),
+            torrent(.seeding), torrent(.seeding, returned: true), torrent(.paused, returned: true),
+            torrent(.verifying, returned: true), torrent(.error, returned: true),
+        ]
+        let counts = SidebarFilter.counts(in: torrents)
+        XCTAssertEqual(counts, [.all: 8, .downloading: 3, .seeding: 1, .returned: 2, .paused: 1])
+        for filter in SidebarFilter.allCases {
+            XCTAssertEqual(torrents.filter(filter.matches).count, counts[filter])
+        }
+    }
+
+    func testSpeedLimitInBrazilianNotation() throws {
+        for value in ["Sem limite", "  ", "0"] {
+            XCTAssertEqual(try SpeedLimit.parse(value), 0)
+        }
+        XCTAssertEqual(try SpeedLimit.parse("2 MB/s"), 2_000_000)
+        XCTAssertEqual(try SpeedLimit.parse("500 KB/s"), 500_000)
+        XCTAssertEqual(try SpeedLimit.parse("2"), 2_000_000)
+        XCTAssertEqual(try SpeedLimit.parse("0,032 MB/s"), 32_000)
+        XCTAssertEqual(try SpeedLimit.parse("1 GB/s"), 1_000_000_000)
+        XCTAssertEqual(SpeedLimit.fieldText(64_000), "64 KB/s")
+        XCTAssertEqual(Formatters.speed(12_400_000), "12,4 MB/s")
+        XCTAssertThrowsError(try SpeedLimit.parse("1,01 GB/s")) {
+            XCTAssertEqual($0.localizedDescription, "O máximo é 1 GB/s")
+        }
+    }
+
+    func testSpeedBandsUseTimeAndPreserveHoles() throws {
+        var history = SpeedHistory()
+        let first = SpeedSample(timestamp: "2026-12-05T15:00:01Z", downloadSpeed: 10, uploadSpeed: 40)
+        XCTAssertTrue(history.append(first))
+        XCTAssertFalse(history.append(first))
+        XCTAssertTrue(history.append(SpeedSample(timestamp: "2026-12-05T15:00:09Z", downloadSpeed: 30, uploadSpeed: 20)))
+        XCTAssertTrue(history.append(SpeedSample(timestamp: "2026-12-05T15:00:21Z", downloadSpeed: 60, uploadSpeed: 70)))
+        XCTAssertEqual(history.bands.count, 60)
+        XCTAssertNil(history.bands[56])
+        XCTAssertEqual(history.bands[57], SpeedHistory.Band(downloadSpeed: 20, uploadSpeed: 30))
+        XCTAssertNil(history.bands[58])
+        XCTAssertEqual(history.bands[59], SpeedHistory.Band(downloadSpeed: 60, uploadSpeed: 70))
+
+        let reopening = try Date.ISO8601FormatStyle().parse("2026-12-05T15:00:35Z")
+        history.advance(to: reopening)
+        XCTAssertEqual(history.bands[58], SpeedHistory.Band(downloadSpeed: 60, uploadSpeed: 70))
+        XCTAssertNil(history.bands[59])
+        history.advance(to: reopening.addingTimeInterval(600))
+        XCTAssertTrue(history.bands.allSatisfy { $0 == nil })
+    }
+
+    func testErrorTextForEachCode() {
+        let offline = TorrentErrorText(error: TorrentError(code: .volumeOffline, message: ""),
+                                       savePath: "/Volumes/Acervo/Pasta")
+        XCTAssertEqual(offline.short, "Disco desconectado")
+        XCTAssertEqual(offline.explanation, "A pasta dele fica no disco “Acervo”, que não está conectado. Conecte o disco e tente de novo.")
+
+        let folder = TorrentErrorText(error: TorrentError(code: .missingFolder, message: ""), savePath: "/tmp/Pasta")
+        XCTAssertEqual(folder.short, "Pasta não encontrada")
+        XCTAssertEqual(folder.explanation, "A pasta dele (/tmp/Pasta) não existe mais. Recrie a pasta ou mova os arquivos de volta e tente de novo.")
+
+        let diskError = TorrentError(code: .diskFull, message: "")
+        let full = TorrentErrorText(error: diskError, savePath: "/tmp", missingBytes: 2_100_000_000)
+        XCTAssertEqual(full.short, "Disco cheio · faltam 2,1 GB")
+        XCTAssertEqual(full.explanation, "O disco onde ele baixa ficou sem espaço. Libere espaço e tente de novo.")
+        XCTAssertEqual(TorrentErrorText(error: diskError, savePath: "/tmp").short, "Disco cheio")
+
+        let other = TorrentErrorText(error: TorrentError(code: .other, message: "Falha de leitura."), savePath: "/tmp")
+        XCTAssertEqual(other.short, "Parou com erro")
+        XCTAssertEqual(other.explanation, "Falha de leitura.")
+    }
+
+    private func torrent(_ status: TorrentStatus, returned: Bool = false) throws -> Torrent {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "infoHash": UUID().uuidString, "name": "Amostra", "status": status.rawValue,
+            "isCompleted": false, "progress": 0, "totalBytes": 0, "downloadedBytes": 0,
+            "downloadSpeed": 0, "uploadSpeed": 0, "activePeers": 0, "totalPeers": 0,
+            "savePath": "/tmp", "addedAt": "2026-12-05T15:00:00Z", "hasMetadata": true,
+            "returned": returned, "files": [],
+        ])
+        return try JSONDecoder().decode(Torrent.self, from: data)
+    }
+}
