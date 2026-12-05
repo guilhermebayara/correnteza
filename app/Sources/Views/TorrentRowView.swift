@@ -76,7 +76,10 @@ struct TorrentRowView: View {
             if torrent.status == .error {
                 Circle().fill(WindowColor.error).frame(width: 6, height: 6)
             }
-            Text(statusText).lineLimit(1)
+            let details = Text(verbatim: statusText)
+            let returnedMark = Text(" · ✓ Devolvido").foregroundColor(WindowColor.send)
+            (isReturnedDownload ? Text("\(details)\(returnedMark)") : details)
+                .lineLimit(1)
         }
         .monospacedDigit()
         .foregroundStyle(statusColor)
@@ -100,6 +103,10 @@ struct TorrentRowView: View {
         case .error:
             return error?.short ?? "Parou com erro"
         }
+    }
+
+    private var isReturnedDownload: Bool {
+        torrent.status == .downloading && torrent.returned == true
     }
 
     private var statusColor: Color {
@@ -132,7 +139,7 @@ struct TorrentRowView: View {
         Group {
             if torrent.status != .paused, torrent.downloadSpeed > 0 {
                 Text("↓ \(Formatters.speed(torrent.downloadSpeed))").foregroundStyle(WindowColor.receive)
-            } else if torrent.status != .paused, torrent.uploadSpeed > 0 {
+            } else if torrent.status != .paused, !isReturnedDownload, torrent.uploadSpeed > 0 {
                 Text("↑ \(Formatters.speed(torrent.uploadSpeed))").foregroundStyle(WindowColor.send)
             } else {
                 Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)

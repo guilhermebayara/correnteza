@@ -172,31 +172,25 @@ enum SidebarFilter: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 
     func matches(_ torrent: Torrent) -> Bool {
-        switch self {
-        case .all: return true
-        case .downloading: return torrent.status == .metadata || torrent.status == .downloading
-        case .seeding: return torrent.status == .seeding && torrent.returned != true
-        case .returned:
-            return torrent.returned == true && torrent.status != .paused
-                && torrent.status != .verifying && torrent.status != .error
-        case .paused: return torrent.status == .paused
+        self == .all || self == Self.stateFilter(for: torrent)
+    }
+
+    private static func stateFilter(for torrent: Torrent) -> SidebarFilter? {
+        switch torrent.status {
+        case .metadata, .downloading: return .downloading
+        case .seeding: return torrent.returned == true ? .returned : .seeding
+        case .paused: return .paused
+        case .verifying, .error: return nil
         }
     }
 
     static func counts(in torrents: [Torrent]) -> [SidebarFilter: Int] {
         var result: [SidebarFilter: Int] = [.all: torrents.count]
         for torrent in torrents {
-            switch torrent.status {
-            case .downloading, .metadata: result[.downloading, default: 0] += 1
-            case .seeding where torrent.returned != true: result[.seeding, default: 0] += 1
-            case .paused: result[.paused, default: 0] += 1
-            default: break
-            }
-            if SidebarFilter.returned.matches(torrent) { result[.returned, default: 0] += 1 }
+            if let filter = stateFilter(for: torrent) { result[filter, default: 0] += 1 }
         }
         return result
     }
-
 }
 
 struct SettingsUpdate: Encodable, Sendable {

@@ -24,10 +24,10 @@ Barra lateral (216 pt). Semáforo da janela no alto da barra (barra de título u
 - Todos (sem ponto): todos os torrents.
 - Baixando (azul): downloading ou metadata.
 - Semeando (âmbar): seeding e ainda não devolvido.
-- Devolvidos (âmbar): returned verdadeiro e não pausado.
+- Devolvidos (âmbar): seeding com returned verdadeiro.
 - Pausados (#6f6a63): paused.
 
-Torrents em verifying ou error aparecem só em Todos. No pé da barra, o estado da porta: ponto e texto em 12 pt secundário. Por enquanto o motor só informa o número da porta, então o texto é "Porta 54321" com ponto #6f6a63; a indicação "Porta aberta no roteador" em verde chega com a sessão de rede (GUI-300).
+Os filtros de estado são disjuntos. Torrents em verifying ou error aparecem só em Todos. No pé da barra, o estado da porta: ponto e texto em 12 pt secundário. Por enquanto o motor só informa o número da porta, então o texto é "Porta 54321" com ponto #6f6a63; a indicação "Porta aberta no roteador" em verde chega com a sessão de rede (GUI-300).
 
 Topo do conteúdo (52 pt, divisória embaixo). O nome do filtro ativo (15 pt semibold), um espaço, a busca (200 por 30 pt, ícone de lupa, texto "Buscar") e o botão Adicionar (principal, 30 pt). Adicionar abre a folha que já existe hoje; a folha nova vem numa sessão seguinte.
 
@@ -43,6 +43,7 @@ Lista (recuo 8 por 12 pt). Uma linha por torrent (recuo 11 por 12 pt, raio 9, 2 
 - Ao passar o mouse, antes da velocidade: botão "Abrir" (26 pt, fundo #2a2825) e botão de ícone de pasta "Mostrar no Finder".
 - Estado e cor por situação:
   - Baixando: barra e velocidade em azul; texto "72% de 2,9 GB · 3 min" (o tempo vem de etaSeconds, omitido quando nulo); velocidade "↓ 9,8 MB/s".
+  - Devolvido que voltou a baixar: fica em Baixando, com barra e velocidade de recebimento em azul e “ · ✓ Devolvido” em âmbar no fim do texto de estado.
   - Buscando metadados: "Buscando informações do torrent", barra vazia.
   - Semeando sem ter devolvido: barra cheia em âmbar; "Semeando · razão 0,42"; velocidade "↑ 1,1 MB/s" em âmbar.
   - Devolvido: barra cheia em âmbar; "✓ Devolvido · razão 2,4" em âmbar; velocidade em âmbar.

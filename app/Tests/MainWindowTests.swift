@@ -2,14 +2,25 @@ import XCTest
 @testable import Correnteza
 
 final class MainWindowTests: XCTestCase {
-    func testFilterCountsIncludeMetadataAndExcludeTransitionalErrors() throws {
-        let torrents = try [
-            torrent(.metadata), torrent(.downloading), torrent(.downloading, returned: true),
-            torrent(.seeding), torrent(.seeding, returned: true), torrent(.paused, returned: true),
-            torrent(.verifying, returned: true), torrent(.error, returned: true),
+    func testStateFiltersAreDisjoint() throws {
+        let examples: [(TorrentStatus, Bool, SidebarFilter?)] = [
+            (.metadata, false, .downloading), (.metadata, true, .downloading),
+            (.downloading, false, .downloading), (.downloading, true, .downloading),
+            (.seeding, false, .seeding), (.seeding, true, .returned),
+            (.paused, false, .paused), (.paused, true, .paused),
+            (.verifying, false, nil), (.verifying, true, nil),
+            (.error, false, nil), (.error, true, nil),
         ]
+        let stateFilters = SidebarFilter.allCases.filter { $0 != .all }
+        let torrents = try examples.map { status, returned, expected in
+            let item = try torrent(status, returned: returned)
+            XCTAssertTrue(SidebarFilter.all.matches(item))
+            XCTAssertEqual(stateFilters.filter { $0.matches(item) }, expected.map { [$0] } ?? [],
+                           "\(status.rawValue), devolvido: \(returned)")
+            return item
+        }
         let counts = SidebarFilter.counts(in: torrents)
-        XCTAssertEqual(counts, [.all: 8, .downloading: 3, .seeding: 1, .returned: 2, .paused: 1])
+        XCTAssertEqual(counts, [.all: 12, .downloading: 4, .seeding: 1, .returned: 1, .paused: 2])
         for filter in SidebarFilter.allCases {
             XCTAssertEqual(torrents.filter(filter.matches).count, counts[filter])
         }

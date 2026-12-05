@@ -87,3 +87,7 @@ O conceito visual sai do chat e fica em `docs/conceito.md`. Cada sessão aplica 
 ## 05/12/2026, chat do Correnteza: a seleção acompanha a lista visível
 
 Se um torrent sai das linhas visíveis por filtro, busca, mudança de estado ou remoção, ele também sai da seleção na hora. A barra mostra os itens que sobraram e some quando a seleção fica vazia. As ações em lote só alcançam os selecionados visíveis.
+
+## 05/12/2026, chat do Correnteza: o estado define o filtro
+
+Devolvidos inclui apenas torrents em `seeding` com `returned` verdadeiro. Um devolvido que volta a baixar fica em Baixando, com barra e velocidade de recebimento em azul e “ · ✓ Devolvido” em âmbar no fim do texto de estado. Cada torrent pertence a no máximo um filtro de estado.
