@@ -28,6 +28,9 @@ import (
 	"correnteza/engine/internal/model"
 )
 
+func boolPtr(v bool) *bool { return &v }
+func prioPtr(v model.FilePriority) *model.FilePriority { return &v }
+
 func buildTestTorrent(t *testing.T, name string, announce string, content []byte) []byte {
 	t.Helper()
 	const pieceLen = 16384
@@ -762,7 +765,7 @@ func TestReturnedAtRatioOnePersistsAndEmitsOnce(t *testing.T) {
 		t.Fatalf("AddTorrentBytes: %v", err)
 	}
 	// Deselect part-b initially so ratio reaches 1.0 after seeding only part-a (16 KiB).
-	if _, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 1, Selected: false}}); err != nil {
+	if _, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 1, Selected: boolPtr(false)}}); err != nil {
 		t.Fatalf("UpdateFiles: %v", err)
 	}
 
@@ -833,7 +836,7 @@ func TestReturnedAtRatioOnePersistsAndEmitsOnce(t *testing.T) {
 	}
 
 	// Re-select part-b (ratio drops below 1.0): returned must remain true and never re-emit.
-	updated, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 1, Selected: true}})
+	updated, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 1, Selected: boolPtr(true)}})
 	if err != nil {
 		t.Fatalf("reselect part-b: %v", err)
 	}
@@ -1085,5 +1088,159 @@ checkLight:
 	unlimitRate := float64(unlimitBytes) / unlimitElapsed
 	if unlimitRate <= lightRate*1.5 {
 		t.Fatalf("expected unthrottled rate (%.0f B/s) to be significantly faster than lightMode (%.0f B/s)", unlimitRate, lightRate)
+	}
+}
+
+func TestFilePriorityPersistsAndUnselectedNeverDownloads(t *testing.T) {
+	const pieceLen = 16384
+	partA := bytes.Repeat([]byte("A"), pieceLen)
+	partB := bytes.Repeat([]byte("B"), pieceLen)
+	pieces := make([]byte, 0, 2*sha1.Size)
+	sumA := sha1.Sum(partA)
+	sumB := sha1.Sum(partB)
+	pieces = append(pieces, sumA[:]...)
+	pieces = append(pieces, sumB[:]...)
+
+	seederDir := t.TempDir()
+	bundleDir := filepath.Join(seederDir, "prio-bundle")
+	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(bundleDir, "a.bin"), partA, 0o644)
+	_ = os.WriteFile(filepath.Join(bundleDir, "b.bin"), partB, 0o644)
+
+	seederCfg := torrent.NewDefaultClientConfig()
+	seederCfg.DataDir = t.TempDir()
+	seederCfg.ListenHost = func(string) string { return "127.0.0.1" }
+	seederCfg.ListenPort = 0
+	seederCfg.NoDHT = true
+	seederCfg.NoDefaultPortForwarding = true
+	seederCfg.DisableIPv6 = true
+	seederCfg.Seed = true
+	seederCfg.DefaultStorage = storage.NewFile(seederDir)
+	seederClient, err := torrent.NewClient(seederCfg)
+	if err != nil {
+		t.Fatalf("seederClient: %v", err)
+	}
+	defer seederClient.Close()
+
+	seederPort := seederClient.LocalPort()
+	tracker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		compact := make([]byte, 6)
+		copy(compact[:4], net.ParseIP("127.0.0.1").To4())
+		binary.BigEndian.PutUint16(compact[4:6], uint16(seederPort))
+		b, _ := bencode.Marshal(map[string]any{"interval": 1, "peers": string(compact)})
+		_, _ = w.Write(b)
+	}))
+	defer tracker.Close()
+
+	info := metainfo.Info{
+		Name:        "prio-bundle",
+		PieceLength: pieceLen,
+		Pieces:      pieces,
+		Files: []metainfo.FileInfo{
+			{Length: int64(len(partA)), Path: []string{"a.bin"}},
+			{Length: int64(len(partB)), Path: []string{"b.bin"}},
+		},
+	}
+	infoBytes, _ := bencode.Marshal(info)
+	mi := metainfo.MetaInfo{Announce: tracker.URL + "/announce", InfoBytes: infoBytes}
+	var buf bytes.Buffer
+	_ = mi.Write(&buf)
+	raw := buf.Bytes()
+
+	st, err := seederClient.AddTorrent(&mi)
+	if err != nil {
+		t.Fatalf("seeder AddTorrent: %v", err)
+	}
+	<-st.GotInfo()
+	st.VerifyData()
+
+	dataDir := t.TempDir()
+	saveDir := t.TempDir()
+	logger := log.New(io.Discard, "", 0)
+
+	mgr1, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  20 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("mgr1: %v", err)
+	}
+
+	added, err := mgr1.AddTorrentBytes(raw, saveDir, true)
+	if err != nil {
+		mgr1.Close()
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+	for _, f := range added.Files {
+		if f.Priority != model.FilePriorityNormal {
+			mgr1.Close()
+			t.Fatalf("expected default priority normal, got %q", f.Priority)
+		}
+	}
+
+	// Update file 0 priority only (without selected), and file 1 selected=false with priority=high.
+	updated, err := mgr1.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{
+		{Index: 0, Priority: prioPtr(model.FilePriorityHigh)},
+		{Index: 1, Selected: boolPtr(false), Priority: prioPtr(model.FilePriorityHigh)},
+	})
+	if err != nil {
+		mgr1.Close()
+		t.Fatalf("UpdateFiles: %v", err)
+	}
+	if !updated.Files[0].Selected || updated.Files[0].Priority != model.FilePriorityHigh {
+		mgr1.Close()
+		t.Fatalf("unexpected file 0 after update: %+v", updated.Files[0])
+	}
+	if updated.Files[1].Selected || updated.Files[1].Priority != model.FilePriorityHigh {
+		mgr1.Close()
+		t.Fatalf("unexpected file 1 after update: %+v", updated.Files[1])
+	}
+
+	if err := mgr1.Close(); err != nil {
+		t.Fatalf("mgr1.Close: %v", err)
+	}
+
+	// Restart and resume: persisted priorities must apply and unselected file 1 must stay at 0 bytes.
+	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  20 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("mgr2: %v", err)
+	}
+	defer mgr2.Close()
+
+	restored, err := mgr2.GetTorrent(added.InfoHash)
+	if err != nil {
+		t.Fatalf("GetTorrent after restart: %v", err)
+	}
+	if restored.Files[0].Priority != model.FilePriorityHigh || restored.Files[1].Priority != model.FilePriorityHigh || restored.Files[1].Selected {
+		t.Fatalf("restored priorities/selection mismatch: %+v", restored.Files)
+	}
+
+	resumed, err := mgr2.Resume(added.InfoHash)
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if resumed.Files[0].Priority != model.FilePriorityHigh || resumed.Files[1].Selected {
+		t.Fatalf("resumed priorities/selection mismatch: %+v", resumed.Files)
+	}
+
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mgr2.GetTorrent(added.InfoHash)
+		return err == nil && got.IsCompleted
+	}) {
+		got, _ := mgr2.GetTorrent(added.InfoHash)
+		t.Fatalf("timed out waiting for selected file 0 download, got=%+v", got)
+	}
+
+	final, _ := mgr2.GetTorrent(added.InfoHash)
+	if final.Files[0].CompletedBytes != pieceLen {
+		t.Fatalf("expected file 0 complete (%d), got %d", pieceLen, final.Files[0].CompletedBytes)
+	}
+	if final.Files[1].CompletedBytes != 0 {
+		t.Fatalf("expected unselected file 1 (with priority=high) to remain 0 bytes, got %d", final.Files[1].CompletedBytes)
 	}
 }

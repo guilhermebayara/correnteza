@@ -21,14 +21,23 @@ const (
 	StatusError       TorrentStatus = "error"
 )
 
+// FilePriority enumerates per-file download priority values.
+type FilePriority string
+
+const (
+	FilePriorityNormal FilePriority = "normal"
+	FilePriorityHigh   FilePriority = "high"
+)
+
 // TorrentFile represents a single file entry inside a torrent.
 type TorrentFile struct {
-	Index          int     `json:"index"`
-	Path           string  `json:"path"`
-	Length         int64   `json:"length"`
-	CompletedBytes int64   `json:"completedBytes"`
-	Progress       float64 `json:"progress"`
-	Selected       bool    `json:"selected"`
+	Index          int          `json:"index"`
+	Path           string       `json:"path"`
+	Length         int64        `json:"length"`
+	CompletedBytes int64        `json:"completedBytes"`
+	Progress       float64      `json:"progress"`
+	Selected       bool         `json:"selected"`
+	Priority       FilePriority `json:"priority"`
 }
 
 // Torrent is the public REST & SSE representation of a torrent.
@@ -131,10 +140,11 @@ type AddMagnetRequest struct {
 	Paused   bool   `json:"paused,omitempty"`
 }
 
-// FileSelectionUpdate specifies selection state for one file index.
+// FileSelectionUpdate specifies selection state and/or priority for one file index.
 type FileSelectionUpdate struct {
-	Index    int  `json:"index"`
-	Selected bool `json:"selected"`
+	Index    int           `json:"index"`
+	Selected *bool         `json:"selected,omitempty"`
+	Priority *FilePriority `json:"priority,omitempty"`
 }
 
 // UpdateFilesRequest is the body for PUT /api/v1/torrents/{infoHash}/files.
@@ -163,9 +173,10 @@ type PersistedTorrent struct {
 	HasTorrentFile bool         `json:"hasTorrentFile"`
 	SavePath       string       `json:"savePath"`
 	Paused         bool         `json:"paused"`
-	AddedAt        time.Time    `json:"addedAt"`
-	SelectedFiles  map[int]bool `json:"selectedFiles,omitempty"`
-	ReceivedBytes  int64        `json:"receivedBytes,omitempty"`
+	AddedAt        time.Time            `json:"addedAt"`
+	SelectedFiles  map[int]bool         `json:"selectedFiles,omitempty"`
+	FilePriorities map[int]FilePriority `json:"filePriorities,omitempty"`
+	ReceivedBytes  int64                `json:"receivedBytes,omitempty"`
 	SentBytes      int64        `json:"sentBytes,omitempty"`
 	Returned       bool         `json:"returned,omitempty"`
 	ReturnedAt     *time.Time   `json:"returnedAt,omitempty"`

@@ -241,9 +241,14 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 		t.Fatalf("expected metadata with 2 files, got hasMetadata=%v files=%d", added.HasMetadata, len(added.Files))
 	}
 
-	// Deselect file index 1
+	// Deselect file index 1 and set priority high on index 0
+	selFalse := false
+	prioHigh := model.FilePriorityHigh
 	filesPayload, _ := json.Marshal(model.UpdateFilesRequest{
-		Files: []model.FileSelectionUpdate{{Index: 1, Selected: false}},
+		Files: []model.FileSelectionUpdate{
+			{Index: 0, Priority: &prioHigh},
+			{Index: 1, Selected: &selFalse},
+		},
 	})
 	respFiles := authedRequest(t, http.MethodPut, ts.URL+"/api/v1/torrents/"+added.InfoHash+"/files", bytes.NewReader(filesPayload), "application/json")
 	if respFiles.StatusCode != http.StatusOK {
@@ -256,8 +261,22 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 	if updated.Files[1].Selected {
 		t.Fatalf("expected file 1 deselected")
 	}
+	if updated.Files[0].Priority != model.FilePriorityHigh || updated.Files[1].Priority != model.FilePriorityNormal {
+		t.Fatalf("unexpected file priorities: %+v", updated.Files)
+	}
 	if updated.TotalBytes != 1024 {
 		t.Fatalf("expected totalBytes 1024 after deselecting file 1, got %d", updated.TotalBytes)
+	}
+
+	// Invalid file priority -> 400
+	badPrio := model.FilePriority("urgent")
+	badFilesPayload, _ := json.Marshal(model.UpdateFilesRequest{
+		Files: []model.FileSelectionUpdate{{Index: 0, Priority: &badPrio}},
+	})
+	respBadFiles := authedRequest(t, http.MethodPut, ts.URL+"/api/v1/torrents/"+added.InfoHash+"/files", bytes.NewReader(badFilesPayload), "application/json")
+	respBadFiles.Body.Close()
+	if respBadFiles.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid file priority, got %d", respBadFiles.StatusCode)
 	}
 
 	// Pause torrent

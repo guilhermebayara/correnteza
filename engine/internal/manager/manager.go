@@ -59,8 +59,9 @@ type entry struct {
 	paused        bool
 	wasCompleted  bool
 	cancelWatch   context.CancelFunc
-	addedAt       time.Time
-	selectedFiles map[int]bool
+	addedAt        time.Time
+	selectedFiles  map[int]bool
+	filePriorities map[int]model.FilePriority
 
 	baseReceivedBytes int64
 	baseSentBytes     int64
@@ -979,7 +980,7 @@ func (m *Manager) AddMagnet(uri, savePath string, paused bool) (model.Torrent, e
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, 0, 0, false, nil, time.Now().UTC(), true)
+	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, nil, 0, 0, false, nil, time.Now().UTC(), true)
 }
 
 // AddTorrentBytes adds a torrent from raw .torrent file bytes.
@@ -992,7 +993,7 @@ func (m *Manager) AddTorrentBytes(data []byte, savePath string, paused bool) (mo
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	return m.addSpec(spec, "", data, savePath, paused, nil, 0, 0, false, nil, time.Now().UTC(), true)
+	return m.addSpec(spec, "", data, savePath, paused, nil, nil, 0, 0, false, nil, time.Now().UTC(), true)
 }
 
 func (m *Manager) addSpec(
@@ -1002,6 +1003,7 @@ func (m *Manager) addSpec(
 	savePath string,
 	paused bool,
 	selectedFiles map[int]bool,
+	filePriorities map[int]model.FilePriority,
 	baseReceivedBytes int64,
 	baseSentBytes int64,
 	returned bool,
@@ -1066,6 +1068,7 @@ func (m *Manager) addSpec(
 		paused:            paused,
 		addedAt:           addedAt,
 		selectedFiles:     copySelectedMap(selectedFiles),
+		filePriorities:    copyPriorityMap(filePriorities),
 		baseReceivedBytes: baseReceivedBytes,
 		baseSentBytes:     baseSentBytes,
 		returned:          returned,
@@ -1132,9 +1135,15 @@ func (m *Manager) onMetadataReadyLocked(waitCtx context.Context, e *entry) {
 	if e.selectedFiles == nil {
 		e.selectedFiles = make(map[int]bool, len(files))
 	}
+	if e.filePriorities == nil {
+		e.filePriorities = make(map[int]model.FilePriority, len(files))
+	}
 	for i := range files {
 		if _, exists := e.selectedFiles[i]; !exists {
 			e.selectedFiles[i] = true
+		}
+		if _, exists := e.filePriorities[i]; !exists {
+			e.filePriorities[i] = model.FilePriorityNormal
 		}
 	}
 	applyFilePriorities(e)
@@ -1248,17 +1257,36 @@ func applyFilePriorities(e *entry) {
 		return
 	}
 	files := e.t.Files()
-	for i, f := range files {
-		if e.paused {
+	if e.paused {
+		for _, f := range files {
 			f.SetPriority(torrent.PiecePriorityNone)
-			continue
 		}
-		if isFileSelected(e.selectedFiles, i) {
-			f.SetPriority(torrent.PiecePriorityNormal)
-		} else {
+		return
+	}
+	// Three passes ensure boundary pieces shared between files keep the highest priority
+	// and unselected-only pieces stay PiecePriorityNone regardless of file priority.
+	for i, f := range files {
+		if !isFileSelected(e.selectedFiles, i) {
 			f.SetPriority(torrent.PiecePriorityNone)
 		}
 	}
+	for i, f := range files {
+		if isFileSelected(e.selectedFiles, i) && filePriority(e.filePriorities, i) == model.FilePriorityNormal {
+			f.SetPriority(torrent.PiecePriorityNormal)
+		}
+	}
+	for i, f := range files {
+		if isFileSelected(e.selectedFiles, i) && filePriority(e.filePriorities, i) == model.FilePriorityHigh {
+			f.SetPriority(torrent.PiecePriorityHigh)
+		}
+	}
+}
+
+func filePriority(priorities map[int]model.FilePriority, idx int) model.FilePriority {
+	if priorities != nil && priorities[idx] == model.FilePriorityHigh {
+		return model.FilePriorityHigh
+	}
+	return model.FilePriorityNormal
 }
 
 func isFileSelected(selected map[int]bool, idx int) bool {
@@ -1336,6 +1364,9 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 		if u.Index < 0 || u.Index >= len(files) {
 			return model.Torrent{}, fmt.Errorf("%w: index %d out of range [0, %d)", ErrInvalidIndices, u.Index, len(files))
 		}
+		if u.Priority != nil && *u.Priority != model.FilePriorityNormal && *u.Priority != model.FilePriorityHigh {
+			return model.Torrent{}, fmt.Errorf("%w: invalid file priority %q", ErrBadRequest, *u.Priority)
+		}
 	}
 	if e.selectedFiles == nil {
 		e.selectedFiles = make(map[int]bool, len(files))
@@ -1343,8 +1374,19 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 			e.selectedFiles[i] = true
 		}
 	}
+	if e.filePriorities == nil {
+		e.filePriorities = make(map[int]model.FilePriority, len(files))
+		for i := range files {
+			e.filePriorities[i] = model.FilePriorityNormal
+		}
+	}
 	for _, u := range updates {
-		e.selectedFiles[u.Index] = u.Selected
+		if u.Selected != nil {
+			e.selectedFiles[u.Index] = *u.Selected
+		}
+		if u.Priority != nil {
+			e.filePriorities[u.Index] = *u.Priority
+		}
 	}
 	applyFilePriorities(e)
 
@@ -1477,6 +1519,7 @@ func buildTorrentModel(e *entry) model.Torrent {
 				CompletedBytes: completed,
 				Progress:       fProg,
 				Selected:       sel,
+				Priority:       filePriority(e.filePriorities, i),
 			})
 		}
 	} else {
@@ -1661,6 +1704,7 @@ func (m *Manager) saveStateLocked() error {
 			Paused:         e.paused,
 			AddedAt:        e.addedAt,
 			SelectedFiles:  copySelectedMap(e.selectedFiles),
+			FilePriorities: copyPriorityMap(e.filePriorities),
 			ReceivedBytes:  rec,
 			SentBytes:      sent,
 			Returned:       e.returned,
@@ -1792,6 +1836,7 @@ func (m *Manager) restoreTorrent(pt model.PersistedTorrent) error {
 		pt.SavePath,
 		pt.Paused,
 		pt.SelectedFiles,
+		pt.FilePriorities,
 		pt.ReceivedBytes,
 		pt.SentBytes,
 		pt.Returned,
@@ -1800,6 +1845,17 @@ func (m *Manager) restoreTorrent(pt model.PersistedTorrent) error {
 		false,
 	)
 	return err
+}
+
+func copyPriorityMap(src map[int]model.FilePriority) map[int]model.FilePriority {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[int]model.FilePriority, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 func copyTimePtr(src *time.Time) *time.Time {
