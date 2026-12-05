@@ -1,0 +1,976 @@
+package manager
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
+
+	"correnteza/engine/internal/model"
+)
+
+var (
+	ErrNotFound       = errors.New("torrent not found")
+	ErrBadRequest     = errors.New("bad request")
+	ErrNoMetadata     = errors.New("torrent metadata not yet available")
+	ErrInvalidIndices = errors.New("invalid file index")
+)
+
+// nonClosingPieceCompletion prevents per-torrent storage instances from closing
+// the shared BoltDB piece-completion database when a single torrent is dropped.
+type nonClosingPieceCompletion struct {
+	storage.PieceCompletion
+}
+
+func (nonClosingPieceCompletion) Close() error { return nil }
+
+type entry struct {
+	t             *torrent.Torrent
+	infoHash      string
+	name          string
+	magnetURI     string
+	hasTorrent    bool
+	savePath      string
+	paused        bool
+	addedAt       time.Time
+	selectedFiles map[int]bool
+
+	lastReadBytes    int64
+	lastWrittenBytes int64
+	lastSampleAt     time.Time
+	downloadSpeed    int64
+	uploadSpeed      int64
+
+	cancelWait context.CancelFunc
+}
+
+// Manager coordinates the anacrolix/torrent client, persistent state, speed
+// sampling, and SSE snapshot broadcasting.
+type Manager struct {
+	mu              sync.Mutex
+	client          *torrent.Client
+	pieceCompletion storage.PieceCompletion
+	dataDir         string
+	torrentsDir     string
+	statePath       string
+	defaultSavePath string
+	logger          *log.Logger
+
+	entries map[string]*entry
+
+	sseMu       sync.Mutex
+	subscribers map[chan model.SnapshotEvent]struct{}
+	sseStopped  bool
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+// New initializes the torrent manager, loads persisted state, and starts the
+// 1-second snapshot ticker.
+func New(dataDir string, logger *log.Logger) (*Manager, error) {
+	if logger == nil {
+		logger = log.New(os.Stderr, "[manager] ", log.LstdFlags)
+	}
+	absDataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve data-dir: %w", err)
+	}
+	torrentsDir := filepath.Join(absDataDir, "torrents")
+	if err := os.MkdirAll(torrentsDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create data directories: %w", err)
+	}
+
+	pc, err := storage.NewDefaultPieceCompletionForDir(absDataDir)
+	if err != nil {
+		return nil, fmt.Errorf("open piece completion db: %w", err)
+	}
+
+	defaultSave := resolveInitialSavePath(absDataDir)
+
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DataDir = absDataDir
+	cfg.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{
+		ClientBaseDir:   defaultSave,
+		PieceCompletion: nonClosingPieceCompletion{pc},
+	})
+	cfg.Seed = true
+
+	client, err := torrent.NewClient(cfg)
+	if err != nil {
+		_ = pc.Close()
+		return nil, fmt.Errorf("start torrent client: %w", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	m := &Manager{
+		client:          client,
+		pieceCompletion: pc,
+		dataDir:         absDataDir,
+		torrentsDir:     torrentsDir,
+		statePath:       filepath.Join(absDataDir, "state.json"),
+		defaultSavePath: defaultSave,
+		logger:          logger,
+		entries:         make(map[string]*entry),
+		subscribers:     make(map[chan model.SnapshotEvent]struct{}),
+		ctx:             ctx,
+		cancel:          cancel,
+	}
+
+	if err := m.loadState(); err != nil {
+		logger.Printf("warning: failed to load persisted state: %v", err)
+	}
+
+	m.wg.Add(1)
+	go m.tickerLoop()
+
+	return m, nil
+}
+
+func resolveInitialSavePath(dataDir string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		downloads := filepath.Join(home, "Downloads")
+		if err := os.MkdirAll(downloads, 0o755); err == nil {
+			return downloads
+		}
+	}
+	fallback := filepath.Join(dataDir, "downloads")
+	_ = os.MkdirAll(fallback, 0o755)
+	return fallback
+}
+
+func (m *Manager) storageFor(savePath string) storage.ClientImplCloser {
+	return storage.NewFileOpts(storage.NewFileClientOpts{
+		ClientBaseDir:   savePath,
+		PieceCompletion: nonClosingPieceCompletion{m.pieceCompletion},
+	})
+}
+
+// Close persists state, stops the ticker, and closes the torrent client and DB.
+func (m *Manager) Close() error {
+	m.cancel()
+	m.wg.Wait()
+	m.StopSSE()
+
+	m.mu.Lock()
+	for _, e := range m.entries {
+		if e.cancelWait != nil {
+			e.cancelWait()
+		}
+	}
+	if err := m.saveStateLocked(); err != nil {
+		m.logger.Printf("warning: failed saving state on close: %v", err)
+	}
+	m.mu.Unlock()
+
+	m.client.Close()
+	return m.pieceCompletion.Close()
+}
+
+// StopSSE closes all active SSE subscriber channels cleanly.
+func (m *Manager) StopSSE() {
+	m.sseMu.Lock()
+	defer m.sseMu.Unlock()
+	if m.sseStopped {
+		return
+	}
+	m.sseStopped = true
+	for ch := range m.subscribers {
+		close(ch)
+		delete(m.subscribers, ch)
+	}
+}
+
+// Subscribe returns a channel receiving SnapshotEvents every second and an
+// unsubscribe cleanup function.
+func (m *Manager) Subscribe() (<-chan model.SnapshotEvent, func()) {
+	ch := make(chan model.SnapshotEvent, 4)
+	m.sseMu.Lock()
+	if m.sseStopped {
+		m.sseMu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
+	m.subscribers[ch] = struct{}{}
+	m.sseMu.Unlock()
+
+	// Send an immediate initial snapshot so clients don't wait 1s.
+	snap := m.Snapshot()
+	select {
+	case ch <- snap:
+	default:
+	}
+
+	return ch, func() {
+		m.sseMu.Lock()
+		if _, ok := m.subscribers[ch]; ok {
+			delete(m.subscribers, ch)
+			close(ch)
+		}
+		m.sseMu.Unlock()
+	}
+}
+
+func (m *Manager) tickerLoop() {
+	defer m.wg.Done()
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case now := <-ticker.C:
+			snap := m.sampleAndSnapshot(now)
+			m.broadcast(snap)
+		}
+	}
+}
+
+func (m *Manager) broadcast(snap model.SnapshotEvent) {
+	m.sseMu.Lock()
+	defer m.sseMu.Unlock()
+	if m.sseStopped {
+		return
+	}
+	for ch := range m.subscribers {
+		select {
+		case ch <- snap:
+		default:
+			// Drop stale frame if slow consumer hasn't drained buffer.
+		}
+	}
+}
+
+func (m *Manager) sampleAndSnapshot(now time.Time) model.SnapshotEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, e := range m.entries {
+		stats := e.t.Stats()
+		readBytes := stats.BytesReadData.Int64()
+		writtenBytes := stats.BytesWrittenData.Int64()
+
+		if e.paused {
+			e.downloadSpeed = 0
+			e.uploadSpeed = 0
+		} else if !e.lastSampleAt.IsZero() {
+			elapsed := now.Sub(e.lastSampleAt).Seconds()
+			if elapsed > 0.1 {
+				dRead := readBytes - e.lastReadBytes
+				dWrite := writtenBytes - e.lastWrittenBytes
+				if dRead < 0 {
+					dRead = 0
+				}
+				if dWrite < 0 {
+					dWrite = 0
+				}
+				e.downloadSpeed = int64(float64(dRead) / elapsed)
+				e.uploadSpeed = int64(float64(dWrite) / elapsed)
+			}
+		}
+		e.lastReadBytes = readBytes
+		e.lastWrittenBytes = writtenBytes
+		e.lastSampleAt = now
+	}
+
+	return m.buildSnapshotLocked(now)
+}
+
+// Snapshot builds a point-in-time SnapshotEvent without altering speed counters.
+func (m *Manager) Snapshot() model.SnapshotEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.buildSnapshotLocked(time.Now().UTC())
+}
+
+func (m *Manager) buildSnapshotLocked(now time.Time) model.SnapshotEvent {
+	list := m.listLocked()
+	var totalDown, totalUp int64
+	for _, t := range list {
+		totalDown += t.DownloadSpeed
+		totalUp += t.UploadSpeed
+	}
+	return model.SnapshotEvent{
+		Timestamp:          now.UTC().Format(time.RFC3339),
+		TotalDownloadSpeed: totalDown,
+		TotalUploadSpeed:   totalUp,
+		Torrents:           list,
+	}
+}
+
+// GetSettings returns the current engine settings.
+func (m *Manager) GetSettings() model.Settings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return model.Settings{
+		DefaultSavePath: m.defaultSavePath,
+	}
+}
+
+// UpdateSettings updates defaultSavePath and persists state.
+func (m *Manager) UpdateSettings(savePath string) (model.Settings, error) {
+	cleaned, err := validateAndEnsureDir(savePath)
+	if err != nil {
+		return model.Settings{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.defaultSavePath = cleaned
+	if err := m.saveStateLocked(); err != nil {
+		return model.Settings{}, err
+	}
+	return model.Settings{DefaultSavePath: m.defaultSavePath}, nil
+}
+
+func validateAndEnsureDir(p string) (string, error) {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return "", errors.New("path cannot be empty")
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return "", err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("path is not a directory")
+	}
+	return abs, nil
+}
+
+// ListTorrents returns all torrents ordered stably by addedAt ascending.
+func (m *Manager) ListTorrents() []model.Torrent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.listLocked()
+}
+
+func (m *Manager) listLocked() []model.Torrent {
+	entries := make([]*entry, 0, len(m.entries))
+	for _, e := range m.entries {
+		entries = append(entries, e)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].addedAt.Equal(entries[j].addedAt) {
+			return entries[i].infoHash < entries[j].infoHash
+		}
+		return entries[i].addedAt.Before(entries[j].addedAt)
+	})
+	out := make([]model.Torrent, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, buildTorrentModel(e))
+	}
+	return out
+}
+
+// GetTorrent returns a single torrent by infoHash.
+func (m *Manager) GetTorrent(infoHash string) (model.Torrent, error) {
+	key := strings.ToLower(strings.TrimSpace(infoHash))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.entries[key]
+	if !ok {
+		return model.Torrent{}, ErrNotFound
+	}
+	return buildTorrentModel(e), nil
+}
+
+// AddMagnet adds a torrent from a magnet URI.
+func (m *Manager) AddMagnet(uri, savePath string, paused bool) (model.Torrent, error) {
+	trimmed := strings.TrimSpace(uri)
+	if trimmed == "" || !strings.HasPrefix(strings.ToLower(trimmed), "magnet:") {
+		return model.Torrent{}, fmt.Errorf("%w: invalid magnet URI", ErrBadRequest)
+	}
+	spec, err := torrent.TorrentSpecFromMagnetUri(trimmed)
+	if err != nil {
+		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
+	}
+	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, time.Now().UTC(), true)
+}
+
+// AddTorrentBytes adds a torrent from raw .torrent file bytes.
+func (m *Manager) AddTorrentBytes(data []byte, savePath string, paused bool) (model.Torrent, error) {
+	mi, err := metainfo.Load(bytes.NewReader(data))
+	if err != nil {
+		return model.Torrent{}, fmt.Errorf("%w: invalid .torrent file: %v", ErrBadRequest, err)
+	}
+	spec, err := torrent.TorrentSpecFromMetaInfoErr(mi)
+	if err != nil {
+		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
+	}
+	return m.addSpec(spec, "", data, savePath, paused, nil, time.Now().UTC(), true)
+}
+
+func (m *Manager) addSpec(
+	spec *torrent.TorrentSpec,
+	magnetURI string,
+	rawTorrent []byte,
+	savePath string,
+	paused bool,
+	selectedFiles map[int]bool,
+	addedAt time.Time,
+	persist bool,
+) (model.Torrent, error) {
+	m.mu.Lock()
+	targetDir := savePath
+	if strings.TrimSpace(targetDir) == "" {
+		targetDir = m.defaultSavePath
+	}
+	m.mu.Unlock()
+
+	cleanedDir, err := validateAndEnsureDir(targetDir)
+	if err != nil {
+		return model.Torrent{}, fmt.Errorf("%w: invalid savePath: %v", ErrBadRequest, err)
+	}
+
+	spec.Storage = m.storageFor(cleanedDir)
+	spec.DisallowDataDownload = paused
+	spec.DisallowDataUpload = paused
+
+	t, _, err := m.client.AddTorrentSpec(spec)
+	if err != nil {
+		return model.Torrent{}, fmt.Errorf("add torrent spec: %w", err)
+	}
+
+	ih := strings.ToLower(t.InfoHash().HexString())
+
+	m.mu.Lock()
+	if existing, ok := m.entries[ih]; ok {
+		res := buildTorrentModel(existing)
+		m.mu.Unlock()
+		return res, nil
+	}
+
+	hasTorrentFile := len(rawTorrent) > 0
+	if hasTorrentFile {
+		if err := m.writeTorrentCache(ih, rawTorrent); err != nil {
+			m.logger.Printf("warning: failed caching torrent %s: %v", ih, err)
+			hasTorrentFile = false
+		}
+	}
+
+	waitCtx, cancelWait := context.WithCancel(m.ctx)
+	name := spec.DisplayName
+	if name == "" {
+		name = t.Name()
+	}
+	if name == "" {
+		name = ih
+	}
+
+	e := &entry{
+		t:             t,
+		infoHash:      ih,
+		name:          name,
+		magnetURI:     magnetURI,
+		hasTorrent:    hasTorrentFile,
+		savePath:      cleanedDir,
+		paused:        paused,
+		addedAt:       addedAt,
+		selectedFiles: copySelectedMap(selectedFiles),
+		lastSampleAt:  time.Now(),
+		cancelWait:    cancelWait,
+	}
+
+	if t.Info() != nil {
+		m.onMetadataReadyLocked(e)
+	} else {
+		go m.waitForMetadata(waitCtx, ih, t)
+	}
+
+	m.entries[ih] = e
+	if persist {
+		if err := m.saveStateLocked(); err != nil {
+			m.logger.Printf("warning: failed persisting state: %v", err)
+		}
+	}
+	res := buildTorrentModel(e)
+	m.mu.Unlock()
+	return res, nil
+}
+
+func (m *Manager) waitForMetadata(ctx context.Context, infoHash string, t *torrent.Torrent) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-t.GotInfo():
+	}
+
+	var rawBuf bytes.Buffer
+	mi := t.Metainfo()
+	if err := mi.Write(&rawBuf); err != nil {
+		m.logger.Printf("warning: failed serializing metainfo for %s: %v", infoHash, err)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.entries[infoHash]
+	if !ok {
+		return
+	}
+	if rawBuf.Len() > 0 && !e.hasTorrent {
+		if err := m.writeTorrentCache(infoHash, rawBuf.Bytes()); err != nil {
+			m.logger.Printf("warning: failed caching torrent %s: %v", infoHash, err)
+		} else {
+			e.hasTorrent = true
+		}
+	}
+	m.onMetadataReadyLocked(e)
+	if err := m.saveStateLocked(); err != nil {
+		m.logger.Printf("warning: failed persisting metadata state for %s: %v", infoHash, err)
+	}
+}
+
+func (m *Manager) onMetadataReadyLocked(e *entry) {
+	if e.t.Name() != "" {
+		e.name = e.t.Name()
+	}
+	files := e.t.Files()
+	if e.selectedFiles == nil {
+		e.selectedFiles = make(map[int]bool, len(files))
+	}
+	for i := range files {
+		if _, exists := e.selectedFiles[i]; !exists {
+			e.selectedFiles[i] = true
+		}
+	}
+	applyFilePriorities(e)
+}
+
+func applyFilePriorities(e *entry) {
+	if e.t.Info() == nil {
+		return
+	}
+	files := e.t.Files()
+	for i, f := range files {
+		if e.paused {
+			f.SetPriority(torrent.PiecePriorityNone)
+			continue
+		}
+		if isFileSelected(e.selectedFiles, i) {
+			f.SetPriority(torrent.PiecePriorityNormal)
+		} else {
+			f.SetPriority(torrent.PiecePriorityNone)
+		}
+	}
+}
+
+func isFileSelected(selected map[int]bool, idx int) bool {
+	if selected == nil {
+		return true
+	}
+	v, ok := selected[idx]
+	if !ok {
+		return true
+	}
+	return v
+}
+
+// Pause pauses a torrent and persists state.
+func (m *Manager) Pause(infoHash string) (model.Torrent, error) {
+	key := strings.ToLower(strings.TrimSpace(infoHash))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.entries[key]
+	if !ok {
+		return model.Torrent{}, ErrNotFound
+	}
+	e.paused = true
+	e.downloadSpeed = 0
+	e.uploadSpeed = 0
+	e.t.DisallowDataDownload()
+	e.t.DisallowDataUpload()
+	applyFilePriorities(e)
+
+	if err := m.saveStateLocked(); err != nil {
+		return model.Torrent{}, err
+	}
+	return buildTorrentModel(e), nil
+}
+
+// Resume resumes a torrent and persists state.
+func (m *Manager) Resume(infoHash string) (model.Torrent, error) {
+	key := strings.ToLower(strings.TrimSpace(infoHash))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.entries[key]
+	if !ok {
+		return model.Torrent{}, ErrNotFound
+	}
+	e.paused = false
+	e.t.AllowDataDownload()
+	e.t.AllowDataUpload()
+	applyFilePriorities(e)
+
+	if err := m.saveStateLocked(); err != nil {
+		return model.Torrent{}, err
+	}
+	return buildTorrentModel(e), nil
+}
+
+// UpdateFiles updates file selection inside a torrent.
+func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpdate) (model.Torrent, error) {
+	key := strings.ToLower(strings.TrimSpace(infoHash))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.entries[key]
+	if !ok {
+		return model.Torrent{}, ErrNotFound
+	}
+	if e.t.Info() == nil {
+		return model.Torrent{}, ErrNoMetadata
+	}
+	files := e.t.Files()
+	for _, u := range updates {
+		if u.Index < 0 || u.Index >= len(files) {
+			return model.Torrent{}, fmt.Errorf("%w: index %d out of range [0, %d)", ErrInvalidIndices, u.Index, len(files))
+		}
+	}
+	if e.selectedFiles == nil {
+		e.selectedFiles = make(map[int]bool, len(files))
+		for i := range files {
+			e.selectedFiles[i] = true
+		}
+	}
+	for _, u := range updates {
+		e.selectedFiles[u.Index] = u.Selected
+	}
+	applyFilePriorities(e)
+
+	if err := m.saveStateLocked(); err != nil {
+		return model.Torrent{}, err
+	}
+	return buildTorrentModel(e), nil
+}
+
+// Remove drops a torrent from the engine and optionally removes downloaded data.
+func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrentResponse, error) {
+	key := strings.ToLower(strings.TrimSpace(infoHash))
+
+	m.mu.Lock()
+	e, ok := m.entries[key]
+	if !ok {
+		m.mu.Unlock()
+		return model.DeleteTorrentResponse{}, ErrNotFound
+	}
+
+	if e.cancelWait != nil {
+		e.cancelWait()
+	}
+
+	var bestName string
+	if info := e.t.Info(); info != nil {
+		bestName = info.BestName()
+	}
+	savePath := e.savePath
+
+	e.t.Drop()
+	delete(m.entries, key)
+	_ = os.Remove(m.torrentCachePath(key))
+
+	if err := m.saveStateLocked(); err != nil {
+		m.logger.Printf("warning: failed saving state after remove: %v", err)
+	}
+	m.mu.Unlock()
+
+	deletedFiles := false
+	if deleteFiles && bestName != "" {
+		deletedFiles = safeDeleteTorrentData(savePath, bestName, m.logger)
+	}
+
+	return model.DeleteTorrentResponse{
+		Deleted:      true,
+		InfoHash:     key,
+		DeletedFiles: deletedFiles,
+	}, nil
+}
+
+func safeDeleteTorrentData(savePath, name string, logger *log.Logger) bool {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	base := filepath.Clean(savePath)
+	candidates := []string{
+		filepath.Clean(filepath.Join(base, name)),
+		filepath.Clean(filepath.Join(base, name+".part")),
+	}
+	removedAny := false
+	prefix := base + string(filepath.Separator)
+	for _, target := range candidates {
+		if target == base || !strings.HasPrefix(target, prefix) {
+			continue
+		}
+		if _, err := os.Stat(target); err == nil {
+			if err := os.RemoveAll(target); err != nil {
+				logger.Printf("warning: failed removing %s: %v", target, err)
+			} else {
+				removedAny = true
+			}
+		}
+	}
+	return removedAny
+}
+
+func buildTorrentModel(e *entry) model.Torrent {
+	stats := e.t.Stats()
+	info := e.t.Info()
+	hasMetadata := info != nil
+
+	name := e.name
+	if tName := e.t.Name(); tName != "" {
+		name = tName
+	}
+	if name == "" {
+		name = e.infoHash
+	}
+
+	var filesOut []model.TorrentFile
+	var totalBytes, downloadedBytes int64
+	if hasMetadata {
+		tFiles := e.t.Files()
+		filesOut = make([]model.TorrentFile, 0, len(tFiles))
+		for i, f := range tFiles {
+			length := f.Length()
+			completed := f.BytesCompleted()
+			if completed > length {
+				completed = length
+			}
+			if completed < 0 {
+				completed = 0
+			}
+			sel := isFileSelected(e.selectedFiles, i)
+			fProg := 1.0
+			if length > 0 {
+				fProg = float64(completed) / float64(length)
+			}
+			if sel {
+				totalBytes += length
+				downloadedBytes += completed
+			}
+			filesOut = append(filesOut, model.TorrentFile{
+				Index:          i,
+				Path:           f.DisplayPath(),
+				Length:         length,
+				CompletedBytes: completed,
+				Progress:       fProg,
+				Selected:       sel,
+			})
+		}
+	} else {
+		filesOut = []model.TorrentFile{}
+	}
+
+	progress := 0.0
+	if totalBytes > 0 {
+		progress = float64(downloadedBytes) / float64(totalBytes)
+		if progress > 1.0 {
+			progress = 1.0
+		}
+	}
+	isCompleted := hasMetadata && totalBytes > 0 && downloadedBytes >= totalBytes
+
+	var status model.TorrentStatus
+	switch {
+	case e.paused:
+		status = model.StatusPaused
+	case !hasMetadata:
+		status = model.StatusMetadata
+	case isCompleted:
+		status = model.StatusSeeding
+	default:
+		status = model.StatusDownloading
+	}
+
+	var eta *int64
+	if !e.paused && hasMetadata && !isCompleted && e.downloadSpeed > 0 && totalBytes > downloadedBytes {
+		remaining := totalBytes - downloadedBytes
+		secs := remaining / e.downloadSpeed
+		eta = &secs
+	}
+
+	downSpeed := e.downloadSpeed
+	upSpeed := e.uploadSpeed
+	if e.paused {
+		downSpeed = 0
+		upSpeed = 0
+	}
+
+	return model.Torrent{
+		InfoHash:        e.infoHash,
+		Name:            name,
+		Status:          status,
+		IsCompleted:     isCompleted,
+		Progress:        progress,
+		TotalBytes:      totalBytes,
+		DownloadedBytes: downloadedBytes,
+		DownloadSpeed:   downSpeed,
+		UploadSpeed:     upSpeed,
+		ETASeconds:      eta,
+		ActivePeers:     stats.ActivePeers,
+		TotalPeers:      stats.TotalPeers,
+		SavePath:        e.savePath,
+		AddedAt:         e.addedAt.UTC().Format(time.RFC3339),
+		HasMetadata:     hasMetadata,
+		Files:           filesOut,
+	}
+}
+
+func (m *Manager) torrentCachePath(infoHash string) string {
+	return filepath.Join(m.torrentsDir, infoHash+".torrent")
+}
+
+func (m *Manager) writeTorrentCache(infoHash string, data []byte) error {
+	p := m.torrentCachePath(infoHash)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func (m *Manager) saveStateLocked() error {
+	torrents := make([]model.PersistedTorrent, 0, len(m.entries))
+	for _, e := range m.entries {
+		torrents = append(torrents, model.PersistedTorrent{
+			InfoHash:       e.infoHash,
+			Name:           e.name,
+			MagnetURI:      e.magnetURI,
+			HasTorrentFile: e.hasTorrent,
+			SavePath:       e.savePath,
+			Paused:         e.paused,
+			AddedAt:        e.addedAt,
+			SelectedFiles:  copySelectedMap(e.selectedFiles),
+		})
+	}
+	sort.Slice(torrents, func(i, j int) bool {
+		if torrents[i].AddedAt.Equal(torrents[j].AddedAt) {
+			return torrents[i].InfoHash < torrents[j].InfoHash
+		}
+		return torrents[i].AddedAt.Before(torrents[j].AddedAt)
+	})
+
+	state := model.PersistedState{
+		DefaultSavePath: m.defaultSavePath,
+		Torrents:        torrents,
+	}
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := m.statePath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.statePath)
+}
+
+func (m *Manager) loadState() error {
+	raw, err := os.ReadFile(m.statePath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+
+	var state model.PersistedState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return err
+	}
+
+	if state.DefaultSavePath != "" {
+		if cleaned, err := validateAndEnsureDir(state.DefaultSavePath); err == nil {
+			m.mu.Lock()
+			m.defaultSavePath = cleaned
+			m.mu.Unlock()
+		}
+	}
+
+	for _, pt := range state.Torrents {
+		if err := m.restoreTorrent(pt); err != nil {
+			m.logger.Printf("warning: failed restoring torrent %s: %v", pt.InfoHash, err)
+		}
+	}
+	return nil
+}
+
+func (m *Manager) restoreTorrent(pt model.PersistedTorrent) error {
+	var spec *torrent.TorrentSpec
+	var rawTorrent []byte
+
+	if pt.HasTorrentFile {
+		cachePath := m.torrentCachePath(strings.ToLower(pt.InfoHash))
+		if data, err := os.ReadFile(cachePath); err == nil {
+			if mi, err := metainfo.Load(bytes.NewReader(data)); err == nil {
+				if s, err := torrent.TorrentSpecFromMetaInfoErr(mi); err == nil {
+					spec = s
+					rawTorrent = data
+				}
+			}
+		}
+	}
+
+	if spec == nil && pt.MagnetURI != "" {
+		s, err := torrent.TorrentSpecFromMagnetUri(pt.MagnetURI)
+		if err != nil {
+			return err
+		}
+		spec = s
+	}
+
+	if spec == nil {
+		return errors.New("neither cached .torrent nor magnet URI available")
+	}
+
+	addedAt := pt.AddedAt
+	if addedAt.IsZero() {
+		addedAt = time.Now().UTC()
+	}
+
+	_, err := m.addSpec(
+		spec,
+		pt.MagnetURI,
+		rawTorrent,
+		pt.SavePath,
+		pt.Paused,
+		pt.SelectedFiles,
+		addedAt,
+		false,
+	)
+	return err
+}
+
+func copySelectedMap(src map[int]bool) map[int]bool {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[int]bool, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}

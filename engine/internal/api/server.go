@@ -1,0 +1,273 @@
+package api
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+
+	"correnteza/engine/internal/manager"
+	"correnteza/engine/internal/model"
+)
+
+const maxTorrentFileBytes = 16 << 20 // 16 MiB
+
+// Server exposes the REST and SSE HTTP API for the torrent Manager.
+type Server struct {
+	mgr    *manager.Manager
+	token  string
+	logger *log.Logger
+}
+
+// NewHandler constructs the authenticated HTTP handler for /api/v1/*.
+func NewHandler(mgr *manager.Manager, token string, logger *log.Logger) http.Handler {
+	s := &Server{
+		mgr:    mgr,
+		token:  token,
+		logger: logger,
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
+	mux.HandleFunc("PATCH /api/v1/settings", s.handlePatchSettings)
+	mux.HandleFunc("GET /api/v1/torrents", s.handleListTorrents)
+	mux.HandleFunc("GET /api/v1/torrents/{infoHash}", s.handleGetTorrent)
+	mux.HandleFunc("POST /api/v1/torrents/magnet", s.handleAddMagnet)
+	mux.HandleFunc("POST /api/v1/torrents/file", s.handleAddFile)
+	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/pause", s.handlePause)
+	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/resume", s.handleResume)
+	mux.HandleFunc("PUT /api/v1/torrents/{infoHash}/files", s.handleUpdateFiles)
+	mux.HandleFunc("DELETE /api/v1/torrents/{infoHash}", s.handleDeleteTorrent)
+	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
+
+	return s.authMiddleware(mux)
+}
+
+func (s *Server) authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(auth, prefix) {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing auth token")
+			return
+		}
+		provided := strings.TrimPrefix(auth, prefix)
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(s.token)) != 1 {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing auth token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, model.HealthResponse{
+		Status:  "ok",
+		Version: model.EngineVersion,
+	})
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.mgr.GetSettings())
+}
+
+func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
+	var req model.PatchSettingsRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	settings, err := s.mgr.UpdateSettings(req.DefaultSavePath)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
+func (s *Server) handleListTorrents(w http.ResponseWriter, _ *http.Request) {
+	torrents := s.mgr.ListTorrents()
+	writeJSON(w, http.StatusOK, model.TorrentsListResponse{
+		Torrents: torrents,
+	})
+}
+
+func (s *Server) handleGetTorrent(w http.ResponseWriter, r *http.Request) {
+	ih := r.PathValue("infoHash")
+	t, err := s.mgr.GetTorrent(ih)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleAddMagnet(w http.ResponseWriter, r *http.Request) {
+	var req model.AddMagnetRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	t, err := s.mgr.AddMagnet(req.URI, req.SavePath, req.Paused)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, t)
+}
+
+func (s *Server) handleAddFile(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxTorrentFileBytes+1<<20)
+	if err := r.ParseMultipartForm(maxTorrentFileBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("invalid multipart form: %v", err))
+		return
+	}
+
+	file, _, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "missing 'file' form field")
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxTorrentFileBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "failed reading uploaded file")
+		return
+	}
+	if len(data) > maxTorrentFileBytes {
+		writeError(w, http.StatusBadRequest, "bad_request", ".torrent file exceeds 16 MiB limit")
+		return
+	}
+
+	savePath := r.FormValue("savePath")
+	paused := strings.EqualFold(strings.TrimSpace(r.FormValue("paused")), "true")
+
+	t, err := s.mgr.AddTorrentBytes(data, savePath, paused)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, t)
+}
+
+func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
+	ih := r.PathValue("infoHash")
+	t, err := s.mgr.Pause(ih)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
+	ih := r.PathValue("infoHash")
+	t, err := s.mgr.Resume(ih)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleUpdateFiles(w http.ResponseWriter, r *http.Request) {
+	ih := r.PathValue("infoHash")
+	var req model.UpdateFilesRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	t, err := s.mgr.UpdateFiles(ih, req.Files)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
+	ih := r.PathValue("infoHash")
+	deleteFiles := strings.EqualFold(r.URL.Query().Get("deleteFiles"), "true")
+	res, err := s.mgr.Remove(ih, deleteFiles)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "internal_error", "streaming unsupported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	ch, unsub := s.mgr.Subscribe()
+	defer unsub()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case snap, open := <-ch:
+			if !open {
+				return
+			}
+			payload, err := json.Marshal(snap)
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", payload); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	return nil
+}
+
+func writeManagerError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, manager.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, manager.ErrBadRequest),
+		errors.Is(err, manager.ErrNoMetadata),
+		errors.Is(err, manager.ErrInvalidIndices):
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, model.ErrorResponse{
+		Error:   code,
+		Message: msg,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

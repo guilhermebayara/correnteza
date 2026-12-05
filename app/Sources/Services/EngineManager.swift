@@ -1,0 +1,270 @@
+import Darwin
+import Foundation
+import Observation
+import Security
+import os
+
+enum EngineState: Equatable, Sendable {
+    case idle
+    case starting
+    case running(port: Int)
+    case restarting(attempt: Int)
+    case failed(String)
+    case stopped
+
+    var isRunning: Bool {
+        if case .running = self { return true }
+        return false
+    }
+
+    var statusLabel: String {
+        switch self {
+        case .idle: return "Inicializando..."
+        case .starting: return "Iniciando motor..."
+        case .running(let port): return "Motor ativo (:\(port))"
+        case .restarting(let attempt): return "Reiniciando (\(attempt)/5)..."
+        case .failed(let msg): return "Erro: \(msg)"
+        case .stopped: return "Encerrado"
+        }
+    }
+}
+
+private struct EngineReadyEvent: Decodable, Sendable {
+    let event: String
+    let port: Int
+}
+
+@MainActor
+@Observable
+final class EngineManager {
+    private(set) var state: EngineState = .idle
+    private(set) var baseURL: URL?
+    private(set) var token: String
+
+    private var process: Process?
+    private var stdoutPipe: Pipe?
+    private var stderrPipe: Pipe?
+    private var isShuttingDown = false
+    private var restartAttempt = 0
+    private let maxRestarts = 5
+    private var onReadyCallback: (@MainActor (URL, String) -> Void)?
+
+    init() {
+        self.token = Self.generateHexToken(byteCount: 32)
+    }
+
+    func start(onReady: @escaping @MainActor (URL, String) -> Void) {
+        self.onReadyCallback = onReady
+        guard process == nil else { return }
+        isShuttingDown = false
+        launchProcess()
+    }
+
+    func restartNow() {
+        stopSync()
+        isShuttingDown = false
+        restartAttempt = 0
+        launchProcess()
+    }
+
+    func stopSync() {
+        isShuttingDown = true
+        guard let proc = process else {
+            state = .stopped
+            return
+        }
+
+        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
+        stderrPipe?.fileHandleForReading.readabilityHandler = nil
+
+        if proc.isRunning {
+            proc.terminate()
+            let deadline = Date().addingTimeInterval(3.0)
+            while proc.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            if proc.isRunning {
+                Darwin.kill(proc.processIdentifier, SIGKILL)
+            }
+        }
+
+        process = nil
+        stdoutPipe = nil
+        stderrPipe = nil
+        baseURL = nil
+        state = .stopped
+    }
+
+    private func launchProcess() {
+        guard let binaryURL = locateEngineBinary() else {
+            state = .failed("Binário correnteza-engine não encontrado no bundle.")
+            return
+        }
+
+        ensureExecutablePermissions(at: binaryURL)
+
+        let dataDir: URL
+        do {
+            dataDir = try resolveDataDirectory()
+        } catch {
+            state = .failed("Falha ao criar diretório de dados: \(error.localizedDescription)")
+            return
+        }
+
+        if restartAttempt == 0 {
+            state = .starting
+        }
+
+        let proc = Process()
+        proc.executableURL = binaryURL
+        proc.arguments = [
+            "--port", "0",
+            "--token", token,
+            "--data-dir", dataDir.path,
+        ]
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+
+        let lineBuffer = OSAllocatedUnfairLock(initialState: Data())
+
+        outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            let lines: [String] = lineBuffer.withLock { buffer in
+                buffer.append(chunk)
+                var extracted: [String] = []
+                while let newlineIndex = buffer.firstIndex(of: 0x0A) {
+                    let lineData = buffer.subdata(in: buffer.startIndex..<newlineIndex)
+                    buffer.removeSubrange(buffer.startIndex...newlineIndex)
+                    if let str = String(data: lineData, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                       !str.isEmpty {
+                        extracted.append(str)
+                    }
+                }
+                return extracted
+            }
+            for line in lines {
+                Task { @MainActor [weak self] in
+                    self?.handleStdoutLine(line)
+                }
+            }
+        }
+
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            if let text = String(data: data, encoding: .utf8), !text.isEmpty {
+                fputs(text, stderr)
+            }
+        }
+
+        proc.terminationHandler = { [weak self] terminated in
+            let code = terminated.terminationStatus
+            let reason = terminated.terminationReason
+            Task { @MainActor [weak self] in
+                self?.handleTermination(status: code, reason: reason)
+            }
+        }
+
+        do {
+            try proc.run()
+            self.process = proc
+            self.stdoutPipe = outPipe
+            self.stderrPipe = errPipe
+        } catch {
+            self.state = .failed("Falha ao iniciar motor: \(error.localizedDescription)")
+        }
+    }
+
+    private func handleStdoutLine(_ line: String) {
+        guard let data = line.data(using: .utf8),
+              let ready = try? JSONDecoder().decode(EngineReadyEvent.self, from: data),
+              ready.event == "ready",
+              let url = URL(string: "http://127.0.0.1:\(ready.port)") else {
+            return
+        }
+
+        restartAttempt = 0
+        baseURL = url
+        state = .running(port: ready.port)
+        onReadyCallback?(url, token)
+    }
+
+    private func handleTermination(status: Int32, reason: Process.TerminationReason) {
+        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
+        stderrPipe?.fileHandleForReading.readabilityHandler = nil
+        process = nil
+        stdoutPipe = nil
+        stderrPipe = nil
+        baseURL = nil
+
+        if isShuttingDown {
+            state = .stopped
+            return
+        }
+
+        guard restartAttempt < maxRestarts else {
+            state = .failed("Motor encerrou inesperadamente (código \(status)).")
+            return
+        }
+
+        restartAttempt += 1
+        let attempt = restartAttempt
+        state = .restarting(attempt: attempt)
+        let delay = Double(min(attempt, 4))
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !self.isShuttingDown else { return }
+            self.launchProcess()
+        }
+    }
+
+    private func locateEngineBinary() -> URL? {
+        if let bundled = Bundle.main.url(forResource: "correnteza-engine", withExtension: nil) {
+            return bundled
+        }
+        if let resURL = Bundle.main.resourceURL?.appendingPathComponent("correnteza-engine"),
+           FileManager.default.fileExists(atPath: resURL.path) {
+            return resURL
+        }
+        return nil
+    }
+
+    private func ensureExecutablePermissions(at url: URL) {
+        if !FileManager.default.isExecutableFile(atPath: url.path) {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+    }
+
+    private func resolveDataDirectory() throws -> URL {
+        let appSupport = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let dir = appSupport.appendingPathComponent("Correnteza", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func generateHexToken(byteCount: Int) -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        let status = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
+        if status == errSecSuccess {
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        return UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    }
+}

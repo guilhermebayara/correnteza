@@ -1,0 +1,35 @@
+name: Correnteza
+options:
+  bundleIdPrefix: com.correnteza
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    ENABLE_HARDENED_RUNTIME: NO
+
+targets:
+  Correnteza:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+      - path: Resources/correnteza-engine
+        buildPhase: resources
+    entitlements:
+      path: Correnteza.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app
+        PRODUCT_NAME: Correnteza
+        INFOPLIST_FILE: Info.plist
+        CODE_SIGN_ENTITLEMENTS: Correnteza.entitlements
+        COMBINE_HIDPI_IMAGES: YES
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES

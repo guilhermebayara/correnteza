@@ -1,0 +1,125 @@
+package model
+
+import "time"
+
+// EngineVersion is reported by GET /api/v1/health.
+const EngineVersion = "0.1.0"
+
+// TorrentStatus enumerates the API status values defined in SPEC.md.
+type TorrentStatus string
+
+const (
+	StatusMetadata    TorrentStatus = "metadata"
+	StatusDownloading TorrentStatus = "downloading"
+	StatusSeeding     TorrentStatus = "seeding"
+	StatusPaused      TorrentStatus = "paused"
+	StatusError       TorrentStatus = "error"
+)
+
+// TorrentFile represents a single file entry inside a torrent.
+type TorrentFile struct {
+	Index          int     `json:"index"`
+	Path           string  `json:"path"`
+	Length         int64   `json:"length"`
+	CompletedBytes int64   `json:"completedBytes"`
+	Progress       float64 `json:"progress"`
+	Selected       bool    `json:"selected"`
+}
+
+// Torrent is the public REST & SSE representation of a torrent.
+type Torrent struct {
+	InfoHash        string        `json:"infoHash"`
+	Name            string        `json:"name"`
+	Status          TorrentStatus `json:"status"`
+	IsCompleted     bool          `json:"isCompleted"`
+	Progress        float64       `json:"progress"`
+	TotalBytes      int64         `json:"totalBytes"`
+	DownloadedBytes int64         `json:"downloadedBytes"`
+	DownloadSpeed   int64         `json:"downloadSpeed"`
+	UploadSpeed     int64         `json:"uploadSpeed"`
+	ETASeconds      *int64        `json:"etaSeconds"`
+	ActivePeers     int           `json:"activePeers"`
+	TotalPeers      int           `json:"totalPeers"`
+	SavePath        string        `json:"savePath"`
+	AddedAt         string        `json:"addedAt"`
+	HasMetadata     bool          `json:"hasMetadata"`
+	Files           []TorrentFile `json:"files"`
+}
+
+// SnapshotEvent is emitted every 1 second over SSE (/api/v1/events).
+type SnapshotEvent struct {
+	Timestamp          string    `json:"timestamp"`
+	TotalDownloadSpeed int64     `json:"totalDownloadSpeed"`
+	TotalUploadSpeed   int64     `json:"totalUploadSpeed"`
+	Torrents           []Torrent `json:"torrents"`
+}
+
+// HealthResponse is returned by GET /api/v1/health.
+type HealthResponse struct {
+	Status  string `json:"status"`
+	Version string `json:"version"`
+}
+
+// Settings is returned by GET/PATCH /api/v1/settings.
+type Settings struct {
+	DefaultSavePath string `json:"defaultSavePath"`
+}
+
+// PatchSettingsRequest is the body for PATCH /api/v1/settings.
+type PatchSettingsRequest struct {
+	DefaultSavePath string `json:"defaultSavePath"`
+}
+
+// TorrentsListResponse is returned by GET /api/v1/torrents.
+type TorrentsListResponse struct {
+	Torrents []Torrent `json:"torrents"`
+}
+
+// AddMagnetRequest is the body for POST /api/v1/torrents/magnet.
+type AddMagnetRequest struct {
+	URI      string `json:"uri"`
+	SavePath string `json:"savePath,omitempty"`
+	Paused   bool   `json:"paused,omitempty"`
+}
+
+// FileSelectionUpdate specifies selection state for one file index.
+type FileSelectionUpdate struct {
+	Index    int  `json:"index"`
+	Selected bool `json:"selected"`
+}
+
+// UpdateFilesRequest is the body for PUT /api/v1/torrents/{infoHash}/files.
+type UpdateFilesRequest struct {
+	Files []FileSelectionUpdate `json:"files"`
+}
+
+// DeleteTorrentResponse is returned by DELETE /api/v1/torrents/{infoHash}.
+type DeleteTorrentResponse struct {
+	Deleted      bool   `json:"deleted"`
+	InfoHash     string `json:"infoHash"`
+	DeletedFiles bool   `json:"deletedFiles"`
+}
+
+// ErrorResponse is the standard error payload defined in SPEC.md.
+type ErrorResponse struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+// PersistedTorrent holds durable queue state saved in <data-dir>/state.json.
+type PersistedTorrent struct {
+	InfoHash       string       `json:"infoHash"`
+	Name           string       `json:"name"`
+	MagnetURI      string       `json:"magnetUri,omitempty"`
+	HasTorrentFile bool         `json:"hasTorrentFile"`
+	SavePath       string       `json:"savePath"`
+	Paused         bool         `json:"paused"`
+	AddedAt        time.Time    `json:"addedAt"`
+	SelectedFiles  map[int]bool `json:"selectedFiles,omitempty"`
+}
+
+// PersistedState is the root JSON schema for <data-dir>/state.json.
+type PersistedState struct {
+	DefaultSavePath string             `json:"defaultSavePath"`
+	Torrents        []PersistedTorrent `json:"torrents"`
+}

@@ -1,0 +1,102 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"correnteza/engine/internal/api"
+	"correnteza/engine/internal/manager"
+)
+
+func main() {
+	port := flag.Int("port", 8080, "TCP port to listen on 127.0.0.1 (0 for ephemeral)")
+	token := flag.String("token", "", "Bearer token for API authentication (required)")
+	dataDir := flag.String("data-dir", "./data", "Directory for persistent state and cache")
+	flag.Parse()
+
+	// Send all diagnostic logs to stderr so stdout stays strictly reserved
+	// for the single-line JSON readiness event.
+	logger := log.New(os.Stderr, "[correnteza-engine] ", log.LstdFlags)
+
+	if *token == "" {
+		logger.Println("error: --token is required and cannot be empty")
+		os.Exit(2)
+	}
+	if *port < 0 || *port > 65535 {
+		logger.Printf("error: invalid --port %d", *port)
+		os.Exit(2)
+	}
+
+	mgr, err := manager.New(*dataDir, logger)
+	if err != nil {
+		logger.Printf("error initializing torrent manager: %v", err)
+		os.Exit(1)
+	}
+
+	addr := fmt.Sprintf("127.0.0.1:%d", *port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		logger.Printf("error listening on %s: %v", addr, err)
+		_ = mgr.Close()
+		os.Exit(1)
+	}
+
+	boundPort := ln.Addr().(*net.TCPAddr).Port
+	srv := &http.Server{
+		Handler:           api.NewHandler(mgr, *token, logger),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	// Emit the readiness event on stdout immediately after binding.
+	readyEvent := struct {
+		Event string `json:"event"`
+		Port  int    `json:"port"`
+	}{
+		Event: "ready",
+		Port:  boundPort,
+	}
+	enc, _ := json.Marshal(readyEvent)
+	fmt.Fprintln(os.Stdout, string(enc))
+	_ = os.Stdout.Sync()
+
+	errCh := make(chan error, 1)
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		logger.Printf("received signal %s, shutting down...", sig)
+	case serveErr := <-errCh:
+		if serveErr != nil {
+			logger.Printf("http server error: %v", serveErr)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	mgr.StopSSE()
+	if err := srv.Shutdown(ctx); err != nil {
+		logger.Printf("http shutdown error: %v", err)
+	}
+	if err := mgr.Close(); err != nil {
+		logger.Printf("manager close error: %v", err)
+	}
+}

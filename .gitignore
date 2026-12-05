@@ -1,0 +1,5 @@
+engine/bin/
+app/.build/
+app/Correnteza.xcodeproj/
+app/Resources/correnteza-engine
+.DS_Store

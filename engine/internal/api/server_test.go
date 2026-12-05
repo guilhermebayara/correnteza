@@ -1,0 +1,332 @@
+package api_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"encoding/json"
+	"io"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
+
+	"correnteza/engine/internal/api"
+	"correnteza/engine/internal/manager"
+	"correnteza/engine/internal/model"
+)
+
+const testToken = "super-secret-test-token"
+
+func newTestServer(t *testing.T, dataDir string) (*manager.Manager, *httptest.Server) {
+	t.Helper()
+	logger := log.New(io.Discard, "", 0)
+	mgr, err := manager.New(dataDir, logger)
+	if err != nil {
+		t.Fatalf("manager.New failed: %v", err)
+	}
+	ts := httptest.NewServer(api.NewHandler(mgr, testToken, logger))
+	return mgr, ts
+}
+
+func authedRequest(t *testing.T, method, url string, body io.Reader, contentType string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do(%s %s): %v", method, url, err)
+	}
+	return resp
+}
+
+func buildSyntheticTorrent(t *testing.T, name string, files []string) []byte {
+	t.Helper()
+	const pieceLen = 16384
+	var fileInfos []metainfo.FileInfo
+	var totalBytes int64
+	for _, f := range files {
+		fileInfos = append(fileInfos, metainfo.FileInfo{
+			Length: 1024,
+			Path:   []string{f},
+		})
+		totalBytes += 1024
+	}
+	numPieces := int((totalBytes + pieceLen - 1) / pieceLen)
+	if numPieces == 0 {
+		numPieces = 1
+	}
+	pieces := make([]byte, numPieces*sha1.Size)
+	info := metainfo.Info{
+		Name:        name,
+		PieceLength: pieceLen,
+		Pieces:      pieces,
+		Files:       fileInfos,
+	}
+	infoBytes, err := bencode.Marshal(info)
+	if err != nil {
+		t.Fatalf("marshal info: %v", err)
+	}
+	mi := metainfo.MetaInfo{
+		InfoBytes: infoBytes,
+	}
+	var buf bytes.Buffer
+	if err := mi.Write(&buf); err != nil {
+		t.Fatalf("write metainfo: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestAuthRejectionAndHealth(t *testing.T) {
+	dataDir := t.TempDir()
+	mgr, ts := newTestServer(t, dataDir)
+	defer ts.Close()
+	defer mgr.Close()
+
+	// No token -> 401
+	resp, err := http.Get(ts.URL + "/api/v1/health")
+	if err != nil {
+		t.Fatalf("GET health: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", resp.StatusCode)
+	}
+
+	// Wrong token -> 401
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/torrents", nil)
+	req.Header.Set("Authorization", "Bearer wrong-token")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET torrents: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong token, got %d", resp.StatusCode)
+	}
+
+	// Valid token -> 200
+	resp = authedRequest(t, http.MethodGet, ts.URL+"/api/v1/health", nil, "")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var h model.HealthResponse
+	if err := json.NewDecoder(resp.Body).Decode(&h); err != nil {
+		t.Fatalf("decode health: %v", err)
+	}
+	if h.Status != "ok" {
+		t.Fatalf("expected status ok, got %q", h.Status)
+	}
+}
+
+func TestSettingsAndValidation(t *testing.T) {
+	dataDir := t.TempDir()
+	mgr, ts := newTestServer(t, dataDir)
+	defer ts.Close()
+	defer mgr.Close()
+
+	customDir := filepath.Join(t.TempDir(), "custom-downloads")
+	body, _ := json.Marshal(model.PatchSettingsRequest{DefaultSavePath: customDir})
+	resp := authedRequest(t, http.MethodPatch, ts.URL+"/api/v1/settings", bytes.NewReader(body), "application/json")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH settings status = %d", resp.StatusCode)
+	}
+	var settings model.Settings
+	if err := json.NewDecoder(resp.Body).Decode(&settings); err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	if settings.DefaultSavePath != customDir {
+		t.Fatalf("expected %q, got %q", customDir, settings.DefaultSavePath)
+	}
+
+	// Invalid magnet -> 400
+	badMagnet, _ := json.Marshal(model.AddMagnetRequest{URI: "http://not-a-magnet"})
+	respBad := authedRequest(t, http.MethodPost, ts.URL+"/api/v1/torrents/magnet", bytes.NewReader(badMagnet), "application/json")
+	respBad.Body.Close()
+	if respBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid magnet, got %d", respBad.StatusCode)
+	}
+
+	// Invalid .torrent upload -> 400
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("file", "bad.torrent")
+	_, _ = fw.Write([]byte("not-bencode"))
+	mw.Close()
+	respBadFile := authedRequest(t, http.MethodPost, ts.URL+"/api/v1/torrents/file", &mp, mw.FormDataContentType())
+	respBadFile.Body.Close()
+	if respBadFile.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid torrent file, got %d", respBadFile.StatusCode)
+	}
+}
+
+func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
+	dataDir := t.TempDir()
+	saveDir := t.TempDir()
+
+	mgr, ts := newTestServer(t, dataDir)
+
+	torrentBytes := buildSyntheticTorrent(t, "test-bundle", []string{"alpha.bin", "beta.bin"})
+
+	// Upload .torrent via multipart
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("file", "test-bundle.torrent")
+	_, _ = fw.Write(torrentBytes)
+	_ = mw.WriteField("savePath", saveDir)
+	mw.Close()
+
+	resp := authedRequest(t, http.MethodPost, ts.URL+"/api/v1/torrents/file", &mp, mw.FormDataContentType())
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("POST /torrents/file status=%d body=%s", resp.StatusCode, string(b))
+	}
+	var added model.Torrent
+	if err := json.NewDecoder(resp.Body).Decode(&added); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode added torrent: %v", err)
+	}
+	resp.Body.Close()
+
+	if !added.HasMetadata || len(added.Files) != 2 {
+		t.Fatalf("expected metadata with 2 files, got hasMetadata=%v files=%d", added.HasMetadata, len(added.Files))
+	}
+
+	// Deselect file index 1
+	filesPayload, _ := json.Marshal(model.UpdateFilesRequest{
+		Files: []model.FileSelectionUpdate{{Index: 1, Selected: false}},
+	})
+	respFiles := authedRequest(t, http.MethodPut, ts.URL+"/api/v1/torrents/"+added.InfoHash+"/files", bytes.NewReader(filesPayload), "application/json")
+	if respFiles.StatusCode != http.StatusOK {
+		respFiles.Body.Close()
+		t.Fatalf("PUT files status=%d", respFiles.StatusCode)
+	}
+	var updated model.Torrent
+	_ = json.NewDecoder(respFiles.Body).Decode(&updated)
+	respFiles.Body.Close()
+	if updated.Files[1].Selected {
+		t.Fatalf("expected file 1 deselected")
+	}
+	if updated.TotalBytes != 1024 {
+		t.Fatalf("expected totalBytes 1024 after deselecting file 1, got %d", updated.TotalBytes)
+	}
+
+	// Pause torrent
+	respPause := authedRequest(t, http.MethodPost, ts.URL+"/api/v1/torrents/"+added.InfoHash+"/pause", nil, "")
+	if respPause.StatusCode != http.StatusOK {
+		respPause.Body.Close()
+		t.Fatalf("pause status=%d", respPause.StatusCode)
+	}
+	var paused model.Torrent
+	_ = json.NewDecoder(respPause.Body).Decode(&paused)
+	respPause.Body.Close()
+	if paused.Status != model.StatusPaused {
+		t.Fatalf("expected paused status, got %q", paused.Status)
+	}
+
+	// Verify SSE emits snapshot immediately
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events", nil)
+	sseReq.Header.Set("Authorization", "Bearer "+testToken)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("GET /events: %v", err)
+	}
+	reader := bufio.NewReader(sseResp.Body)
+	var dataLine string
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read SSE: %v", err)
+		}
+		if strings.HasPrefix(line, "data: ") {
+			dataLine = strings.TrimPrefix(line, "data: ")
+			break
+		}
+	}
+	sseResp.Body.Close()
+	var snap model.SnapshotEvent
+	if err := json.Unmarshal([]byte(dataLine), &snap); err != nil {
+		t.Fatalf("unmarshal SSE snapshot: %v", err)
+	}
+	if len(snap.Torrents) != 1 || snap.Torrents[0].InfoHash != added.InfoHash {
+		t.Fatalf("unexpected SSE snapshot torrents: %+v", snap.Torrents)
+	}
+
+	// Close engine and verify persistence round-trip
+	ts.Close()
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("mgr.Close: %v", err)
+	}
+
+	mgr2, ts2 := newTestServer(t, dataDir)
+	defer ts2.Close()
+	defer mgr2.Close()
+
+	respList := authedRequest(t, http.MethodGet, ts2.URL+"/api/v1/torrents", nil, "")
+	if respList.StatusCode != http.StatusOK {
+		respList.Body.Close()
+		t.Fatalf("GET /torrents after restart status=%d", respList.StatusCode)
+	}
+	var list model.TorrentsListResponse
+	_ = json.NewDecoder(respList.Body).Decode(&list)
+	respList.Body.Close()
+	if len(list.Torrents) != 1 {
+		t.Fatalf("expected 1 restored torrent, got %d", len(list.Torrents))
+	}
+	restored := list.Torrents[0]
+	if restored.Status != model.StatusPaused {
+		t.Fatalf("expected restored paused status, got %q", restored.Status)
+	}
+	if restored.Files[1].Selected {
+		t.Fatalf("expected restored file 1 selection to remain false")
+	}
+
+	// Resume
+	respResume := authedRequest(t, http.MethodPost, ts2.URL+"/api/v1/torrents/"+added.InfoHash+"/resume", nil, "")
+	respResume.Body.Close()
+	if respResume.StatusCode != http.StatusOK {
+		t.Fatalf("resume status=%d", respResume.StatusCode)
+	}
+
+	// Create dummy downloaded folder and delete with deleteFiles=true
+	dummyDir := filepath.Join(saveDir, "test-bundle")
+	if err := os.MkdirAll(dummyDir, 0o755); err != nil {
+		t.Fatalf("mkdir dummyDir: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(dummyDir, "alpha.bin"), []byte("hello"), 0o644)
+
+	respDel := authedRequest(t, http.MethodDelete, ts2.URL+"/api/v1/torrents/"+added.InfoHash+"?deleteFiles=true", nil, "")
+	if respDel.StatusCode != http.StatusOK {
+		respDel.Body.Close()
+		t.Fatalf("delete status=%d", respDel.StatusCode)
+	}
+	var delRes model.DeleteTorrentResponse
+	_ = json.NewDecoder(respDel.Body).Decode(&delRes)
+	respDel.Body.Close()
+	if !delRes.Deleted || !delRes.DeletedFiles {
+		t.Fatalf("expected deleted=true and deletedFiles=true, got %+v", delRes)
+	}
+	if _, err := os.Stat(dummyDir); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be deleted", dummyDir)
+	}
+}
