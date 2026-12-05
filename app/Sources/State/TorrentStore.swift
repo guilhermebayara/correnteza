@@ -26,6 +26,7 @@ final class TorrentStore {
     private var streamTask: Task<Void, Never>?
     private var lifecycleTask: Task<Void, Never>?
     private var pendingURLs: [URL] = []
+    private var returnedTransitions: Set<String> = []
     private var knownCompletion: [String: Bool] = [:]
     private var hasSeededInitialState = false
     private let session: URLSession
@@ -71,6 +72,7 @@ final class TorrentStore {
         self.lastError = nil
 
         cancelStreams()
+        returnedTransitions.removeAll()
         // Roda sozinho: busca estado inicial e mantem stream SSE adequado a visibilidade da janela.
         // Com janela fechada, fecha mode=full e usa mode=lifecycle apenas se houver download ativo.
         streamTask = Task { [weak self] in
@@ -197,6 +199,7 @@ final class TorrentStore {
             _ = try await client.remove(infoHash: torrent.infoHash, deleteFiles: deleteFiles)
             torrents.removeAll { $0.id == torrent.infoHash }
             knownCompletion.removeValue(forKey: torrent.infoHash)
+            returnedTransitions.remove(torrent.infoHash)
             if selectedTorrentID == torrent.infoHash {
                 selectedTorrentID = nil
             }
@@ -298,12 +301,19 @@ final class TorrentStore {
     private func runFullStream(client: EngineClient) async {
         while !Task.isCancelled && isEngineAvailable {
             do {
-                for try await snapshot in client.eventStream() {
+                for try await event in client.events(mode: .full) {
                     if Task.isCancelled || !isEngineAvailable { break }
-                    totalDownloadSpeed = snapshot.totalDownloadSpeed
-                    totalUploadSpeed = snapshot.totalUploadSpeed
-                    applyTorrents(snapshot.torrents, allowNotifications: hasSeededInitialState)
-                    hasSeededInitialState = true
+                    switch event {
+                    case .snapshot(let snapshot):
+                        totalDownloadSpeed = snapshot.totalDownloadSpeed
+                        totalUploadSpeed = snapshot.totalUploadSpeed
+                        applyTorrents(snapshot.torrents, allowNotifications: hasSeededInitialState)
+                        hasSeededInitialState = true
+                    case .returned(let returned):
+                        applyReturned(returned)
+                    case .completed(let completed):
+                        notifyCompletion(completed)
+                    }
                 }
             } catch {
                 if Task.isCancelled || !isEngineAvailable { break }
@@ -316,15 +326,21 @@ final class TorrentStore {
     private func runLifecycleStream(client: EngineClient) async {
         while !Task.isCancelled && isEngineAvailable {
             do {
-                for try await completed in client.lifecycleStream() {
+                for try await event in client.events(mode: .lifecycle) {
                     if Task.isCancelled || !isEngineAvailable { break }
-                    if knownCompletion[completed.infoHash] != true {
-                        knownCompletion[completed.infoHash] = true
-                        completionNotifier(completed.name, completed.infoHash)
+                    switch event {
+                    case .returned(let returned):
+                        applyReturned(returned)
+                        continue
+                    case .snapshot:
+                        continue
+                    case .completed(let completed):
+                        notifyCompletion(completed)
                     }
-                    if let refreshed = try? await client.fetchTorrents() {
+                    if let refreshed = try? await client.fetchTorrents(), !Task.isCancelled {
                         applyTorrents(refreshed, allowNotifications: false)
                     }
+                    guard !Task.isCancelled else { return }
                     if !hasDownloadingTorrent {
                         activeStreamMode = .none
                         lifecycleTask = nil
@@ -357,6 +373,27 @@ final class TorrentStore {
         }
     }
 
+    private func applyReturned(_ event: ReturnedEvent) {
+        returnedTransitions.insert(event.infoHash)
+        if let index = torrents.firstIndex(where: { $0.id == event.infoHash }),
+           torrents[index].returned != true {
+            torrents[index].returned = true
+        }
+    }
+
+    private func notifyCompletion(_ event: CompletedEvent) {
+        guard knownCompletion[event.infoHash] != true else { return }
+        knownCompletion[event.infoHash] = true
+        completionNotifier(event.name, event.infoHash)
+    }
+
+    private func preservingReturned(_ torrent: Torrent) -> Torrent {
+        guard torrent.returned != true, returnedTransitions.contains(torrent.id) else { return torrent }
+        var updated = torrent
+        updated.returned = true
+        return updated
+    }
+
     private func applyTorrents(_ incoming: [Torrent], allowNotifications: Bool) {
         for t in incoming {
             let wasCompleted = knownCompletion[t.infoHash]
@@ -365,7 +402,7 @@ final class TorrentStore {
             }
             knownCompletion[t.infoHash] = t.isCompleted
         }
-        torrents = incoming
+        torrents = returnedTransitions.isEmpty ? incoming : incoming.map(preservingReturned)
     }
 
     private func upsert(_ torrent: Torrent) {
@@ -373,9 +410,9 @@ final class TorrentStore {
             knownCompletion[torrent.infoHash] = torrent.isCompleted
         }
         if let idx = torrents.firstIndex(where: { $0.id == torrent.id }) {
-            torrents[idx] = torrent
+            torrents[idx] = preservingReturned(torrent)
         } else {
-            torrents.append(torrent)
+            torrents.append(preservingReturned(torrent))
         }
     }
 }

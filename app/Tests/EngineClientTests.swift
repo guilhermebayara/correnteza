@@ -258,9 +258,9 @@ final class EngineClientTests: XCTestCase {
                 .queryItems?.first(where: { $0.name == "mode" })?.value
             let sseText: String
             if mode == "lifecycle" {
-                sseText = "event: completed\ndata: \(compLine)\n\n"
+                sseText = "event: returned\ndata: \(compLine)\n\nevent: completed\ndata: \(compLine)\n\n"
             } else {
-                sseText = "event: snapshot\ndata: \(snapLine)\n\n"
+                sseText = "event: returned\ndata: \(compLine)\n\nevent: snapshot\ndata: \(snapLine)\n\n"
             }
             let resp = HTTPURLResponse(
                 url: req.url!,
@@ -272,19 +272,24 @@ final class EngineClientTests: XCTestCase {
         }
 
         let client = makeClient()
-        var snapshots: [SnapshotEvent] = []
-        for try await snap in client.eventStream() {
-            snapshots.append(snap)
+        var full: [EngineClient.Event] = []
+        for try await event in client.events(mode: .full) { full.append(event) }
+        guard full.count == 2, case .returned(let returned) = full[0],
+              case .snapshot(let snapshot) = full[1] else {
+            return XCTFail("Esperava returned seguido de snapshot.")
         }
-        XCTAssertEqual(snapshots.count, 1)
-        XCTAssertEqual(snapshots[0].totalDownloadSpeed, 512)
-        XCTAssertEqual(snapshots[0].torrents.first?.name, "sample.iso")
+        XCTAssertEqual(returned.name, "sample.iso")
+        XCTAssertEqual(snapshot.totalDownloadSpeed, 512)
+        XCTAssertEqual(snapshot.torrents.first?.infoHash, returned.infoHash)
 
-        var completions: [CompletedEvent] = []
-        for try await evt in client.lifecycleStream() {
-            completions.append(evt)
+        var lifecycle: [EngineClient.Event] = []
+        for try await event in client.events(mode: .lifecycle) { lifecycle.append(event) }
+        guard lifecycle.count == 2, case .returned(let lifecycleReturned) = lifecycle[0],
+              case .completed(let completed) = lifecycle[1] else {
+            return XCTFail("Esperava returned seguido de completed.")
         }
-        XCTAssertEqual(completions, [CompletedEvent(infoHash: "0123456789abcdef0123456789abcdef01234567", name: "sample.iso")])
+        XCTAssertEqual(lifecycleReturned, returned)
+        XCTAssertEqual(completed, CompletedEvent(infoHash: returned.infoHash, name: "sample.iso"))
     }
 
     func testDecodeExtendedMotorModelsAndValues() throws {
