@@ -882,3 +882,76 @@ drainLoop:
 		t.Fatalf("expected returned=true after restart, got %+v", restored)
 	}
 }
+
+func TestLifetimeTotalsPersistAfterRemoval(t *testing.T) {
+	payload := make([]byte, 32*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	seederClient, _, raw := startLocalSeeder(t, "lifetime.bin", payload)
+	defer seederClient.Close()
+
+	dataDir := t.TempDir()
+	saveDir := t.TempDir()
+	logger := log.New(io.Discard, "", 0)
+
+	mgr1, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  20 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("mgr1: %v", err)
+	}
+
+	added, err := mgr1.AddTorrentBytes(raw, saveDir, false)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mgr1.GetTorrent(added.InfoHash)
+		return err == nil && got.IsCompleted && got.ReceivedBytes >= int64(len(payload))
+	}) {
+		mgr1.Close()
+		t.Fatal("timed out waiting for completion")
+	}
+
+	beforeRemove, _ := mgr1.GetTorrent(added.InfoHash)
+	statsBefore := mgr1.GetStats()
+	if statsBefore.LifetimeReceivedBytes < beforeRemove.ReceivedBytes {
+		mgr1.Close()
+		t.Fatalf("expected lifetimeReceivedBytes >= %d, got %d", beforeRemove.ReceivedBytes, statsBefore.LifetimeReceivedBytes)
+	}
+
+	if _, err := mgr1.Remove(added.InfoHash, true); err != nil {
+		mgr1.Close()
+		t.Fatalf("Remove: %v", err)
+	}
+
+	statsAfter := mgr1.GetStats()
+	if statsAfter.LifetimeReceivedBytes != statsBefore.LifetimeReceivedBytes || statsAfter.LifetimeSentBytes != statsBefore.LifetimeSentBytes {
+		mgr1.Close()
+		t.Fatalf("expected lifetime totals preserved after remove: before=%+v after=%+v", statsBefore, statsAfter)
+	}
+	snapAfter := mgr1.Snapshot()
+	if snapAfter.LifetimeReceivedBytes != statsAfter.LifetimeReceivedBytes || snapAfter.LifetimeSentBytes != statsAfter.LifetimeSentBytes {
+		mgr1.Close()
+		t.Fatalf("snapshot lifetime mismatch: snap=%+v stats=%+v", snapAfter, statsAfter)
+	}
+
+	if err := mgr1.Close(); err != nil {
+		t.Fatalf("mgr1.Close: %v", err)
+	}
+
+	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+	}, logger)
+	if err != nil {
+		t.Fatalf("mgr2: %v", err)
+	}
+	defer mgr2.Close()
+
+	statsRestart := mgr2.GetStats()
+	if statsRestart != statsAfter {
+		t.Fatalf("expected lifetime totals across restart %+v, got %+v", statsAfter, statsRestart)
+	}
+}

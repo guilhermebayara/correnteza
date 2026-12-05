@@ -33,6 +33,7 @@ func NewHandler(mgr *manager.Manager, token string, logger *log.Logger) http.Han
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/stats", s.handleGetStats)
 	mux.HandleFunc("GET /api/v1/settings", s.handleGetSettings)
 	mux.HandleFunc("PATCH /api/v1/settings", s.handlePatchSettings)
 	mux.HandleFunc("GET /api/v1/torrents", s.handleListTorrents)
@@ -70,6 +71,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		Status:  "ok",
 		Version: model.EngineVersion,
 	})
+}
+
+func (s *Server) handleGetStats(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.mgr.GetStats())
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {

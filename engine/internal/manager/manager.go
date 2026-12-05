@@ -98,6 +98,9 @@ type Manager struct {
 
 	entries map[string]*entry
 
+	archivedReceivedBytes int64
+	archivedSentBytes     int64
+
 	saveTimer              *time.Timer
 	counterFlushInterval   time.Duration
 	lastCounterSaveAt      time.Time
@@ -741,15 +744,38 @@ func (m *Manager) Snapshot() model.SnapshotEvent {
 func (m *Manager) buildSnapshotLocked(now time.Time) model.SnapshotEvent {
 	list := m.listLocked()
 	var totalDown, totalUp int64
+	lifetimeRec := m.archivedReceivedBytes
+	lifetimeSent := m.archivedSentBytes
 	for _, t := range list {
 		totalDown += t.DownloadSpeed
 		totalUp += t.UploadSpeed
+		lifetimeRec += t.ReceivedBytes
+		lifetimeSent += t.SentBytes
 	}
 	return model.SnapshotEvent{
-		Timestamp:          now.UTC().Format(time.RFC3339),
-		TotalDownloadSpeed: totalDown,
-		TotalUploadSpeed:   totalUp,
-		Torrents:           list,
+		Timestamp:             now.UTC().Format(time.RFC3339),
+		TotalDownloadSpeed:    totalDown,
+		TotalUploadSpeed:      totalUp,
+		LifetimeReceivedBytes: lifetimeRec,
+		LifetimeSentBytes:     lifetimeSent,
+		Torrents:              list,
+	}
+}
+
+// GetStats returns lifetime received and sent byte totals across active and removed torrents.
+func (m *Manager) GetStats() model.StatsResponse {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.archivedReceivedBytes
+	sent := m.archivedSentBytes
+	for _, e := range m.entries {
+		eRec, eSent := entryTransferTotals(e, e.t.Stats())
+		rec += eRec
+		sent += eSent
+	}
+	return model.StatsResponse{
+		LifetimeReceivedBytes: rec,
+		LifetimeSentBytes:     sent,
 	}
 }
 
@@ -1255,6 +1281,10 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 	}
 	savePath := e.savePath
 
+	rec, sent := entryTransferTotals(e, e.t.Stats())
+	m.archivedReceivedBytes += rec
+	m.archivedSentBytes += sent
+
 	e.t.Drop()
 	delete(m.entries, key)
 	_ = os.Remove(m.torrentCachePath(key))
@@ -1542,8 +1572,10 @@ func (m *Manager) saveStateLocked() error {
 	})
 
 	state := model.PersistedState{
-		DefaultSavePath: m.defaultSavePath,
-		Torrents:        torrents,
+		DefaultSavePath:       m.defaultSavePath,
+		ArchivedReceivedBytes: m.archivedReceivedBytes,
+		ArchivedSentBytes:     m.archivedSentBytes,
+		Torrents:              torrents,
 	}
 	if m.persistListenPort {
 		state.ListenPort = m.listenPort
@@ -1578,13 +1610,15 @@ func (m *Manager) loadState() error {
 		return err
 	}
 
+	m.mu.Lock()
+	m.archivedReceivedBytes = state.ArchivedReceivedBytes
+	m.archivedSentBytes = state.ArchivedSentBytes
 	if state.DefaultSavePath != "" {
 		if cleaned, err := validateAndEnsureDir(state.DefaultSavePath); err == nil {
-			m.mu.Lock()
 			m.defaultSavePath = cleaned
-			m.mu.Unlock()
 		}
 	}
+	m.mu.Unlock()
 
 	for _, pt := range state.Torrents {
 		if err := m.restoreTorrent(pt); err != nil {

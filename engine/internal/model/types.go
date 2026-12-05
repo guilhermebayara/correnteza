@@ -54,10 +54,18 @@ type Torrent struct {
 // SnapshotEvent is emitted over SSE (/api/v1/events?mode=full) on connect,
 // on state changes, and every 1 second while at least one torrent is active.
 type SnapshotEvent struct {
-	Timestamp          string    `json:"timestamp"`
-	TotalDownloadSpeed int64     `json:"totalDownloadSpeed"`
-	TotalUploadSpeed   int64     `json:"totalUploadSpeed"`
-	Torrents           []Torrent `json:"torrents"`
+	Timestamp             string    `json:"timestamp"`
+	TotalDownloadSpeed    int64     `json:"totalDownloadSpeed"`
+	TotalUploadSpeed      int64     `json:"totalUploadSpeed"`
+	LifetimeReceivedBytes int64     `json:"lifetimeReceivedBytes"`
+	LifetimeSentBytes     int64     `json:"lifetimeSentBytes"`
+	Torrents              []Torrent `json:"torrents"`
+}
+
+// StatsResponse is returned by GET /api/v1/stats.
+type StatsResponse struct {
+	LifetimeReceivedBytes int64 `json:"lifetimeReceivedBytes"`
+	LifetimeSentBytes     int64 `json:"lifetimeSentBytes"`
 }
 
 // CompletedEvent is emitted over SSE (/api/v1/events?mode=lifecycle) when a
@@ -150,7 +158,9 @@ type PersistedTorrent struct {
 
 // PersistedState is the root JSON schema for <data-dir>/state.json.
 type PersistedState struct {
-	DefaultSavePath string             `json:"defaultSavePath"`
-	ListenPort      int                `json:"listenPort,omitempty"`
-	Torrents        []PersistedTorrent `json:"torrents"`
+	DefaultSavePath       string             `json:"defaultSavePath"`
+	ListenPort            int                `json:"listenPort,omitempty"`
+	ArchivedReceivedBytes int64              `json:"archivedReceivedBytes,omitempty"`
+	ArchivedSentBytes     int64              `json:"archivedSentBytes,omitempty"`
+	Torrents              []PersistedTorrent `json:"torrents"`
 }

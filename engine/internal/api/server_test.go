@@ -133,6 +133,16 @@ func TestAuthRejectionAndHealth(t *testing.T) {
 	if h.Status != "ok" {
 		t.Fatalf("expected status ok, got %q", h.Status)
 	}
+
+	respStats := authedRequest(t, http.MethodGet, ts.URL+"/api/v1/stats", nil, "")
+	defer respStats.Body.Close()
+	if respStats.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/stats status = %d", respStats.StatusCode)
+	}
+	var st model.StatsResponse
+	if err := json.NewDecoder(respStats.Body).Decode(&st); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
 }
 
 func TestSettingsAndValidation(t *testing.T) {
