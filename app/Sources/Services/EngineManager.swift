@@ -130,11 +130,15 @@ final class EngineManager {
         let identity = AppIdentity.current
         var arguments = [
             "--port", "0",
-            "--listen-port", "0",
             "--exit-on-stdin-eof",
             "--token", token,
             "--data-dir", dataDir.path,
         ]
+        if identity.isDebug {
+            arguments.append(contentsOf: ["--listen-port", "0"])
+        } else {
+            arguments.append("--persist-listen-port")
+        }
         if let defaultSave = identity.defaultSavePath {
             try? FileManager.default.createDirectory(at: defaultSave, withIntermediateDirectories: true)
             arguments.append(contentsOf: ["--default-save-path", defaultSave.path])

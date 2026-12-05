@@ -72,6 +72,7 @@ struct TorrentsListResponse: Codable, Sendable {
 
 struct EngineSettings: Codable, Sendable {
     let defaultSavePath: String
+    let listenPort: Int?
 }
 
 struct AddMagnetRequest: Codable, Sendable {

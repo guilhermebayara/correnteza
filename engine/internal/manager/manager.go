@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -29,7 +31,11 @@ var (
 	ErrInvalidIndices = errors.New("invalid file index")
 )
 
-const stateSaveDebounce = 300 * time.Millisecond
+const (
+	stateSaveDebounce  = 300 * time.Millisecond
+	minFixedListenPort = 49152
+	maxFixedListenPort = 65535
+)
 
 // nonClosingPieceCompletion prevents per-torrent storage instances from closing
 // the shared BoltDB piece-completion database when a single torrent is dropped.
@@ -63,22 +69,25 @@ type entry struct {
 
 // Options configures optional Manager behavior at startup.
 type Options struct {
-	DefaultSavePath string
-	ListenPort      int
-	TickerInterval  time.Duration
+	DefaultSavePath   string
+	ListenPort        int
+	PersistListenPort bool
+	TickerInterval    time.Duration
 }
 
 // Manager coordinates the anacrolix/torrent client, persistent state, speed
 // sampling, and demand-driven SSE broadcasting.
 type Manager struct {
-	mu              sync.Mutex
-	client          *torrent.Client
-	pieceCompletion storage.PieceCompletion
-	dataDir         string
-	torrentsDir     string
-	statePath       string
-	defaultSavePath string
-	logger          *log.Logger
+	mu                sync.Mutex
+	client            *torrent.Client
+	pieceCompletion   storage.PieceCompletion
+	dataDir           string
+	torrentsDir       string
+	statePath         string
+	defaultSavePath   string
+	persistListenPort bool
+	listenPort        int
+	logger            *log.Logger
 
 	entries map[string]*entry
 
@@ -126,17 +135,9 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 	}
 
 	defaultSave := resolveInitialSavePath(absDataDir, opts.DefaultSavePath)
+	statePath := filepath.Join(absDataDir, "state.json")
 
-	cfg := torrent.NewDefaultClientConfig()
-	cfg.DataDir = absDataDir
-	cfg.ListenPort = opts.ListenPort
-	cfg.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{
-		ClientBaseDir:   defaultSave,
-		PieceCompletion: nonClosingPieceCompletion{pc},
-	})
-	cfg.Seed = true
-
-	client, err := torrent.NewClient(cfg)
+	client, persistedPort, needsSavePort, err := openTorrentClient(absDataDir, defaultSave, statePath, opts, pc, logger)
 	if err != nil {
 		_ = pc.Close()
 		return nil, fmt.Errorf("start torrent client: %w", err)
@@ -153,8 +154,10 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		pieceCompletion:      pc,
 		dataDir:              absDataDir,
 		torrentsDir:          torrentsDir,
-		statePath:            filepath.Join(absDataDir, "state.json"),
+		statePath:            statePath,
 		defaultSavePath:      defaultSave,
+		persistListenPort:    opts.PersistListenPort && opts.ListenPort == 0,
+		listenPort:           persistedPort,
 		logger:               logger,
 		entries:              make(map[string]*entry),
 		tickerInterval:       interval,
@@ -168,7 +171,103 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		logger.Printf("warning: failed to load persisted state: %v", err)
 	}
 
+	if m.persistListenPort && needsSavePort {
+		m.mu.Lock()
+		if err := m.saveStateLocked(); err != nil {
+			logger.Printf("warning: failed persisting listen port %d: %v", m.listenPort, err)
+		}
+		m.mu.Unlock()
+	}
+
 	return m, nil
+}
+
+func openTorrentClient(
+	absDataDir string,
+	defaultSave string,
+	statePath string,
+	opts Options,
+	pc storage.PieceCompletion,
+	logger *log.Logger,
+) (*torrent.Client, int, bool, error) {
+	newConfig := func(port int) *torrent.ClientConfig {
+		cfg := torrent.NewDefaultClientConfig()
+		cfg.DataDir = absDataDir
+		cfg.ListenPort = port
+		cfg.NoDefaultPortForwarding = false
+		cfg.DefaultStorage = storage.NewFileOpts(storage.NewFileClientOpts{
+			ClientBaseDir:   defaultSave,
+			PieceCompletion: nonClosingPieceCompletion{pc},
+		})
+		cfg.Seed = true
+		return cfg
+	}
+
+	if !opts.PersistListenPort || opts.ListenPort != 0 {
+		client, err := torrent.NewClient(newConfig(opts.ListenPort))
+		if err != nil {
+			return nil, 0, false, err
+		}
+		return client, 0, false, nil
+	}
+
+	savedPort := readSavedListenPort(statePath)
+	if savedPort >= minFixedListenPort && savedPort <= maxFixedListenPort {
+		client, err := torrent.NewClient(newConfig(savedPort))
+		if err == nil {
+			return client, savedPort, false, nil
+		}
+		logger.Printf("warning: saved BitTorrent listen port %d unavailable (%v); selecting a new free port", savedPort, err)
+	}
+
+	var lastErr error
+	for range 16 {
+		port, err := pickFreeHighPort()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		client, err := torrent.NewClient(newConfig(port))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return client, client.LocalPort(), true, nil
+	}
+	return nil, 0, false, fmt.Errorf("select free listen port in [%d, %d]: %w", minFixedListenPort, maxFixedListenPort, lastErr)
+}
+
+func readSavedListenPort(statePath string) int {
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		return 0
+	}
+	var state model.PersistedState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return 0
+	}
+	return state.ListenPort
+}
+
+func pickFreeHighPort() (int, error) {
+	span := maxFixedListenPort - minFixedListenPort + 1
+	start := rand.IntN(span)
+	for offset := range 128 {
+		port := minFixedListenPort + ((start + offset) % span)
+		addr := fmt.Sprintf(":%d", port)
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue
+		}
+		_ = ln.Close()
+		pc, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			continue
+		}
+		_ = pc.Close()
+		return port, nil
+	}
+	return 0, fmt.Errorf("no free TCP/UDP port found in [%d, %d]", minFixedListenPort, maxFixedListenPort)
 }
 
 // LocalPort returns the TCP/UDP port the BitTorrent client is listening on.
@@ -618,6 +717,7 @@ func (m *Manager) GetSettings() model.Settings {
 	defer m.mu.Unlock()
 	return model.Settings{
 		DefaultSavePath: m.defaultSavePath,
+		ListenPort:      m.client.LocalPort(),
 	}
 }
 
@@ -632,7 +732,10 @@ func (m *Manager) UpdateSettings(savePath string) (model.Settings, error) {
 	defer m.mu.Unlock()
 	m.defaultSavePath = cleaned
 	m.scheduleSaveLocked()
-	return model.Settings{DefaultSavePath: m.defaultSavePath}, nil
+	return model.Settings{
+		DefaultSavePath: m.defaultSavePath,
+		ListenPort:      m.client.LocalPort(),
+	}, nil
 }
 
 func validateAndEnsureDir(p string) (string, error) {
@@ -1312,6 +1415,9 @@ func (m *Manager) saveStateLocked() error {
 	state := model.PersistedState{
 		DefaultSavePath: m.defaultSavePath,
 		Torrents:        torrents,
+	}
+	if m.persistListenPort {
+		state.ListenPort = m.listenPort
 	}
 	raw, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {

@@ -9,7 +9,7 @@ This document defines the exact CLI contract, startup protocol, REST endpoints, 
 ### Binary & Flags
 
 ```
-correnteza-engine --port <int> --token <string> --data-dir <string>
+correnteza-engine --port <int> --token <string> --data-dir <string> --default-save-path <string> --listen-port <int> --persist-listen-port --exit-on-stdin-eof
 ```
 
 | Flag | Type | Default | Description |
@@ -19,6 +19,7 @@ correnteza-engine --port <int> --token <string> --data-dir <string>
 | `--data-dir` | `string` | `./data` | Directory for engine state (`state.json`), piece completion DB (`piece-completion.db`), and cached `.torrent` files (`torrents/<infoHash>.torrent`). |
 | `--default-save-path` | `string` | `""` | Optional initial default download folder used when `state.json` does not define one (defaults to `~/Downloads` when empty). |
 | `--listen-port` | `int` | `0` | BitTorrent peer listen port (`0` selects an ephemeral OS-assigned port). |
+| `--persist-listen-port` | `bool` | `false` | When `true` and `--listen-port` is `0`, chooses a free port in `49152-65535` on first launch, saves it in `state.json`, and reuses it across restarts (choosing and saving a new free port if occupied). |
 | `--exit-on-stdin-eof` | `bool` | `false` | When `true`, triggers clean shutdown if `stdin` closes (EOF), preventing orphan processes if the parent app crashes. |
 
 ### Network Binding
@@ -180,7 +181,8 @@ Returns current engine settings.
 - **Response `200 OK`**:
 ```json
 {
-  "defaultSavePath": "/Users/alice/Downloads"
+  "defaultSavePath": "/Users/alice/Downloads",
+  "listenPort": 54321
 }
 ```
 
@@ -197,7 +199,8 @@ Updates engine settings (e.g. default destination folder for future torrents). P
 - **Response `200 OK`**:
 ```json
 {
-  "defaultSavePath": "/Users/alice/Downloads/Torrents"
+  "defaultSavePath": "/Users/alice/Downloads/Torrents",
+  "listenPort": 54321
 }
 ```
 - **Errors**: `400 bad_request` if `defaultSavePath` is empty or cannot be created/resolved as a directory.
@@ -350,6 +353,7 @@ The engine persists queue state atomically (`state.json.tmp` -> `state.json`) wh
 ```json
 {
   "defaultSavePath": "/Users/alice/Downloads",
+  "listenPort": 54321,
   "torrents": [
     {
       "infoHash": "0123456789abcdef0123456789abcdef01234567",

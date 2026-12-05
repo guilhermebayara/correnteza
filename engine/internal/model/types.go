@@ -71,6 +71,7 @@ type HealthResponse struct {
 // Settings is returned by GET/PATCH /api/v1/settings.
 type Settings struct {
 	DefaultSavePath string `json:"defaultSavePath"`
+	ListenPort      int    `json:"listenPort"`
 }
 
 // PatchSettingsRequest is the body for PATCH /api/v1/settings.
@@ -129,5 +130,6 @@ type PersistedTorrent struct {
 // PersistedState is the root JSON schema for <data-dir>/state.json.
 type PersistedState struct {
 	DefaultSavePath string             `json:"defaultSavePath"`
+	ListenPort      int                `json:"listenPort,omitempty"`
 	Torrents        []PersistedTorrent `json:"torrents"`
 }

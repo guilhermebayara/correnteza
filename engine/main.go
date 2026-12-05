@@ -27,6 +27,7 @@ func main() {
 	dataDir := flag.String("data-dir", "./data", "Directory for persistent state and cache")
 	defaultSavePath := flag.String("default-save-path", "", "Initial default download folder when no persisted setting exists")
 	listenPort := flag.Int("listen-port", 0, "BitTorrent peer listen port (0 for ephemeral)")
+	persistListenPort := flag.Bool("persist-listen-port", false, "Persist and reuse a fixed BitTorrent listen port in state.json when --listen-port is 0")
 	exitOnStdinEOF := flag.Bool("exit-on-stdin-eof", false, "Exit cleanly when stdin closes (prevents orphan process)")
 	flag.Parse()
 
@@ -48,8 +49,9 @@ func main() {
 	}
 
 	mgr, err := manager.NewWithOptions(*dataDir, manager.Options{
-		DefaultSavePath: *defaultSavePath,
-		ListenPort:      *listenPort,
+		DefaultSavePath:   *defaultSavePath,
+		ListenPort:        *listenPort,
+		PersistListenPort: *persistListenPort,
 	}, logger)
 	if err != nil {
 		logger.Printf("error initializing torrent manager: %v", err)

@@ -48,3 +48,8 @@ Medicao em 4 cenarios de 3 minutos cada no `Correnteza Debug.app` (enxame local 
 ## 04/12/2026, COR-1: risco registrado do token via linha de comando
 
 O token de autenticacao entre o app e `correnteza-engine` continua sendo passado na flag `--token`, o que o torna visivel na listagem de processos do proprio Mac (`ps`). Em um Mac pessoal de um unico usuario o risco e considerado baixo, ficando registrado para eventual migracao para `stdin` ou variavel de ambiente em `docs/a-construir.md`.
+
+## 05/12/2026, Gui: porta BitTorrent fixa no app de uso e sorteada no Debug
+
+- App de uso (`Release`): na primeira abertura, o motor escolhe uma porta livre entre `49152` e `65535` via `--persist-listen-port`, grava em `state.json` no campo `listenPort` e reutiliza a mesma porta nas aberturas seguintes. Se a porta salva estiver ocupada ao iniciar, o motor escolhe outra porta livre na mesma faixa, grava a nova no `state.json` e registra a troca no log. O encaminhamento por UPnP segue ativo.
+- App Debug (`Debug`): continua usando `--listen-port 0` com porta sorteada pelo sistema a cada abertura, evitando conflito quando rodar junto com o app de uso.
