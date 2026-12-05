@@ -40,6 +40,7 @@ const (
 	minFixedListenPort   = 49152
 	maxFixedListenPort   = 65535
 	minTransferRate      = 64_000
+	maxTransferRate      = 1_000_000_000
 	// A biblioteca limita a leitura ao burst. O decodificador de peers usa
 	// um buffer de 128 KiB, e web seeds usam o mesmo limitador.
 	downloadRateBurst = 128 << 10
@@ -1124,6 +1125,19 @@ func (m *Manager) settingsLocked() model.Settings {
 
 // UpdateSettings updates engine settings and rate limiters and schedules persistence.
 func (m *Manager) UpdateSettings(req model.PatchSettingsRequest) (model.Settings, error) {
+	for _, field := range []struct {
+		name  string
+		value *int64
+	}{
+		{"downloadLimit", req.DownloadLimit},
+		{"uploadLimit", req.UploadLimit},
+		{"lightDownloadLimit", req.LightDownloadLimit},
+		{"lightUploadLimit", req.LightUploadLimit},
+	} {
+		if field.value != nil && (*field.value < 0 || *field.value > maxTransferRate) {
+			return model.Settings{}, fmt.Errorf("%w: %s must be between 0 and %d B/s", ErrBadRequest, field.name, maxTransferRate)
+		}
+	}
 	var cleanedSavePath *string
 	if req.DefaultSavePath != nil {
 		cleaned, err := validateAndEnsureDir(*req.DefaultSavePath)
@@ -1131,18 +1145,6 @@ func (m *Manager) UpdateSettings(req model.PatchSettingsRequest) (model.Settings
 			return model.Settings{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 		}
 		cleanedSavePath = &cleaned
-	}
-	if req.DownloadLimit != nil && *req.DownloadLimit < 0 {
-		return model.Settings{}, fmt.Errorf("%w: downloadLimit must be >= 0", ErrBadRequest)
-	}
-	if req.UploadLimit != nil && *req.UploadLimit < 0 {
-		return model.Settings{}, fmt.Errorf("%w: uploadLimit must be >= 0", ErrBadRequest)
-	}
-	if req.LightDownloadLimit != nil && *req.LightDownloadLimit < 0 {
-		return model.Settings{}, fmt.Errorf("%w: lightDownloadLimit must be >= 0", ErrBadRequest)
-	}
-	if req.LightUploadLimit != nil && *req.LightUploadLimit < 0 {
-		return model.Settings{}, fmt.Errorf("%w: lightUploadLimit must be >= 0", ErrBadRequest)
 	}
 
 	m.mu.Lock()
@@ -1200,7 +1202,7 @@ func rateLimit(bytesPerSec int64) rate.Limit {
 
 func normalizeRateLimit(bytesPerSec int64) int64 {
 	if bytesPerSec > 0 {
-		return max(bytesPerSec, minTransferRate)
+		return min(max(bytesPerSec, minTransferRate), maxTransferRate)
 	}
 	return bytesPerSec
 }
