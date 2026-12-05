@@ -378,6 +378,58 @@ final class EngineClientTests: XCTestCase {
         XCTAssertEqual(completed, CompletedEvent(infoHash: returned.infoHash, name: "sample.iso"))
     }
 
+    @MainActor
+    func testRepeatedSampleExpiresUsingSnapshotTimestamp() async throws {
+        let now = Date()
+        let first = now.formatted(.iso8601)
+        let later = now.addingTimeInterval(660).formatted(.iso8601)
+        let sample = SpeedSample(timestamp: first, downloadSpeed: 512, uploadSpeed: 128)
+        let torrentData = try JSONSerialization.data(withJSONObject: sampleTorrentJSON(status: "paused"))
+        let torrent = try JSONDecoder().decode(Torrent.self, from: torrentData)
+        let snapshots = [
+            SnapshotEvent(timestamp: first, totalDownloadSpeed: 0, totalUploadSpeed: 0,
+                          lifetimeReceivedBytes: 1, lifetimeSentBytes: nil,
+                          latestSpeedSample: sample, torrents: [torrent]),
+            SnapshotEvent(timestamp: later, totalDownloadSpeed: 0, totalUploadSpeed: 0,
+                          lifetimeReceivedBytes: 2, lifetimeSentBytes: nil,
+                          latestSpeedSample: sample, torrents: [torrent]),
+        ]
+        let events = try snapshots.map { snapshot in
+            "event: snapshot\ndata: \(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self))\n\n"
+        }
+        StubURLProtocol.setHandler { request in
+            let url = try XCTUnwrap(request.url)
+            let data: Data
+            let contentType: String
+            switch url.lastPathComponent {
+            case "events":
+                data = Data(events.joined().utf8)
+                contentType = "text/event-stream"
+            case "settings":
+                data = Data(#"{"defaultSavePath":"/tmp"}"#.utf8)
+                contentType = "application/json"
+            case "torrents":
+                data = Data(#"{"torrents":[]}"#.utf8)
+                contentType = "application/json"
+            default:
+                data = Data(#"{"samples":[]}"#.utf8)
+                contentType = "application/json"
+            }
+            return (try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                  headerFields: ["Content-Type": contentType])), data)
+        }
+
+        let store = TorrentStore(session: StubURLProtocol.makeSession())
+        store.connect(baseURL: baseURL, token: token)
+        defer { store.disconnect() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while store.lifetimeReceivedBytes != 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.lifetimeReceivedBytes, 2)
+        XCTAssertEqual(store.chartBands, Array(repeating: nil, count: 60))
+    }
+
     func testDecodeExtendedMotorModelsAndValues() throws {
         let json: [String: Any] = [
             "timestamp": "2026-12-05T12:00:00Z",

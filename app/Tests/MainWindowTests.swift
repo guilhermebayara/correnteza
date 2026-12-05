@@ -63,6 +63,21 @@ final class MainWindowTests: XCTestCase {
         XCTAssertTrue(history.bands.allSatisfy { $0 == nil })
     }
 
+    func testSpeedBandsReplaceASecondAndExpireOnlyOlderBands() {
+        var history = SpeedHistory()
+        XCTAssertTrue(history.append(SpeedSample(timestamp: "2026-12-05T15:00:01Z", downloadSpeed: 10, uploadSpeed: 40)))
+        XCTAssertTrue(history.append(SpeedSample(timestamp: "2026-12-05T15:00:01.500Z", downloadSpeed: 30, uploadSpeed: 20)))
+        XCTAssertTrue(history.append(SpeedSample(timestamp: "2026-12-05T15:00:09Z", downloadSpeed: 50, uploadSpeed: 60)))
+        let secondBand = SpeedSample(timestamp: "2026-12-05T15:00:11Z", downloadSpeed: 80, uploadSpeed: 90)
+        XCTAssertTrue(history.append(secondBand))
+        XCTAssertEqual(history.bands[58], SpeedHistory.Band(downloadSpeed: 40, uploadSpeed: 40))
+        XCTAssertFalse(history.advance(to: "2026-12-05T15:00:19Z"))
+        XCTAssertTrue(history.advance(to: "2026-12-05T15:10:00Z"))
+        XCTAssertEqual(history.bands[0], SpeedHistory.Band(downloadSpeed: 80, uploadSpeed: 90))
+        XCTAssertEqual(history.bands.compactMap { $0 }.count, 1)
+        XCTAssertFalse(history.append(SpeedSample(timestamp: "2026-12-05T15:00:09Z", downloadSpeed: 50, uploadSpeed: 60)))
+    }
+
     func testErrorTextForEachCode() {
         let offline = TorrentErrorText(error: TorrentError(code: .volumeOffline, message: ""),
                                        savePath: "/Volumes/Acervo/Pasta")

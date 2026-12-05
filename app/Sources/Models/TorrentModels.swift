@@ -340,56 +340,75 @@ struct SpeedHistory {
     private static let dateParser = Date.ISO8601FormatStyle()
     private static let fractionalDateParser = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 
-    private var samples: [Int64: SpeedSample] = [:]
-    private var reference: Int64?
+    private struct Accumulator {
+        var samples: [Int64: SpeedSample] = [:]
+        var downloadTotal: Double = 0
+        var uploadTotal: Double = 0
 
-    // Um snapshot discreto pode repetir a mesma amostra. Só os instantes novos mudam o gráfico.
-    mutating func append(_ sample: SpeedSample) -> Bool {
-        guard let date = (try? Self.dateParser.parse(sample.timestamp))
-            ?? (try? Self.fractionalDateParser.parse(sample.timestamp)) else { return false }
-        let second = Int64(date.timeIntervalSince1970.rounded(.down))
-        advance(to: second)
-        if let reference, second / Self.interval < reference / Self.interval - Int64(Self.count - 1) {
-            return false
+        mutating func append(_ sample: SpeedSample, at second: Int64) -> Bool {
+            guard samples[second] != sample else { return false }
+            let previous = samples.updateValue(sample, forKey: second)
+            downloadTotal += Double(sample.downloadSpeed) - Double(previous?.downloadSpeed ?? 0)
+            uploadTotal += Double(sample.uploadSpeed) - Double(previous?.uploadSpeed ?? 0)
+            return true
         }
-        guard samples[second] != sample else { return false }
-        samples[second] = sample
+
+        var average: Band {
+            let count = Double(samples.count)
+            return Band(downloadSpeed: downloadTotal / count, uploadSpeed: uploadTotal / count)
+        }
+    }
+
+    private var accumulated: [Int64: Accumulator] = [:]
+    private var referenceBand: Int64?
+
+    mutating func append(_ sample: SpeedSample) -> Bool {
+        guard let date = Self.parse(sample.timestamp) else { return false }
+        let second = Int64(date.timeIntervalSince1970.rounded(.down))
+        let band = second / Self.interval
+        _ = advance(toBand: band)
+        guard let referenceBand, band >= Self.firstBand(endingAt: referenceBand) else { return false }
+        return accumulated[band, default: Accumulator()].append(sample, at: second)
+    }
+
+    @discardableResult
+    mutating func advance(to timestamp: String) -> Bool {
+        guard let date = Self.parse(timestamp) else { return false }
+        return advance(to: date)
+    }
+
+    @discardableResult
+    mutating func advance(to date: Date) -> Bool {
+        advance(toBand: Int64(date.timeIntervalSince1970.rounded(.down)) / Self.interval)
+    }
+
+    private mutating func advance(toBand band: Int64) -> Bool {
+        if let referenceBand {
+            guard band > referenceBand else { return false }
+            let first = Self.firstBand(endingAt: band)
+            if first > referenceBand {
+                accumulated.removeAll(keepingCapacity: true)
+            } else {
+                for expired in Self.firstBand(endingAt: referenceBand)..<first {
+                    accumulated.removeValue(forKey: expired)
+                }
+            }
+        }
+        referenceBand = band
         return true
     }
 
-    mutating func advance(to date: Date) {
-        advance(to: Int64(date.timeIntervalSince1970.rounded(.down)))
+    private static func firstBand(endingAt band: Int64) -> Int64 {
+        band - Int64(count - 1)
     }
 
-    private mutating func advance(to second: Int64) {
-        if let reference {
-            guard second > reference else { return }
-            if second / Self.interval > reference / Self.interval {
-                let first = second / Self.interval - Int64(Self.count - 1)
-                samples = samples.filter { $0.key / Self.interval >= first }
-            }
-        }
-        reference = second
+    private static func parse(_ timestamp: String) -> Date? {
+        (try? dateParser.parse(timestamp)) ?? (try? fractionalDateParser.parse(timestamp))
     }
 
     var bands: [Band?] {
-        var totals = Array(repeating: Band(downloadSpeed: 0, uploadSpeed: 0), count: Self.count)
-        var counts = Array(repeating: 0.0, count: Self.count)
-        if let reference {
-            let first = reference / Self.interval - Int64(Self.count - 1)
-            for (second, sample) in samples {
-                let index = Int(second / Self.interval - first)
-                totals[index].downloadSpeed += Double(sample.downloadSpeed)
-                totals[index].uploadSpeed += Double(sample.uploadSpeed)
-                counts[index] += 1
-            }
-        }
-        return totals.indices.map { index in
-            let count = counts[index]
-            guard count > 0 else { return nil }
-            return Band(downloadSpeed: totals[index].downloadSpeed / count,
-                        uploadSpeed: totals[index].uploadSpeed / count)
-        }
+        guard let referenceBand else { return Array(repeating: nil, count: Self.count) }
+        return (Self.firstBand(endingAt: referenceBand)...referenceBand).map { accumulated[$0]?.average }
     }
 }
 

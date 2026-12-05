@@ -368,8 +368,13 @@ final class TorrentStore {
                   let self, isWindowVisible else { return }
             history.advance(to: Date())
             for sample in samples { _ = history.append(sample) }
-            chartBands = history.bands
+            refreshChartBands()
         }
+    }
+
+    private func refreshChartBands() {
+        let updated = history.bands
+        if chartBands != updated { chartBands = updated }
     }
 
     private func runFullStream(client: EngineClient) async {
@@ -383,10 +388,12 @@ final class TorrentStore {
                         totalUploadSpeed = snapshot.totalUploadSpeed
                         lifetimeReceivedBytes = snapshot.lifetimeReceivedBytes ?? lifetimeReceivedBytes
                         lifetimeSentBytes = snapshot.lifetimeSentBytes ?? lifetimeSentBytes
+                        var historyChanged = history.advance(to: snapshot.timestamp)
                         if let sample = snapshot.latestSpeedSample, sample != lastSpeedSample {
                             lastSpeedSample = sample
-                            if history.append(sample) { chartBands = history.bands }
+                            if history.append(sample) { historyChanged = true }
                         }
+                        if historyChanged { refreshChartBands() }
                         applyTorrents(snapshot.torrents, allowNotifications: hasSeededInitialState)
                         hasSeededInitialState = true
                     case .returned(let returned):
