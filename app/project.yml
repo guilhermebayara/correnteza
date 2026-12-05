@@ -34,6 +34,7 @@ targets:
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
       configs:
         Debug:
+          INFOPLIST_FILE: Info-Debug.plist
           PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app.debug
           PRODUCT_NAME: "Correnteza Debug"
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG"

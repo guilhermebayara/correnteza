@@ -53,3 +53,7 @@ O token de autenticação entre o app e `correnteza-engine` continua sendo passa
 
 - App de uso (`Release`): na primeira abertura, o motor escolhe uma porta livre entre `49152` e `65535` via `--persist-listen-port`, grava em `state.json` no campo `listenPort` e reutiliza a mesma porta nas aberturas seguintes. Se a porta salva estiver ocupada ao iniciar, o motor escolhe outra porta livre na mesma faixa, grava a nova no `state.json` e registra a troca no log. O encaminhamento por UPnP segue ativo.
 - App Debug (`Debug`): continua usando `--listen-port 0` com porta sorteada pelo sistema a cada abertura, evitando conflito quando rodar junto com o app de uso.
+
+## 05/12/2026, chat do Correnteza: links magnet e .torrent no Debug nunca como destino padrão
+
+O `Correnteza Debug` continua declarando os tipos `magnet:` e `.torrent` em seu `Info-Debug.plist` para permitir testes locais, mas com `LSHandlerRank` definido como `None` para ambos. Assim o Launch Services nunca escolhe o build Debug como aplicativo padrão para esses links ou arquivos, mantendo o app de uso (`/Applications/Correnteza.app`) intacto com a configuração original em `app/Info.plist`.
