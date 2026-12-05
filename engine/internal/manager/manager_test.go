@@ -400,7 +400,15 @@ func TestPersistListenPort(t *testing.T) {
 	_ = mgr2.Close()
 
 	// 3. Occupy port1 and verify fallback picks a new port, saves it, and logs warning
-	occupier, err := net.Listen("tcp", fmt.Sprintf(":%d", port1))
+	var occupier net.Listener
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		occupier, err = net.Listen("tcp", fmt.Sprintf(":%d", port1))
+		if err == nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatalf("occupy port %d: %v", port1, err)
 	}
