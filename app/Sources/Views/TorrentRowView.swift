@@ -200,11 +200,23 @@ enum TorrentLocation {
         NSWorkspace.shared.open(url)
     }
 
-    static func reveal(_ torrent: Torrent) {
+    static func reveal(
+        _ torrent: Torrent,
+        select: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) },
+        open: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
+    ) {
         if let target = target(for: torrent), FileManager.default.fileExists(atPath: target.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([target])
+            select([target])
+            return
+        }
+
+        let destination = base(for: torrent)
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory),
+           isDirectory.boolValue {
+            select([destination])
         } else {
-            NSWorkspace.shared.open(base(for: torrent))
+            open(destination)
         }
     }
 

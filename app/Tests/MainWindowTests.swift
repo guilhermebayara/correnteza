@@ -78,6 +78,28 @@ final class MainWindowTests: XCTestCase {
         XCTAssertFalse(history.append(SpeedSample(timestamp: "2026-12-05T15:00:09Z", downloadSpeed: 50, uploadSpeed: 60)))
     }
 
+    @MainActor
+    func testFinderSelectsDestinationWhenTargetHasNotBeenDownloaded() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = TorrentFile(index: 0, path: "Amostra", length: 32, completedBytes: 0,
+                               progress: 0, selected: true, priority: .normal)
+        let item = try torrent(.downloading, savePath: folder.path, files: [file])
+
+        var selected: [URL] = []
+        var opened: [URL] = []
+        TorrentLocation.reveal(item, select: { selected = $0 }, open: { opened.append($0) })
+        XCTAssertEqual(selected, [folder])
+        XCTAssertTrue(opened.isEmpty)
+
+        let target = folder.appendingPathComponent(file.path)
+        try Data().write(to: target)
+        TorrentLocation.reveal(item, select: { selected = $0 }, open: { opened.append($0) })
+        XCTAssertEqual(selected, [target])
+        XCTAssertTrue(opened.isEmpty)
+    }
+
     func testErrorTextForEachCode() {
         let offline = TorrentErrorText(error: TorrentError(code: .volumeOffline, message: ""),
                                        savePath: "/Volumes/Acervo/Pasta")
@@ -99,13 +121,16 @@ final class MainWindowTests: XCTestCase {
         XCTAssertEqual(other.explanation, "Falha de leitura.")
     }
 
-    private func torrent(_ status: TorrentStatus, returned: Bool = false) throws -> Torrent {
+    private func torrent(
+        _ status: TorrentStatus, returned: Bool = false, savePath: String = "/tmp", files: [TorrentFile] = []
+    ) throws -> Torrent {
+        let encodedFiles = try JSONSerialization.jsonObject(with: JSONEncoder().encode(files))
         let data = try JSONSerialization.data(withJSONObject: [
             "infoHash": UUID().uuidString, "name": "Amostra", "status": status.rawValue,
             "isCompleted": false, "progress": 0, "totalBytes": 0, "downloadedBytes": 0,
             "downloadSpeed": 0, "uploadSpeed": 0, "activePeers": 0, "totalPeers": 0,
-            "savePath": "/tmp", "addedAt": "2026-12-05T15:00:00Z", "hasMetadata": true,
-            "returned": returned, "files": [],
+            "savePath": savePath, "addedAt": "2026-12-05T15:00:00Z", "hasMetadata": true,
+            "returned": returned, "files": encodedFiles,
         ])
         return try JSONDecoder().decode(Torrent.self, from: data)
     }
