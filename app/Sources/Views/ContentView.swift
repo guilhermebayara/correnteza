@@ -55,6 +55,7 @@ struct ContentView: View {
                 if compact { searchFocused = false }
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 420, minHeight: 480)
         .background(WindowColor.content)
         .overlay {
@@ -100,7 +101,9 @@ struct ContentView: View {
                     .font(.system(size: 15, weight: .semibold))
                 Spacer(minLength: 4)
             } else {
-                filterMenu.padding(.leading, 100)
+                Text(store.selectedFilter.rawValue)
+                    .font(.system(size: 15, weight: .semibold))
+                    .padding(.leading, 100)
                 Spacer(minLength: 4)
             }
 
@@ -158,6 +161,7 @@ struct ContentView: View {
     }
 
     private func select(_ id: String, checkbox: Bool, in visible: [String]) {
+        searchFocused = false
         let modifiers = NSApp.currentEvent?.modifierFlags ?? []
         if modifiers.contains(.shift), let selectionAnchor,
            let anchor = visible.firstIndex(of: selectionAnchor), let end = visible.firstIndex(of: id) {
@@ -251,6 +255,8 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
             detach()
             observedWindow = window
             window.appearance = NSAppearance(named: .darkAqua)
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
             window.backgroundColor = NSColor(srgbRed: 21 / 255, green: 20 / 255, blue: 19 / 255, alpha: 1)
             window.isMovableByWindowBackground = true
             onVisible()

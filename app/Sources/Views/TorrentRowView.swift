@@ -183,7 +183,8 @@ enum TorrentLocation {
 
     static func open(_ file: TorrentFile, in torrent: Torrent) {
         guard file.completedBytes >= file.length,
-              let url = safeURL(file.path, in: container(for: torrent)),
+              let directory = container(for: torrent),
+              let url = safeURL(file.path, in: directory),
               FileManager.default.fileExists(atPath: url.path) else { return }
         NSWorkspace.shared.open(url)
     }
@@ -200,10 +201,10 @@ enum TorrentLocation {
         URL(fileURLWithPath: torrent.savePath, isDirectory: true)
     }
 
-    private static func container(for torrent: Torrent) -> URL {
+    private static func container(for torrent: Torrent) -> URL? {
         let base = base(for: torrent)
         if torrent.files.count > 1 || torrent.files.first?.path != torrent.name {
-            return safeURL(torrent.name, in: base) ?? base
+            return safeURL(torrent.name, in: base)
         }
         return base
     }
@@ -211,7 +212,9 @@ enum TorrentLocation {
     private static func target(for torrent: Torrent) -> URL? {
         let destination = base(for: torrent)
         if torrent.files.count > 1 { return safeURL(torrent.name, in: destination) }
-        if let file = torrent.files.first { return safeURL(file.path, in: container(for: torrent)) }
+        if let file = torrent.files.first, let directory = container(for: torrent) {
+            return safeURL(file.path, in: directory)
+        }
         return nil
     }
 

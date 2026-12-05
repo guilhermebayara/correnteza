@@ -70,7 +70,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     let downloadedBytes: Int64
     let receivedBytes: Int64?
     let sentBytes: Int64?
-    let ratio: Double?
+    var ratio: Double?
     var returned: Bool?
     let returnedAt: String?
     let downloadSpeed: Int64

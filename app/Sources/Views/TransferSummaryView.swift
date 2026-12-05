@@ -81,7 +81,9 @@ struct TransferSummaryView: View {
         }
         .buttonStyle(.plain)
         .help("Limites de velocidade")
-        .popover(isPresented: $showsSpeedPanel, arrowEdge: .top) {
+        .popover(isPresented: $showsSpeedPanel,
+                 attachmentAnchor: .point(UnitPoint(x: compact ? 0.64 : 0.4, y: 1)),
+                 arrowEdge: .bottom) {
             SpeedPanel()
         }
     }

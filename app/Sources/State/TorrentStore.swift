@@ -424,7 +424,10 @@ final class TorrentStore {
         returnedTransitions.insert(event.infoHash)
         if let index = torrents.firstIndex(where: { $0.id == event.infoHash }),
            torrents[index].returned != true {
-            torrents[index].returned = true
+            var returned = torrents[index]
+            returned.returned = true
+            returned.ratio = max(returned.ratio ?? 0, 1)
+            torrents[index] = returned
         }
     }
 
@@ -438,6 +441,7 @@ final class TorrentStore {
         guard torrent.returned != true, returnedTransitions.contains(torrent.id) else { return torrent }
         var updated = torrent
         updated.returned = true
+        updated.ratio = max(updated.ratio ?? 0, 1)
         return updated
     }
 
