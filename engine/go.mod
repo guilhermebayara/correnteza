@@ -2,7 +2,10 @@ module correnteza/engine
 
 go 1.27.0
 
-require github.com/anacrolix/torrent v1.64.0
+require (
+	github.com/anacrolix/torrent v1.64.0
+	golang.org/x/time v0.14.0
+)
 
 require (
 	github.com/RoaringBitmap/roaring/v2 v2.16.0 // indirect
@@ -81,7 +84,6 @@ require (
 	golang.org/x/sync v0.23.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
-	golang.org/x/time v0.14.0 // indirect
 	lukechampine.com/blake3 v1.1.6 // indirect
 	modernc.org/libc v1.22.3 // indirect
 	modernc.org/mathutil v1.5.0 // indirect
@@ -89,5 +91,3 @@ require (
 	modernc.org/sqlite v1.21.1 // indirect
 	zombiezen.com/go/sqlite v0.13.1 // indirect
 )
-
-replace github.com/anacrolix/torrent => ./third_party/anacrolix-torrent

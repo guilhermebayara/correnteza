@@ -35,12 +35,17 @@ var (
 )
 
 const (
-	stateSaveDebounce        = 300 * time.Millisecond
-	counterFlushInterval     = 5 * time.Minute
-	minFixedListenPort       = 49152
-	maxFixedListenPort       = 65535
-	minRateBurst             = 64 << 10
-	maxRateBurst             = 256 << 10
+	stateSaveDebounce    = 300 * time.Millisecond
+	counterFlushInterval = 5 * time.Minute
+	minFixedListenPort   = 49152
+	maxFixedListenPort   = 65535
+	minTransferRate      = 64_000
+	// A biblioteca limita a leitura ao burst. O decodificador de peers usa
+	// um buffer de 128 KiB, e web seeds usam o mesmo limitador.
+	downloadRateBurst = 128 << 10
+	// O escritor reserva o bloco inteiro. Use o mesmo teto na alocação de
+	// pedidos por conexão, inclusive quando o limite de velocidade for zero.
+	uploadRateBurst          = 256 << 10
 	speedHistoryCapacity     = 600
 	defaultIdleZeroThreshold = 60
 )
@@ -120,6 +125,8 @@ type Manager struct {
 
 	downloadLimit      int64
 	uploadLimit        int64
+	downloadLimiter    *rate.Limiter
+	uploadLimiter      *rate.Limiter
 	lightMode          bool
 	lightDownloadLimit int64
 	lightUploadLimit   int64
@@ -192,7 +199,9 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 	defaultSave := resolveInitialSavePath(absDataDir, opts.DefaultSavePath)
 	statePath := filepath.Join(absDataDir, "state.json")
 
-	client, persistedPort, needsSavePort, err := openTorrentClient(absDataDir, defaultSave, statePath, opts, pc, logger)
+	downloadLimiter := rate.NewLimiter(rate.Inf, downloadRateBurst)
+	uploadLimiter := rate.NewLimiter(rate.Inf, uploadRateBurst)
+	client, persistedPort, needsSavePort, err := openTorrentClient(absDataDir, defaultSave, statePath, opts, pc, downloadLimiter, uploadLimiter, logger)
 	if err != nil {
 		_ = pc.Close()
 		return nil, fmt.Errorf("start torrent client: %w", err)
@@ -219,6 +228,8 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
 		client:               client,
+		downloadLimiter:      downloadLimiter,
+		uploadLimiter:        uploadLimiter,
 		pieceCompletion:      pc,
 		dataDir:              absDataDir,
 		torrentsDir:          torrentsDir,
@@ -264,6 +275,7 @@ func openTorrentClient(
 	statePath string,
 	opts Options,
 	pc storage.PieceCompletion,
+	downloadLimiter, uploadLimiter *rate.Limiter,
 	logger *log.Logger,
 ) (*torrent.Client, int, bool, error) {
 	newConfig := func(port int) *torrent.ClientConfig {
@@ -276,9 +288,9 @@ func openTorrentClient(
 			PieceCompletion: nonClosingPieceCompletion{pc},
 		})
 		cfg.Seed = true
-		cfg.DownloadRateLimiter = rate.NewLimiter(rate.Inf, maxRateBurst)
-		cfg.UploadRateLimiter = rate.NewLimiter(rate.Inf, cfg.MaxAllocPeerRequestDataPerConn)
-		cfg.DynamicRateLimits = true
+		cfg.DownloadRateLimiter = downloadLimiter
+		cfg.UploadRateLimiter = uploadLimiter
+		cfg.MaxAllocPeerRequestDataPerConn = uploadLimiter.Burst()
 		return cfg
 	}
 
@@ -1067,7 +1079,7 @@ func (m *Manager) settingsLocked() model.Settings {
 	}
 }
 
-// UpdateSettings updates engine settings, applies rate limits immediately, and schedules persistence.
+// UpdateSettings updates engine settings and rate limiters and schedules persistence.
 func (m *Manager) UpdateSettings(req model.PatchSettingsRequest) (model.Settings, error) {
 	var cleanedSavePath *string
 	if req.DefaultSavePath != nil {
@@ -1122,9 +1134,8 @@ func (m *Manager) applyRateLimitersLocked() {
 		effDown = effectiveLightLimit(m.downloadLimit, m.lightDownloadLimit)
 		effUp = effectiveLightLimit(m.uploadLimit, m.lightUploadLimit)
 	}
-	down, downCredit := rateLimit(effDown)
-	up, upCredit := rateLimit(effUp)
-	m.client.SetTransferRateLimits(down, up, downCredit, upCredit)
+	m.downloadLimiter.SetLimit(rateLimit(effDown))
+	m.uploadLimiter.SetLimit(rateLimit(effUp))
 }
 
 func effectiveLightLimit(normalLimit, lightLimit int64) int64 {
@@ -1137,12 +1148,11 @@ func effectiveLightLimit(normalLimit, lightLimit int64) int64 {
 	return lightLimit
 }
 
-func rateLimit(bytesPerSec int64) (rate.Limit, int) {
+func rateLimit(bytesPerSec int64) rate.Limit {
 	if bytesPerSec == 0 {
-		return rate.Inf, 0
+		return rate.Inf
 	}
-	credit := min(max(bytesPerSec/2, minRateBurst), maxRateBurst)
-	return rate.Limit(bytesPerSec), int(credit)
+	return rate.Limit(max(bytesPerSec, minTransferRate))
 }
 
 func validateAndEnsureDir(p string) (string, error) {
