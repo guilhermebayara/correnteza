@@ -48,7 +48,7 @@ type entry struct {
 	savePath      string
 	paused        bool
 	wasCompleted  bool
-	watchingComp  bool
+	cancelWatch   context.CancelFunc
 	addedAt       time.Time
 	selectedFiles map[int]bool
 
@@ -89,6 +89,7 @@ type Manager struct {
 	tickerInterval       time.Duration
 	activeTickers        atomic.Int32
 	maxConcurrentTickers atomic.Int32
+	activeWatchers       atomic.Int32
 
 	sseMu                sync.Mutex
 	fullSubscribers      map[chan model.SnapshotEvent]struct{}
@@ -209,6 +210,11 @@ func (m *Manager) MaxConcurrentTickers() int32 {
 	return m.maxConcurrentTickers.Load()
 }
 
+// ActiveCompletionWatchers returns the number of active piece-completion watcher goroutines.
+func (m *Manager) ActiveCompletionWatchers() int32 {
+	return m.activeWatchers.Load()
+}
+
 // Close flushes pending state, stops background goroutines, and closes the torrent client and DB.
 func (m *Manager) Close() error {
 	m.cancel()
@@ -225,6 +231,10 @@ func (m *Manager) Close() error {
 	for _, e := range m.entries {
 		if e.cancelWait != nil {
 			e.cancelWait()
+		}
+		if e.cancelWatch != nil {
+			e.cancelWatch()
+			e.cancelWatch = nil
 		}
 	}
 	if err := m.saveStateLocked(); err != nil {
@@ -262,6 +272,7 @@ func (m *Manager) StopSSE() {
 		m.tickerStopping = true
 		m.tickerCancel()
 	}
+	m.syncCompletionWatchersLocked()
 	m.mu.Unlock()
 }
 
@@ -313,6 +324,10 @@ func (m *Manager) SubscribeLifecycle() (<-chan model.CompletedEvent, func()) {
 	m.lifecycleSubscribers[ch] = struct{}{}
 	m.sseMu.Unlock()
 
+	m.mu.Lock()
+	m.syncCompletionWatchersLocked()
+	m.mu.Unlock()
+
 	return ch, func() {
 		m.sseMu.Lock()
 		if _, ok := m.lifecycleSubscribers[ch]; ok {
@@ -320,6 +335,10 @@ func (m *Manager) SubscribeLifecycle() (<-chan model.CompletedEvent, func()) {
 			close(ch)
 		}
 		m.sseMu.Unlock()
+
+		m.mu.Lock()
+		m.syncCompletionWatchersLocked()
+		m.mu.Unlock()
 	}
 }
 
@@ -327,6 +346,58 @@ func (m *Manager) hasFullSubscribers() bool {
 	m.sseMu.Lock()
 	defer m.sseMu.Unlock()
 	return !m.sseStopped && len(m.fullSubscribers) > 0
+}
+
+func (m *Manager) hasLifecycleSubscribers() bool {
+	m.sseMu.Lock()
+	defer m.sseMu.Unlock()
+	return !m.sseStopped && len(m.lifecycleSubscribers) > 0
+}
+
+func (m *Manager) needsCompletionWatchLocked() bool {
+	if m.ctx.Err() != nil {
+		return false
+	}
+	if m.hasLifecycleSubscribers() {
+		return true
+	}
+	return m.hasFullSubscribers() && (m.tickerCancel == nil || m.tickerStopping)
+}
+
+func (m *Manager) syncCompletionWatchersLocked() {
+	if !m.needsCompletionWatchLocked() {
+		for _, e := range m.entries {
+			if e.cancelWatch != nil {
+				e.cancelWatch()
+				e.cancelWatch = nil
+			}
+		}
+		return
+	}
+
+	for _, e := range m.entries {
+		if e.t.Info() == nil || e.paused || e.wasCompleted {
+			if e.cancelWatch != nil {
+				e.cancelWatch()
+				e.cancelWatch = nil
+			}
+			continue
+		}
+		if isEntryCompleted(e) {
+			e.wasCompleted = true
+			if e.cancelWatch != nil {
+				e.cancelWatch()
+				e.cancelWatch = nil
+			}
+			continue
+		}
+		if e.cancelWatch == nil {
+			watchCtx, cancelWatch := context.WithCancel(m.ctx)
+			e.cancelWatch = cancelWatch
+			m.wg.Add(1)
+			go m.watchCompletion(watchCtx, e.infoHash, e.t)
+		}
+	}
 }
 
 func (m *Manager) hasActiveTorrentsLocked() bool {
@@ -372,6 +443,7 @@ func (m *Manager) syncTickerLocked() {
 			e.uploadSpeed = 0
 		}
 	}
+	m.syncCompletionWatchersLocked()
 }
 
 // Roda sozinho: ticker de 1s ativo apenas enquanto houver janela inscrita em
@@ -392,6 +464,8 @@ func (m *Manager) tickerLoop(ctx context.Context) {
 		m.tickerStopping = false
 		if m.ctx.Err() == nil && m.hasFullSubscribers() && m.hasActiveTorrentsLocked() {
 			m.syncTickerLocked()
+		} else {
+			m.syncCompletionWatchersLocked()
 		}
 		m.mu.Unlock()
 		m.wg.Done()
@@ -493,7 +567,27 @@ func (m *Manager) sampleAndBuildSnapshotLocked(now time.Time, updateSpeeds bool)
 			e.lastSampleAt = now
 		}
 	}
-	return m.buildSnapshotLocked(now)
+	snap := m.buildSnapshotLocked(now)
+	hasLifecycle := m.hasLifecycleSubscribers()
+	for _, t := range snap.Torrents {
+		if !t.IsCompleted {
+			continue
+		}
+		if e, ok := m.entries[t.InfoHash]; ok && !e.wasCompleted {
+			e.wasCompleted = true
+			if e.cancelWatch != nil {
+				e.cancelWatch()
+				e.cancelWatch = nil
+			}
+			if hasLifecycle {
+				m.broadcastCompleted(model.CompletedEvent{
+					InfoHash: e.infoHash,
+					Name:     t.Name,
+				})
+			}
+		}
+	}
+	return snap
 }
 
 // Snapshot builds a point-in-time SnapshotEvent without altering speed counters.
@@ -764,18 +858,18 @@ func (m *Manager) onMetadataReadyLocked(waitCtx context.Context, e *entry) {
 
 	tm := buildTorrentModel(e)
 	e.wasCompleted = tm.IsCompleted
-	if !tm.IsCompleted && !e.watchingComp {
-		e.watchingComp = true
-		m.wg.Add(1)
-		go m.watchCompletion(waitCtx, e.infoHash, e.t)
-	}
+	m.syncCompletionWatchersLocked()
 }
 
-// watchCompletion listens to piece state changes from anacrolix/torrent instead
-// of polling, so download completion triggers SSE events immediately even when
-// the 1-second snapshot ticker is stopped.
+// watchCompletion listens to piece state changes from anacrolix/torrent only while
+// a lifecycle subscriber is connected or a full subscriber is connected without an
+// active 1-second ticker.
 func (m *Manager) watchCompletion(ctx context.Context, infoHash string, t *torrent.Torrent) {
-	defer m.wg.Done()
+	m.activeWatchers.Add(1)
+	defer func() {
+		m.activeWatchers.Add(-1)
+		m.wg.Done()
+	}()
 	psc := t.SubscribePieceStateChanges()
 	defer psc.Close()
 
@@ -791,18 +885,21 @@ func (m *Manager) watchCompletion(ctx context.Context, infoHash string, t *torre
 				continue
 			}
 			m.mu.Lock()
+			if ctx.Err() != nil {
+				m.mu.Unlock()
+				return
+			}
 			e, exists := m.entries[infoHash]
 			if !exists {
 				m.mu.Unlock()
 				return
 			}
-			tm := buildTorrentModel(e)
-			if tm.IsCompleted && !e.wasCompleted {
+			if isEntryCompleted(e) && !e.wasCompleted {
 				e.wasCompleted = true
-				e.watchingComp = false
+				e.cancelWatch = nil
 				evt := model.CompletedEvent{
 					InfoHash: e.infoHash,
-					Name:     tm.Name,
+					Name:     entryDisplayName(e),
 				}
 				m.emitSnapshotIfSubscribedLocked()
 				m.mu.Unlock()
@@ -812,6 +909,55 @@ func (m *Manager) watchCompletion(ctx context.Context, infoHash string, t *torre
 			m.mu.Unlock()
 		}
 	}
+}
+
+func allFilesSelected(e *entry) bool {
+	if e.selectedFiles == nil {
+		return true
+	}
+	files := e.t.Files()
+	for i := range files {
+		if !isFileSelected(e.selectedFiles, i) {
+			return false
+		}
+	}
+	return true
+}
+
+func isEntryCompleted(e *entry) bool {
+	if e.t.Info() == nil {
+		return false
+	}
+	if allFilesSelected(e) {
+		return e.t.Length() > 0 && e.t.BytesMissing() == 0
+	}
+	var totalBytes, completedBytes int64
+	for i, f := range e.t.Files() {
+		if !isFileSelected(e.selectedFiles, i) {
+			continue
+		}
+		length := f.Length()
+		completed := f.BytesCompleted()
+		if completed > length {
+			completed = length
+		}
+		if completed < 0 {
+			completed = 0
+		}
+		totalBytes += length
+		completedBytes += completed
+	}
+	return totalBytes > 0 && completedBytes >= totalBytes
+}
+
+func entryDisplayName(e *entry) string {
+	if tName := e.t.Name(); tName != "" {
+		return tName
+	}
+	if e.name != "" {
+		return e.name
+	}
+	return e.infoHash
 }
 
 func applyFilePriorities(e *entry) {
@@ -863,6 +1009,7 @@ func (m *Manager) Pause(infoHash string) (model.Torrent, error) {
 	m.scheduleSaveLocked()
 	res := buildTorrentModel(e)
 	m.emitSnapshotIfSubscribedLocked()
+	m.syncCompletionWatchersLocked()
 	return res, nil
 }
 
@@ -884,6 +1031,7 @@ func (m *Manager) Resume(infoHash string) (model.Torrent, error) {
 	m.scheduleSaveLocked()
 	res := buildTorrentModel(e)
 	m.emitSnapshotIfSubscribedLocked()
+	m.syncCompletionWatchersLocked()
 	return res, nil
 }
 
@@ -920,12 +1068,8 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 	res := buildTorrentModel(e)
 	if !res.IsCompleted {
 		e.wasCompleted = false
-		if !e.watchingComp {
-			e.watchingComp = true
-			m.wg.Add(1)
-			go m.watchCompletion(m.ctx, e.infoHash, e.t)
-		}
 	}
+	m.syncCompletionWatchersLocked()
 
 	m.scheduleSaveLocked()
 	m.emitSnapshotIfSubscribedLocked()
@@ -945,6 +1089,10 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 
 	if e.cancelWait != nil {
 		e.cancelWait()
+	}
+	if e.cancelWatch != nil {
+		e.cancelWatch()
+		e.cancelWatch = nil
 	}
 
 	var bestName string
