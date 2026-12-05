@@ -5,6 +5,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime/pprof"
@@ -28,7 +30,7 @@ const (
 	rateTestPayloadSize = 8 << 20
 )
 
-func TestDownloadRecoversFromMinimum(t *testing.T) {
+func TestPeerDownloadRecoversFromMinimum(t *testing.T) {
 	_, _, raw := startLocalSeeder(t, "download.bin", bytes.Repeat([]byte("cor9"), rateTestPayloadSize/4))
 	mgr := newRateTestManager(t, nil)
 	minimum, unlimited := int64(rateTestMinimum), int64(0)
@@ -52,7 +54,45 @@ func TestDownloadRecoversFromMinimum(t *testing.T) {
 	}
 }
 
-func TestUploadRecoversFromMinimumWithMaxBlock(t *testing.T) {
+func TestWebSeedDownloadRecoversFromMinimum(t *testing.T) {
+	const fileName = "webseed.bin"
+	payload := bytes.Repeat([]byte("cor11web"), rateTestPayloadSize/8)
+	seed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, fileName, time.Time{}, bytes.NewReader(payload))
+	}))
+	defer seed.Close()
+	mi, err := metainfo.Load(bytes.NewReader(buildTestTorrent(t, fileName, "", payload)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi.UrlList = []string{seed.URL + "/" + fileName}
+	var raw bytes.Buffer
+	if err := mi.Write(&raw); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := newRateTestManager(t, nil)
+	minimum, unlimited := int64(rateTestMinimum), int64(0)
+	updateRateTestSettings(t, mgr, model.PatchSettingsRequest{DownloadLimit: &minimum})
+	added, err := mgr.AddTorrentBytes(raw.Bytes(), "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	received := func() int64 { return mgr.GetStats().LifetimeReceivedBytes }
+	waitForRateTestBytes(t, received, (128<<10)+(32<<10))
+	measureRateTestRecovery(t, received, func() {
+		updateRateTestSettings(t, mgr, model.PatchSettingsRequest{DownloadLimit: &unlimited})
+	})
+	if !waitUntil(t, 5*time.Second, func() bool {
+		got, err := mgr.GetTorrent(added.InfoHash)
+		return err == nil && got.IsCompleted
+	}) {
+		t.Fatal("o download pela web seed não terminou após a retomada")
+	}
+}
+
+func TestPeerUploadRecoversFromMinimumWithMaxBlock(t *testing.T) {
 	mgr := newRateTestManager(t, nil)
 	raw := addRateTestSeed(t, mgr, "upload.bin")
 	minimum, unlimited := int64(rateTestMinimum), int64(0)
@@ -215,7 +255,7 @@ func measureRateTestRecovery(t *testing.T, counter func() int64, change func()) 
 	if !ok || elapsed > deadline {
 		t.Fatalf("após %v, transferiu %d bytes dos 2 MiB esperados", elapsed, counter()-previous)
 	}
-	t.Logf("primeiro progresso em %v; 2 MiB transferidos após %v", firstProgress, elapsed)
+	t.Logf("Primeiro progresso em %v. 2 MiB transferidos após %v", firstProgress, elapsed)
 }
 
 func rateTestPeerWorkers() int {

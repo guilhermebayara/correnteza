@@ -30,7 +30,7 @@ const testToken = "super-secret-test-token"
 func newTestServer(t *testing.T, dataDir string) (*manager.Manager, *httptest.Server) {
 	t.Helper()
 	logger := log.New(io.Discard, "", 0)
-	mgr, err := manager.New(dataDir, logger)
+	mgr, err := manager.NewWithOptions(dataDir, manager.Options{DefaultSavePath: t.TempDir()}, logger)
 	if err != nil {
 		t.Fatalf("manager.New failed: %v", err)
 	}
@@ -486,4 +486,109 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 	if _, err := os.Stat(dummyDir); !os.IsNotExist(err) {
 		t.Fatalf("expected %s to be deleted", dummyDir)
 	}
+}
+
+func TestMaximumRateLimits(t *testing.T) {
+	const maximum int64 = 1_000_000_000
+	fields := []string{"downloadLimit", "uploadLimit", "lightDownloadLimit", "lightUploadLimit"}
+
+	request := func(t *testing.T, ts *httptest.Server, method string, fields map[string]any, status int, dest any) {
+		t.Helper()
+		body, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := authedRequest(t, method, ts.URL+"/api/v1/settings", bytes.NewReader(body), "application/json")
+		defer resp.Body.Close()
+		if resp.StatusCode != status {
+			t.Fatalf("%s settings: status %d, esperava %d", method, resp.StatusCode, status)
+		}
+		if err := json.NewDecoder(resp.Body).Decode(dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	matchesMaximum := func(s model.Settings) bool {
+		return s.DownloadLimit == maximum && s.UploadLimit == maximum &&
+			s.LightDownloadLimit == maximum && s.LightUploadLimit == maximum
+	}
+
+	t.Run("PATCH", func(t *testing.T) {
+		mgr, ts := newTestServer(t, t.TempDir())
+		defer mgr.Close()
+		defer ts.Close()
+		limits := make(map[string]any)
+		for _, field := range fields {
+			limits[field] = maximum
+		}
+		var before model.Settings
+		request(t, ts, http.MethodPatch, limits, http.StatusOK, &before)
+		if !matchesMaximum(before) {
+			t.Fatalf("limites aceitos inesperados: %+v", before)
+		}
+		for _, field := range fields {
+			t.Run(field, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "novo")
+				patch := map[string]any{"defaultSavePath": path, "lightMode": !before.LightMode}
+				for _, key := range fields {
+					patch[key] = int64(64_000)
+				}
+				patch[field] = maximum + 1
+				var failure struct{ Error string }
+				request(t, ts, http.MethodPatch, patch, http.StatusBadRequest, &failure)
+				if failure.Error != "bad_request" {
+					t.Fatalf("código de erro inesperado: %s", failure.Error)
+				}
+				var after model.Settings
+				request(t, ts, http.MethodGet, nil, http.StatusOK, &after)
+				if after != before {
+					t.Fatalf("o PATCH inválido mudou as configurações de %+v para %+v", before, after)
+				}
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("PATCH inválido tentou aplicar a pasta de download: %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("abertura", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "state.json")
+		saved := make(map[string]int64)
+		for _, field := range fields {
+			saved[field] = maximum + 1
+		}
+		raw, err := json.Marshal(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mgr, ts := newTestServer(t, dir)
+		defer mgr.Close()
+		defer ts.Close()
+		var restored model.Settings
+		request(t, ts, http.MethodGet, nil, http.StatusOK, &restored)
+		if !matchesMaximum(restored) {
+			t.Fatalf("limites restaurados inesperados: %+v", restored)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			raw, err := os.ReadFile(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted model.Settings
+			if err := json.Unmarshal(raw, &persisted); err != nil {
+				t.Fatal(err)
+			}
+			if matchesMaximum(persisted) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("correção não foi gravada: %+v", persisted)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
 }
