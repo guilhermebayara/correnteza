@@ -100,6 +100,12 @@ final class MainWindowTests: XCTestCase {
         XCTAssertTrue(opened.isEmpty)
     }
 
+    @MainActor
+    func testSelectionSummaryUsesSingularAndPlural() {
+        XCTAssertEqual(TorrentSelectionBar.summary(count: 1, totalBytes: 2_000_000), "1 selecionado · 2 MB")
+        XCTAssertEqual(TorrentSelectionBar.summary(count: 2, totalBytes: 4_000_000), "2 selecionados · 4 MB")
+    }
+
     func testErrorTextForEachCode() {
         let offline = TorrentErrorText(error: TorrentError(code: .volumeOffline, message: ""),
                                        savePath: "/Volumes/Acervo/Pasta")

@@ -99,7 +99,7 @@ struct TorrentSelectionBar: View {
                 WindowDivider(color: WindowColor.fieldEdge)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        Text("\(selection.count) selecionados · \(Formatters.bytes(selection.reduce(0) { $0 + $1.totalBytes }))")
+                        Text(Self.summary(count: selection.count, totalBytes: selection.reduce(0) { $0 + $1.totalBytes }))
                             .font(.system(size: 13))
                             .monospacedDigit()
                             .foregroundStyle(WindowColor.buttonText)
@@ -118,6 +118,11 @@ struct TorrentSelectionBar: View {
             }
             .background(WindowColor.sidebar)
         }
+    }
+
+    static func summary(count: Int, totalBytes: Int64) -> String {
+        let label = count == 1 ? "selecionado" : "selecionados"
+        return "\(count) \(label) · \(Formatters.bytes(totalBytes))"
     }
 
     private func actions(_ selection: [Torrent], allPaused: Bool) -> some View {
