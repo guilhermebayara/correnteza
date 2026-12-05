@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -83,6 +84,44 @@ func TestShortTransferFlushesWithoutClose(t *testing.T) {
 			len(state.Torrents) == 1 && state.Torrents[0].ReceivedBytes == 131072
 	}) {
 		t.Fatal("o sampler parou e os bytes ficaram pendentes no state.json")
+	}
+}
+
+func TestVerifyReportsReadEIO(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want model.TorrentStatus
+	}{
+		{"falha de leitura", syscall.EIO, model.StatusError},
+		{"peça incompleta", io.ErrUnexpectedEOF, model.StatusPaused},
+		{"arquivo ausente", syscall.ENOENT, model.StatusPaused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, added, inject := newReadErrorTorrent(t)
+			inject.readError.Store(&readFault{err: tc.err})
+			if _, err := mgr.Verify(added.InfoHash); err != nil {
+				t.Fatal(err)
+			}
+			if !waitUntil(t, 2*time.Second, func() bool {
+				got, err := mgr.GetTorrent(added.InfoHash)
+				return err == nil && got.Status != model.StatusVerifying
+			}) {
+				t.Fatal("verificação não terminou")
+			}
+			got, err := mgr.GetTorrent(added.InfoHash)
+			if err != nil || got.Status != tc.want {
+				t.Fatalf("resultado da verificação: %+v, %v", got, err)
+			}
+			if tc.want == model.StatusError {
+				if got.Error == nil || got.Error.Code != model.TorrentErrorOther ||
+					!strings.Contains(got.Error.Message, tc.err.Error()) {
+					t.Fatalf("o erro da verificação perdeu a mensagem: %+v", got.Error)
+				}
+			} else if got.Error != nil {
+				t.Fatalf("peça incompleta virou erro do torrent: %+v", got.Error)
+			}
+		})
 	}
 }
 
@@ -185,4 +224,31 @@ func (p *errInjectPiece) ReadAt(b []byte, off int64) (int, error) {
 		}
 	}
 	return p.PieceImpl.ReadAt(b, off)
+}
+
+func TestSamplerStopsWithNoSelectedFiles(t *testing.T) {
+	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{
+		DefaultSavePath: t.TempDir(), TickerInterval: 20 * time.Millisecond,
+	}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	raw := buildTestTorrent(t, "unselected.bin", "", make([]byte, 32768))
+	added, err := mgr.AddTorrentBytes(raw, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waitUntil(t, time.Second, func() bool { return mgr.ActiveTickers() == 1 }) {
+		t.Fatal("o sampler não começou com o arquivo selecionado")
+	}
+	got, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{
+		{Index: 0, Selected: boolPtr(false)},
+	})
+	if err != nil || got.TotalBytes != 0 {
+		t.Fatalf("torrent depois de desmarcar: %+v, %v", got, err)
+	}
+	if !waitUntil(t, 300*time.Millisecond, func() bool { return mgr.ActiveTickers() == 0 }) {
+		t.Fatal("o sampler continuou ativo com todos os arquivos desmarcados e sem envio")
+	}
 }

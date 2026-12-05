@@ -54,18 +54,20 @@ type nonClosingPieceCompletion struct {
 func (nonClosingPieceCompletion) Close() error { return nil }
 
 type entry struct {
-	t              *torrent.Torrent
-	infoHash       string
-	name           string
-	magnetURI      string
-	hasTorrent     bool
-	savePath       string
-	paused         bool
-	wasCompleted   bool
-	cancelWatch    context.CancelFunc
-	addedAt        time.Time
-	selectedFiles  map[int]bool
-	filePriorities map[int]model.FilePriority
+	t                *torrent.Torrent
+	infoHash         string
+	name             string
+	magnetURI        string
+	hasTorrent       bool
+	savePath         string
+	paused           bool
+	wasCompleted     bool
+	cancelWatch      context.CancelFunc
+	addedAt          time.Time
+	selectedFiles    map[int]bool
+	filePriorities   map[int]model.FilePriority
+	selectedBytes    int64
+	allFilesSelected bool
 
 	baseReceivedBytes int64
 	baseSentBytes     int64
@@ -152,8 +154,8 @@ type Manager struct {
 	speedHistoryCount int
 
 	sseMu                sync.Mutex
-	fullSubscribers      map[chan model.SSEEvent]struct{}
-	lifecycleSubscribers map[chan model.SSEEvent]struct{}
+	fullSubscribers      map[*sseSubscriber]struct{}
+	lifecycleSubscribers map[*sseSubscriber]struct{}
 	sseStopped           bool
 
 	closeMu sync.RWMutex
@@ -235,8 +237,8 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		lastCounterSaveAt:    time.Now(),
 		tickerInterval:       interval,
 		idleZeroThreshold:    idleZeroThreshold,
-		fullSubscribers:      make(map[chan model.SSEEvent]struct{}),
-		lifecycleSubscribers: make(map[chan model.SSEEvent]struct{}),
+		fullSubscribers:      make(map[*sseSubscriber]struct{}),
+		lifecycleSubscribers: make(map[*sseSubscriber]struct{}),
 		ctx:                  ctx,
 		cancel:               cancel,
 	}
@@ -378,22 +380,48 @@ func (m *Manager) storageFor(infoHash, savePath string) *managedStorage {
 	if m.wrapStorage != nil {
 		inner = m.wrapStorage(base)
 	}
-	return &managedStorage{
+	s := &managedStorage{
 		inner:      inner,
 		infoHash:   infoHash,
-		onIOErr:    m.handleStorageError,
 		onActivity: m.onStorageActivity,
 	}
+	s.onIOErr = func(_ string, readErr error) {
+		if verification := s.verification.Load(); verification != nil {
+			if !errors.Is(readErr, os.ErrNotExist) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+				verification.err.CompareAndSwap(nil, &readErr)
+			}
+			return
+		}
+		if pathErr := checkSavePath(m.volumesRoot, savePath); pathErr != nil {
+			// Hashing holds storage open until this callback returns. Report asynchronously
+			// so a concurrent Drop cannot wait for the manager lock via the callback.
+			m.closeMu.RLock()
+			if !m.closed {
+				m.wg.Add(1)
+				go func() {
+					defer m.wg.Done()
+					m.handleStorageError(s, readErr)
+				}()
+			}
+			m.closeMu.RUnlock()
+		}
+	}
+	return s
+}
+
+type verificationReadFault struct {
+	err atomic.Pointer[error]
 }
 
 type managedStorage struct {
 	inner      storage.ClientImplCloser
 	infoHash   string
-	onIOErr    func(infoHash string, err error, isWrite bool)
+	onIOErr    func(infoHash string, err error)
 	onActivity func()
 
-	mu       sync.Mutex
-	torrents []*managedTorrent
+	mu           sync.Mutex
+	torrents     []*managedTorrent
+	verification atomic.Pointer[verificationReadFault]
 }
 
 func (s *managedStorage) Close() error {
@@ -441,7 +469,7 @@ type managedTorrent struct {
 	inner       storage.TorrentImpl
 	lastOpenErr error
 	infoHash    string
-	onIOErr     func(infoHash string, err error, isWrite bool)
+	onIOErr     func(infoHash string, err error)
 	onActivity  func()
 }
 
@@ -515,7 +543,7 @@ func (mt *managedTorrent) CloseWriters() error {
 type managedPiece struct {
 	storage.PieceImpl
 	infoHash   string
-	onIOErr    func(infoHash string, err error, isWrite bool)
+	onIOErr    func(infoHash string, err error)
 	onActivity func()
 }
 
@@ -525,7 +553,7 @@ func (mp *managedPiece) ReadAt(p []byte, off int64) (int, error) {
 	}
 	n, err := mp.PieceImpl.ReadAt(p, off)
 	if err != nil && !errors.Is(err, io.EOF) && mp.onIOErr != nil {
-		mp.onIOErr(mp.infoHash, err, false)
+		mp.onIOErr(mp.infoHash, err)
 	}
 	return n, err
 }
@@ -534,11 +562,8 @@ func (mp *managedPiece) WriteAt(p []byte, off int64) (int, error) {
 	if mp.onActivity != nil {
 		mp.onActivity()
 	}
-	n, err := mp.PieceImpl.WriteAt(p, off)
-	if err != nil && mp.onIOErr != nil {
-		mp.onIOErr(mp.infoHash, err, true)
-	}
-	return n, err
+	// The client's OnWriteChunkError callback reports this after the write returns.
+	return mp.PieceImpl.WriteAt(p, off)
 }
 
 type managedPieceWriterTo struct {
@@ -551,7 +576,7 @@ func (mp *managedPieceWriterTo) WriteTo(w io.Writer) (int64, error) {
 	}
 	n, err := mp.PieceImpl.(io.WriterTo).WriteTo(w)
 	if err != nil && !errors.Is(err, io.EOF) && mp.onIOErr != nil {
-		mp.onIOErr(mp.infoHash, err, false)
+		mp.onIOErr(mp.infoHash, err)
 	}
 	return n, err
 }
@@ -559,20 +584,17 @@ func (mp *managedPieceWriterTo) WriteTo(w io.Writer) (int64, error) {
 type unopenedPiece struct {
 	err      error
 	infoHash string
-	onIOErr  func(infoHash string, err error, isWrite bool)
+	onIOErr  func(infoHash string, err error)
 }
 
 func (u *unopenedPiece) ReadAt([]byte, int64) (int, error) {
 	if u.onIOErr != nil {
-		u.onIOErr(u.infoHash, u.err, false)
+		u.onIOErr(u.infoHash, u.err)
 	}
 	return 0, u.err
 }
 
 func (u *unopenedPiece) WriteAt([]byte, int64) (int, error) {
-	if u.onIOErr != nil {
-		u.onIOErr(u.infoHash, u.err, true)
-	}
 	return 0, u.err
 }
 
@@ -613,10 +635,7 @@ func (m *Manager) Close() error {
 		m.tickerStopping = true
 		m.tickerCancel()
 	}
-	if m.saveTimer != nil {
-		m.saveTimer.Stop()
-		m.saveTimer = nil
-	}
+	m.cancelActionSaveLocked()
 	m.cancelCounterSaveLocked()
 	for _, e := range m.entries {
 		if e.cancelWait != nil {
@@ -641,104 +660,6 @@ func (m *Manager) Close() error {
 
 	m.client.Close()
 	return m.pieceCompletion.Close()
-}
-
-// StopSSE closes all active SSE subscriber channels cleanly.
-func (m *Manager) StopSSE() {
-	m.sseMu.Lock()
-	if m.sseStopped {
-		m.sseMu.Unlock()
-		return
-	}
-	m.sseStopped = true
-	for ch := range m.fullSubscribers {
-		close(ch)
-		delete(m.fullSubscribers, ch)
-	}
-	for ch := range m.lifecycleSubscribers {
-		close(ch)
-		delete(m.lifecycleSubscribers, ch)
-	}
-	m.sseMu.Unlock()
-
-	m.mu.Lock()
-	if m.tickerCancel != nil {
-		m.tickerStopping = true
-		m.tickerCancel()
-	}
-	m.syncCompletionWatchersLocked()
-	m.mu.Unlock()
-}
-
-// Subscribe returns a full event stream channel (snapshot and returned events)
-// and an unsubscribe cleanup function.
-func (m *Manager) Subscribe() (<-chan model.SSEEvent, func()) {
-	ch := make(chan model.SSEEvent, 8)
-	m.sseMu.Lock()
-	if m.sseStopped {
-		m.sseMu.Unlock()
-		close(ch)
-		return ch, func() {}
-	}
-	m.fullSubscribers[ch] = struct{}{}
-	m.sseMu.Unlock()
-
-	m.mu.Lock()
-	snap := m.sampleAndBuildSnapshotLocked(time.Now().UTC(), false)
-	m.syncTickerLocked()
-	m.sseMu.Lock()
-	if _, subscribed := m.fullSubscribers[ch]; subscribed {
-		select {
-		case ch <- model.SSEEvent{Name: "snapshot", Data: snap}:
-		default:
-		}
-	}
-	m.sseMu.Unlock()
-	m.mu.Unlock()
-
-	return ch, func() {
-		m.sseMu.Lock()
-		if _, ok := m.fullSubscribers[ch]; ok {
-			delete(m.fullSubscribers, ch)
-			close(ch)
-		}
-		m.sseMu.Unlock()
-
-		m.mu.Lock()
-		m.syncTickerLocked()
-		m.mu.Unlock()
-	}
-}
-
-// SubscribeLifecycle returns a lifecycle event channel (completed and returned events)
-// for closed-window notifications.
-func (m *Manager) SubscribeLifecycle() (<-chan model.SSEEvent, func()) {
-	ch := make(chan model.SSEEvent, 8)
-	m.sseMu.Lock()
-	if m.sseStopped {
-		m.sseMu.Unlock()
-		close(ch)
-		return ch, func() {}
-	}
-	m.lifecycleSubscribers[ch] = struct{}{}
-	m.sseMu.Unlock()
-
-	m.mu.Lock()
-	m.syncCompletionWatchersLocked()
-	m.mu.Unlock()
-
-	return ch, func() {
-		m.sseMu.Lock()
-		if _, ok := m.lifecycleSubscribers[ch]; ok {
-			delete(m.lifecycleSubscribers, ch)
-			close(ch)
-		}
-		m.sseMu.Unlock()
-
-		m.mu.Lock()
-		m.syncCompletionWatchersLocked()
-		m.mu.Unlock()
-	}
 }
 
 func (m *Manager) hasFullSubscribers() bool {
@@ -783,11 +704,7 @@ func (m *Manager) syncCompletionWatchersLocked() {
 			continue
 		}
 		if isEntryCompleted(e) {
-			e.wasCompleted = true
-			if e.cancelWatch != nil {
-				e.cancelWatch()
-				e.cancelWatch = nil
-			}
+			m.markCompletedLocked(e)
 			continue
 		}
 		if e.cancelWatch == nil {
@@ -799,68 +716,40 @@ func (m *Manager) syncCompletionWatchersLocked() {
 	}
 }
 
-func (m *Manager) hasTransferWorkLocked() (needsSampler bool, onlySeedingWithPeers bool, hasVerifying bool) {
-	var seedingWithPeers bool
-	var wakeableSeeding bool
+func (m *Manager) hasTransferWorkLocked() bool {
+	if m.ctx.Err() != nil {
+		return false
+	}
 	for _, e := range m.entries {
-		if e.verifying {
-			hasVerifying = true
+		if e.verifying && m.hasFullSubscribers() {
+			return true
 		}
-		if e.paused || e.err != nil {
+		if e.paused || e.err != nil || e.verifying {
 			continue
 		}
 		if e.t.Info() == nil {
-			return true, false, hasVerifying
+			return true
 		}
-		tm := buildTorrentModel(e)
-		if !tm.IsCompleted {
-			return true, false, hasVerifying
+		if e.selectedBytes > 0 && !isEntryCompleted(e) {
+			return true
 		}
-		wakeableSeeding = true
-		if tm.ActivePeers > 0 {
-			seedingWithPeers = true
+		stats := e.t.Stats()
+		if e.selectedBytes > 0 && !m.samplerIdlePaused && stats.ActivePeers > 0 ||
+			stats.BytesWrittenData.Int64() > e.lastWrittenBytes {
+			return true
 		}
-	}
-	if seedingWithPeers && !m.samplerIdlePaused {
-		return true, true, hasVerifying
-	}
-	if hasVerifying && m.hasFullSubscribers() {
-		return true, false, true
-	}
-	if wakeableSeeding {
 		m.activityArmed.Store(true)
 	}
-	return false, seedingWithPeers, hasVerifying
+	return false
 }
 
-// syncTickerLocked starts or stops the unified 1-second sampler/snapshot loop.
-// Sampling runs whenever there is active transfer (downloading, fetching metadata,
-// or seeding with peers unless paused after consecutive zero ticks) regardless of
-// whether a full SSE subscriber is connected. Snapshots are still built and sent
-// only when full subscribers are connected.
+// syncTickerLocked starts or stops sampling in response to queue and subscriber changes.
 func (m *Manager) syncTickerLocked() {
-	shouldRun, _, _ := m.hasTransferWorkLocked()
-	shouldRun = m.ctx.Err() == nil && shouldRun
-	if shouldRun && m.tickerCancel == nil {
-		m.activityArmed.Store(false)
-		now := time.Now()
-		for _, e := range m.entries {
-			if e.lastSampleAt.IsZero() {
-				stats := e.t.Stats()
-				e.lastReadBytes = stats.BytesReadData.Int64()
-				e.lastWrittenBytes = stats.BytesWrittenData.Int64()
-				e.lastSampleAt = now
-			} else if now.Sub(e.lastSampleAt) > 2*m.tickerInterval {
-				// Cap stale idle gap so the first tick after wake reflects the new burst accurately.
-				e.lastSampleAt = now.Add(-m.tickerInterval)
-			}
+	if m.hasTransferWorkLocked() {
+		if m.tickerCancel == nil {
+			m.startSamplerLocked()
 		}
-		tCtx, tCancel := context.WithCancel(m.ctx)
-		m.tickerCancel = tCancel
-		m.tickerStopping = false
-		m.wg.Add(1)
-		go m.samplerLoop(tCtx)
-	} else if !shouldRun && m.tickerCancel != nil && !m.tickerStopping {
+	} else if m.tickerCancel != nil && !m.tickerStopping {
 		m.tickerStopping = true
 		m.tickerCancel()
 		for _, e := range m.entries {
@@ -869,6 +758,27 @@ func (m *Manager) syncTickerLocked() {
 		}
 	}
 	m.syncCompletionWatchersLocked()
+}
+
+func (m *Manager) startSamplerLocked() {
+	m.activityArmed.Store(false)
+	now := time.Now()
+	for _, e := range m.entries {
+		if e.lastSampleAt.IsZero() {
+			stats := e.t.Stats()
+			e.lastReadBytes = stats.BytesReadData.Int64()
+			e.lastWrittenBytes = stats.BytesWrittenData.Int64()
+			e.lastSampleAt = now
+		} else if now.Sub(e.lastSampleAt) > 2*m.tickerInterval {
+			// Cap the idle gap so the first tick after wake reflects the new burst.
+			e.lastSampleAt = now.Add(-m.tickerInterval)
+		}
+	}
+	tCtx, tCancel := context.WithCancel(m.ctx)
+	m.tickerCancel = tCancel
+	m.tickerStopping = false
+	m.wg.Add(1)
+	go m.samplerLoop(tCtx)
 }
 
 // Roda sozinho: laco unico de 1 s que alimenta o anel fixo de 600 amostras de
@@ -892,11 +802,7 @@ func (m *Manager) samplerLoop(ctx context.Context) {
 		m.tickerCancel = nil
 		m.tickerStopping = false
 		m.scheduleFinalCounterSaveLocked()
-		if shouldRun, _, _ := m.hasTransferWorkLocked(); m.ctx.Err() == nil && shouldRun {
-			m.syncTickerLocked()
-		} else {
-			m.syncCompletionWatchersLocked()
-		}
+		m.syncTickerLocked()
 		m.mu.Unlock()
 		m.wg.Done()
 	}()
@@ -914,44 +820,10 @@ func (m *Manager) samplerLoop(ctx context.Context) {
 				m.mu.Unlock()
 				return
 			}
-			shouldRun, onlySeeding, hasVerifying := m.hasTransferWorkLocked()
-			if !shouldRun {
-				for _, e := range m.entries {
-					e.downloadSpeed = 0
-					e.uploadSpeed = 0
-				}
-				m.mu.Unlock()
-				return
-			}
-
-			snap, sample, emitSnap := m.sampleTickLocked(now, true)
-			m.maybeFlushCountersLocked(now)
-
-			if onlySeeding && !hasVerifying && sample.DownloadSpeed == 0 && sample.UploadSpeed == 0 {
-				m.consecutiveZeroTicks++
-				if m.consecutiveZeroTicks >= m.idleZeroThreshold {
-					m.samplerIdlePaused = true
-					m.activityArmed.Store(true)
-					for _, e := range m.entries {
-						e.downloadSpeed = 0
-						e.uploadSpeed = 0
-					}
-					if emitSnap {
-						snap = m.buildSnapshotLocked(now)
-					}
-					m.mu.Unlock()
-					if emitSnap {
-						m.broadcastSnapshot(snap)
-					}
-					return
-				}
-			} else {
-				m.consecutiveZeroTicks = 0
-			}
-
+			keepRunning := m.sampleTickLocked(now)
 			m.mu.Unlock()
-			if emitSnap {
-				m.broadcastSnapshot(snap)
+			if !keepRunning {
+				return
 			}
 		}
 	}
@@ -980,66 +852,10 @@ func (m *Manager) wakeSamplerOnActivity() {
 	}
 	m.samplerIdlePaused = false
 	m.consecutiveZeroTicks = 0
-	now := time.Now().UTC()
-	for _, e := range m.entries {
-		_ = m.buildAndTrackTorrentLocked(e, now)
+	if m.tickerCancel == nil {
+		m.startSamplerLocked()
 	}
-	m.syncTickerLocked()
-	if m.hasFullSubscribers() {
-		m.broadcastSnapshot(m.buildSnapshotLocked(now))
-	}
-}
-
-func (m *Manager) broadcastSnapshot(snap model.SnapshotEvent) {
-	evt := model.SSEEvent{Name: "snapshot", Data: snap}
-	m.sseMu.Lock()
-	defer m.sseMu.Unlock()
-	if m.sseStopped {
-		return
-	}
-	for ch := range m.fullSubscribers {
-		select {
-		case ch <- evt:
-		default:
-			// Drop stale frame if slow consumer hasn't drained buffer.
-		}
-	}
-}
-
-func (m *Manager) broadcastCompleted(evt model.CompletedEvent) {
-	sseEvt := model.SSEEvent{Name: "completed", Data: evt}
-	m.sseMu.Lock()
-	defer m.sseMu.Unlock()
-	if m.sseStopped {
-		return
-	}
-	for ch := range m.lifecycleSubscribers {
-		select {
-		case ch <- sseEvt:
-		default:
-		}
-	}
-}
-
-func (m *Manager) broadcastReturned(evt model.ReturnedEvent) {
-	sseEvt := model.SSEEvent{Name: "returned", Data: evt}
-	m.sseMu.Lock()
-	defer m.sseMu.Unlock()
-	if m.sseStopped {
-		return
-	}
-	for ch := range m.fullSubscribers {
-		select {
-		case ch <- sseEvt:
-		default:
-		}
-	}
-	for ch := range m.lifecycleSubscribers {
-		select {
-		case ch <- sseEvt:
-		default:
-		}
-	}
+	m.syncCompletionWatchersLocked()
 }
 
 func (m *Manager) emitSnapshotIfSubscribedLocked() {
@@ -1051,101 +867,103 @@ func (m *Manager) emitSnapshotIfSubscribedLocked() {
 	m.broadcastSnapshot(snap)
 }
 
-func (m *Manager) sampleAndBuildSnapshotLocked(now time.Time, updateSpeeds bool) model.SnapshotEvent {
-	snap, _, _ := m.sampleTickLocked(now, updateSpeeds)
-	if !updateSpeeds {
-		return m.buildSnapshotLocked(now)
+func (m *Manager) sampleTickLocked(now time.Time) bool {
+	full := m.hasFullSubscribers()
+	var list []model.Torrent
+	if full {
+		list = make([]model.Torrent, 0, len(m.entries))
 	}
-	return snap
-}
-
-func (m *Manager) sampleTickLocked(now time.Time, updateSpeeds bool) (model.SnapshotEvent, model.SpeedSample, bool) {
-	var totalDown, totalUp int64
-	if updateSpeeds {
-		for _, e := range m.entries {
-			stats := e.t.Stats()
-			readBytes := stats.BytesReadData.Int64()
-			writtenBytes := stats.BytesWrittenData.Int64()
-
-			if e.paused || e.verifying || e.err != nil {
-				e.downloadSpeed = 0
-				e.uploadSpeed = 0
-			} else if !e.lastSampleAt.IsZero() {
-				elapsed := now.Sub(e.lastSampleAt).Seconds()
-				if elapsed > 0.1 {
-					dRead := readBytes - e.lastReadBytes
-					dWrite := writtenBytes - e.lastWrittenBytes
-					if dRead < 0 {
-						dRead = 0
-					}
-					if dWrite < 0 {
-						dWrite = 0
-					}
-					e.downloadSpeed = int64(float64(dRead) / elapsed)
-					e.uploadSpeed = int64(float64(dWrite) / elapsed)
-				}
-			}
-			e.lastReadBytes = readBytes
-			e.lastWrittenBytes = writtenBytes
-			e.lastSampleAt = now
-			totalDown += e.downloadSpeed
-			totalUp += e.uploadSpeed
-		}
+	var down, up int64
+	rec, sent := m.archivedReceivedBytes, m.archivedSentBytes
+	for _, pending := range m.pendingRemovals {
+		rec += pending.ReceivedBytes
+		sent += pending.SentBytes
 	}
-
-	var sample model.SpeedSample
-	if updateSpeeds {
-		sample = model.SpeedSample{
-			Timestamp:     now.UTC().Format(time.RFC3339),
-			DownloadSpeed: totalDown,
-			UploadSpeed:   totalUp,
-		}
-		m.pushSpeedSampleLocked(sample)
-	}
-
-	hasLifecycle := m.hasLifecycleSubscribers()
-	emitFull := m.hasFullSubscribers()
-	var snap model.SnapshotEvent
-	if emitFull {
-		snap = m.buildSnapshotLocked(now)
-		for _, t := range snap.Torrents {
-			if !t.IsCompleted {
-				continue
-			}
-			if e, ok := m.entries[t.InfoHash]; ok && !e.wasCompleted {
-				e.wasCompleted = true
-				if e.cancelWatch != nil {
-					e.cancelWatch()
-					e.cancelWatch = nil
-				}
-				if hasLifecycle {
-					m.broadcastCompleted(model.CompletedEvent{
-						InfoHash: e.infoHash,
-						Name:     t.Name,
-					})
-				}
-			}
-		}
-		return snap, sample, true
-	}
-
+	var downloading, seeding, verifying, uploading bool
 	for _, e := range m.entries {
-		tm := m.buildAndTrackTorrentLocked(e, now)
-		if tm.IsCompleted && !e.wasCompleted {
-			e.wasCompleted = true
-			if e.cancelWatch != nil {
-				e.cancelWatch()
-				e.cancelWatch = nil
-			}
-			if hasLifecycle {
-				m.broadcastCompleted(model.CompletedEvent{
-					InfoHash: e.infoHash,
-					Name:     tm.Name,
-				})
+		stats := e.t.Stats()
+		readBytes := stats.BytesReadData.Int64()
+		writtenBytes := stats.BytesWrittenData.Int64()
+		active := !e.paused && !e.verifying && e.err == nil
+		uploadingNow := active && writtenBytes > e.lastWrittenBytes
+		if !active {
+			e.downloadSpeed, e.uploadSpeed = 0, 0
+		} else if elapsed := now.Sub(e.lastSampleAt).Seconds(); elapsed > 0.1 && !e.lastSampleAt.IsZero() {
+			e.downloadSpeed = int64(float64(max(0, readBytes-e.lastReadBytes)) / elapsed)
+			e.uploadSpeed = int64(float64(max(0, writtenBytes-e.lastWrittenBytes)) / elapsed)
+		}
+		e.lastReadBytes, e.lastWrittenBytes, e.lastSampleAt = readBytes, writtenBytes, now
+		down += e.downloadSpeed
+		up += e.uploadSpeed
+
+		eRec, eSent := entryTransferTotals(e, stats)
+		rec += eRec
+		sent += eSent
+		var tm model.Torrent
+		var downloaded int64
+		if full {
+			tm = buildTorrentModelWithStats(e, stats)
+			downloaded = tm.DownloadedBytes
+		} else if e.selectedBytes > 0 {
+			downloaded = selectedBytesCompleted(e)
+		}
+		completed := e.selectedBytes > 0 && downloaded >= e.selectedBytes
+		if !e.returned && eSent > 0 && computeTorrentRatio(eSent, eRec, downloaded) >= 1 {
+			m.markReturnedLocked(e, now)
+			if full {
+				tm.Returned = true
+				tm.ReturnedAt = returnedTimestamp(e)
 			}
 		}
+		if completed && !e.wasCompleted && active {
+			m.markCompletedLocked(e)
+		}
+		if full {
+			list = append(list, tm)
+		}
+		verifying = verifying || (e.verifying && full)
+		uploading = uploading || uploadingNow
+		if active {
+			downloading = downloading || e.t.Info() == nil || e.selectedBytes > 0 && !completed
+			seeding = seeding || (completed && stats.ActivePeers > 0)
+		}
 	}
-	return snap, sample, false
+	keepRunning := downloading || seeding || verifying || uploading
+	// Record the last tick when it has real traffic or started with work available.
+	if keepRunning || down != 0 || up != 0 {
+		m.pushSpeedSampleLocked(model.SpeedSample{
+			Timestamp: now.UTC().Format(time.RFC3339), DownloadSpeed: down, UploadSpeed: up,
+		})
+	}
+	if m.saveTimer == nil && now.Sub(m.lastCounterSaveAt) >= m.counterFlushInterval {
+		m.flushCountersLocked(rec + sent)
+	}
+
+	if seeding && !downloading && !verifying && down == 0 && up == 0 && !uploading {
+		m.consecutiveZeroTicks++
+		if m.consecutiveZeroTicks >= m.idleZeroThreshold {
+			m.samplerIdlePaused = true
+			keepRunning = false
+		}
+	} else {
+		m.consecutiveZeroTicks = 0
+	}
+	if !keepRunning {
+		for _, e := range m.entries {
+			e.downloadSpeed, e.uploadSpeed = 0, 0
+		}
+	}
+	if full {
+		sort.Slice(list, func(i, j int) bool {
+			return entryBefore(m.entries[list[i].InfoHash], m.entries[list[j].InfoHash])
+		})
+		m.broadcastPeriodicSnapshot(model.SnapshotEvent{
+			Timestamp: now.UTC().Format(time.RFC3339), TotalDownloadSpeed: down, TotalUploadSpeed: up,
+			LifetimeReceivedBytes: rec, LifetimeSentBytes: sent,
+			LatestSpeedSample: m.latestSpeedSampleLocked(), Torrents: list,
+		})
+	}
+	return keepRunning
 }
 
 func (m *Manager) pushSpeedSampleLocked(sample model.SpeedSample) {
@@ -1365,18 +1183,20 @@ func (m *Manager) listLocked() []model.Torrent {
 	for _, e := range m.entries {
 		entries = append(entries, e)
 	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].addedAt.Equal(entries[j].addedAt) {
-			return entries[i].infoHash < entries[j].infoHash
-		}
-		return entries[i].addedAt.Before(entries[j].addedAt)
-	})
+	sort.Slice(entries, func(i, j int) bool { return entryBefore(entries[i], entries[j]) })
 	out := make([]model.Torrent, 0, len(entries))
 	now := time.Now().UTC()
 	for _, e := range entries {
 		out = append(out, m.buildAndTrackTorrentLocked(e, now))
 	}
 	return out
+}
+
+func entryBefore(a, b *entry) bool {
+	if a.addedAt.Equal(b.addedAt) {
+		return a.infoHash < b.infoHash
+	}
+	return a.addedAt.Before(b.addedAt)
 }
 
 // GetTorrent returns a single torrent by infoHash.
@@ -1470,7 +1290,7 @@ func (m *Manager) addSpec(
 
 	ih = strings.ToLower(t.InfoHash().HexString())
 	t.SetOnWriteChunkError(func(writeErr error) {
-		m.handleStorageError(ih, writeErr, true)
+		m.handleStorageError(managedStor, writeErr)
 	})
 
 	m.mu.Lock()
@@ -1592,10 +1412,10 @@ func (m *Manager) onMetadataReadyLocked(waitCtx context.Context, e *entry) {
 			e.filePriorities[i] = model.FilePriorityNormal
 		}
 	}
+	updateSelectedBytes(e)
 	applyFilePriorities(e)
 
-	tm := buildTorrentModel(e)
-	e.wasCompleted = tm.IsCompleted
+	e.wasCompleted = isEntryCompleted(e)
 	m.syncCompletionWatchersLocked()
 }
 
@@ -1633,15 +1453,9 @@ func (m *Manager) watchCompletion(ctx context.Context, infoHash string, t *torre
 				return
 			}
 			if isEntryCompleted(e) && !e.wasCompleted {
-				e.wasCompleted = true
-				e.cancelWatch = nil
-				evt := model.CompletedEvent{
-					InfoHash: e.infoHash,
-					Name:     entryDisplayName(e),
-				}
+				m.markCompletedLocked(e)
 				m.emitSnapshotIfSubscribedLocked()
 				m.mu.Unlock()
-				m.broadcastCompleted(evt)
 				return
 			}
 			m.mu.Unlock()
@@ -1649,43 +1463,44 @@ func (m *Manager) watchCompletion(ctx context.Context, infoHash string, t *torre
 	}
 }
 
-func allFilesSelected(e *entry) bool {
-	if e.selectedFiles == nil {
-		return true
+func (m *Manager) markCompletedLocked(e *entry) {
+	e.wasCompleted = true
+	if e.cancelWatch != nil {
+		e.cancelWatch()
+		e.cancelWatch = nil
 	}
-	files := e.t.Files()
-	for i := range files {
-		if !isFileSelected(e.selectedFiles, i) {
-			return false
+	if m.hasLifecycleSubscribers() {
+		m.broadcastCompleted(model.CompletedEvent{InfoHash: e.infoHash, Name: entryDisplayName(e)})
+	}
+}
+
+func updateSelectedBytes(e *entry) {
+	e.selectedBytes = 0
+	e.allFilesSelected = true
+	for i, f := range e.t.Files() {
+		if isFileSelected(e.selectedFiles, i) {
+			e.selectedBytes += f.Length()
+		} else {
+			e.allFilesSelected = false
 		}
 	}
-	return true
 }
 
 func isEntryCompleted(e *entry) bool {
-	if e.t.Info() == nil {
-		return false
+	return e.selectedBytes > 0 && selectedBytesCompleted(e) >= e.selectedBytes
+}
+
+func selectedBytesCompleted(e *entry) int64 {
+	if e.allFilesSelected && e.selectedBytes == e.t.Length() {
+		return e.t.BytesCompleted()
 	}
-	if allFilesSelected(e) {
-		return e.t.Length() > 0 && e.t.BytesMissing() == 0
-	}
-	var totalBytes, completedBytes int64
+	var completed int64
 	for i, f := range e.t.Files() {
-		if !isFileSelected(e.selectedFiles, i) {
-			continue
+		if isFileSelected(e.selectedFiles, i) {
+			completed += min(max(f.BytesCompleted(), 0), f.Length())
 		}
-		length := f.Length()
-		completed := f.BytesCompleted()
-		if completed > length {
-			completed = length
-		}
-		if completed < 0 {
-			completed = 0
-		}
-		totalBytes += length
-		completedBytes += completed
 	}
-	return totalBytes > 0 && completedBytes >= totalBytes
+	return completed
 }
 
 func entryDisplayName(e *entry) string {
@@ -1890,9 +1705,11 @@ func (m *Manager) Verify(infoHash string) (model.Torrent, error) {
 	verifyCtx, cancelVerify := context.WithCancel(m.ctx)
 	e.cancelVerify = cancelVerify
 	e.verifyDone = make(chan struct{})
+	fault := &verificationReadFault{}
+	e.storageRef.verification.Store(fault)
 
 	m.wg.Add(1)
-	go m.runVerify(verifyCtx, key, e.t, e.verifyDone)
+	go m.runVerify(verifyCtx, key, e.t, e.verifyDone, fault)
 
 	res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
 	m.emitSnapshotIfSubscribedLocked()
@@ -1901,7 +1718,7 @@ func (m *Manager) Verify(infoHash string) (model.Torrent, error) {
 }
 
 // Roda sozinho: verifica uma peça por vez após a ação do usuário, mesmo com a janela fechada.
-func (m *Manager) runVerify(ctx context.Context, infoHash string, t *torrent.Torrent, done chan<- struct{}) {
+func (m *Manager) runVerify(ctx context.Context, infoHash string, t *torrent.Torrent, done chan<- struct{}, fault *verificationReadFault) {
 	defer m.wg.Done()
 	defer close(done)
 
@@ -1942,6 +1759,10 @@ func (m *Manager) runVerify(ctx context.Context, infoHash string, t *torrent.Tor
 	}
 	e.verifying = false
 	e.cancelVerify = nil
+	e.storageRef.verification.CompareAndSwap(fault, nil)
+	if first := fault.err.Load(); first != nil && verifyErr == nil {
+		verifyErr = *first
+	}
 
 	if verifyErr != nil {
 		e.err = classifyStorageError(m.volumesRoot, e.savePath, verifyErr)
@@ -2008,6 +1829,7 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 			e.filePriorities[u.Index] = *u.Priority
 		}
 	}
+	updateSelectedBytes(e)
 	applyFilePriorities(e)
 
 	res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
@@ -2129,7 +1951,10 @@ func safeDeleteTorrentData(savePath, name string, logger *log.Logger) bool {
 }
 
 func buildTorrentModel(e *entry) model.Torrent {
-	stats := e.t.Stats()
+	return buildTorrentModelWithStats(e, e.t.Stats())
+}
+
+func buildTorrentModelWithStats(e *entry, stats torrent.TorrentStats) model.Torrent {
 	info := e.t.Info()
 	hasMetadata := info != nil
 
@@ -2220,12 +2045,6 @@ func buildTorrentModel(e *entry) model.Torrent {
 
 	receivedBytes, sentBytes := entryTransferTotals(e, stats)
 	ratio := computeTorrentRatio(sentBytes, receivedBytes, downloadedBytes)
-	var returnedAt *string
-	if e.returnedAt != nil {
-		s := e.returnedAt.UTC().Format(time.RFC3339)
-		returnedAt = &s
-	}
-
 	var errCopy *model.TorrentError
 	if e.err != nil {
 		cp := *e.err
@@ -2245,7 +2064,7 @@ func buildTorrentModel(e *entry) model.Torrent {
 		SentBytes:       sentBytes,
 		Ratio:           ratio,
 		Returned:        e.returned,
-		ReturnedAt:      returnedAt,
+		ReturnedAt:      returnedTimestamp(e),
 		DownloadSpeed:   downSpeed,
 		UploadSpeed:     upSpeed,
 		ETASeconds:      eta,
@@ -2278,39 +2097,55 @@ func (m *Manager) scheduleSaveLocked() {
 	if m.ctx.Err() != nil {
 		return
 	}
-	if m.saveTimer != nil {
-		m.saveTimer.Reset(stateSaveDebounce)
-		return
-	}
-	m.saveTimer = time.AfterFunc(stateSaveDebounce, func() {
+	m.cancelActionSaveLocked()
+	// Roda sozinho: agrupa ações próximas e grava após 300 ms, com ou sem janela aberta.
+	var timer *time.Timer
+	timer = time.AfterFunc(stateSaveDebounce, func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if m.ctx.Err() != nil {
+		if m.saveTimer != timer {
 			return
 		}
 		m.saveTimer = nil
 		if err := m.saveStateLocked(); err != nil {
 			m.logger.Printf("warning: failed persisting debounced state: %v", err)
+			m.scheduleFinalCounterSaveLocked()
 		}
 	})
+	m.saveTimer = timer
+}
+
+func (m *Manager) cancelActionSaveLocked() {
+	if m.saveTimer != nil {
+		m.saveTimer.Stop()
+		m.saveTimer = nil
+	}
 }
 
 func (m *Manager) buildAndTrackTorrentLocked(e *entry, now time.Time) model.Torrent {
 	tm := buildTorrentModel(e)
 	if !e.returned && tm.Ratio >= 1.0 {
-		tNow := now.UTC()
-		e.returned = true
-		e.returnedAt = &tNow
-		ts := tNow.Format(time.RFC3339)
+		m.markReturnedLocked(e, now)
 		tm.Returned = true
-		tm.ReturnedAt = &ts
-		m.scheduleSaveLocked()
-		m.broadcastReturned(model.ReturnedEvent{
-			InfoHash: e.infoHash,
-			Name:     tm.Name,
-		})
+		tm.ReturnedAt = returnedTimestamp(e)
 	}
 	return tm
+}
+
+func (m *Manager) markReturnedLocked(e *entry, now time.Time) {
+	timestamp := now.UTC()
+	e.returned = true
+	e.returnedAt = &timestamp
+	m.scheduleSaveLocked()
+	m.broadcastReturned(model.ReturnedEvent{InfoHash: e.infoHash, Name: entryDisplayName(e)})
+}
+
+func returnedTimestamp(e *entry) *string {
+	if e.returnedAt == nil {
+		return nil
+	}
+	timestamp := e.returnedAt.UTC().Format(time.RFC3339)
+	return &timestamp
 }
 
 func entryTransferTotals(e *entry, stats torrent.TorrentStats) (received, sent int64) {
@@ -2361,6 +2196,10 @@ func (m *Manager) flushCountersLocked(total int64) {
 	}
 	if err := m.saveStateLocked(); err != nil {
 		m.logger.Printf("warning: failed periodic counter flush: %v", err)
+		m.lastCounterSaveAt = time.Now()
+		if m.tickerCancel == nil || m.tickerStopping {
+			m.scheduleFinalCounterSaveLocked()
+		}
 	}
 }
 
@@ -2456,6 +2295,7 @@ func (m *Manager) saveStateLocked() error {
 	if err := os.Rename(tmp, m.statePath); err != nil {
 		return err
 	}
+	m.cancelActionSaveLocked()
 	m.cancelCounterSaveLocked()
 	m.lastCounterSaveAt = time.Now()
 	m.lastSavedTotalTransfer = totalTransfer
@@ -2560,22 +2400,14 @@ func (m *Manager) restoreTorrent(pt model.PersistedTorrent) error {
 	return err
 }
 
-func (m *Manager) handleStorageError(infoHash string, storageErr error, isWrite bool) {
+func (m *Manager) handleStorageError(source *managedStorage, storageErr error) {
 	if storageErr == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	e, ok := m.entries[infoHash]
-	if !ok || e.paused || e.verifying {
-		return
-	}
-	if !isWrite && checkSavePath(m.volumesRoot, e.savePath) == nil {
-		// Individual missing files during read/verify are handled by piece verification,
-		// not as a missing destination folder error.
-		return
-	}
-	if e.err != nil {
+	e, ok := m.entries[source.infoHash]
+	if !ok || e.storageRef != source || e.paused || e.verifying || e.err != nil {
 		return
 	}
 	e.err = classifyStorageError(m.volumesRoot, e.savePath, storageErr)
@@ -2614,13 +2446,23 @@ func prepareTorrentSavePath(volumesRoot, targetDir string, customPath, fromResto
 		}
 		return cleaned, nil, nil
 	}
-	if !os.IsNotExist(statErr) {
-		return "", nil, statErr
+	if !errors.Is(statErr, os.ErrNotExist) {
+		return cleaned, checkSavePath(volumesRoot, cleaned), nil
 	}
 	parent := filepath.Dir(cleaned)
-	if pInfo, pErr := os.Stat(parent); pErr == nil && pInfo.IsDir() {
+	pInfo, pErr := os.Stat(parent)
+	if pErr != nil && !errors.Is(pErr, os.ErrNotExist) {
+		return cleaned, &model.TorrentError{
+			Code:    model.TorrentErrorOther,
+			Message: fmt.Sprintf("Não foi possível acessar a pasta acima do destino: %v", pErr),
+		}, nil
+	}
+	if pErr == nil && pInfo.IsDir() {
 		if mkErr := os.MkdirAll(cleaned, 0o755); mkErr != nil {
-			return "", nil, mkErr
+			return cleaned, &model.TorrentError{
+				Code:    model.TorrentErrorOther,
+				Message: fmt.Sprintf("Não foi possível criar a pasta de destino: %v", mkErr),
+			}, nil
 		}
 		return cleaned, nil, nil
 	}
@@ -2643,10 +2485,22 @@ func checkVolumePath(volumesRoot, savePath string) *model.TorrentError {
 	}
 	volPath := filepath.Join(cleanRoot, volName)
 	info, statErr := os.Stat(volPath)
-	if statErr != nil || !info.IsDir() {
+	if errors.Is(statErr, os.ErrNotExist) {
 		return &model.TorrentError{
 			Code:    model.TorrentErrorVolumeOffline,
 			Message: "O disco externo configurado para este torrent está desconectado.",
+		}
+	}
+	if statErr != nil {
+		return &model.TorrentError{
+			Code:    model.TorrentErrorOther,
+			Message: fmt.Sprintf("Não foi possível acessar o disco de destino: %v", statErr),
+		}
+	}
+	if !info.IsDir() {
+		return &model.TorrentError{
+			Code:    model.TorrentErrorOther,
+			Message: "O caminho do disco de destino não é um diretório.",
 		}
 	}
 	return nil
@@ -2671,7 +2525,7 @@ func checkSavePath(volumesRoot, savePath string) *model.TorrentError {
 	}
 	if !info.IsDir() {
 		return &model.TorrentError{
-			Code:    model.TorrentErrorMissingFolder,
+			Code:    model.TorrentErrorOther,
 			Message: "A pasta de destino configurada não é uma pasta válida.",
 		}
 	}
@@ -2687,12 +2541,6 @@ func classifyStorageError(volumesRoot, savePath string, err error) *model.Torren
 	}
 	if pathErr := checkSavePath(volumesRoot, savePath); pathErr != nil {
 		return pathErr
-	}
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
-		return &model.TorrentError{
-			Code:    model.TorrentErrorMissingFolder,
-			Message: "A pasta de destino deste torrent não foi encontrada.",
-		}
 	}
 	return &model.TorrentError{
 		Code:    model.TorrentErrorOther,
