@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/rand/v2"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -68,6 +70,12 @@ type entry struct {
 	returned          bool
 	returnedAt        *time.Time
 
+	err            *model.TorrentError
+	verifying      bool
+	verifyProgress float64
+	cancelVerify   context.CancelFunc
+	storageRef     *managedStorage
+
 	lastReadBytes    int64
 	lastWrittenBytes int64
 	lastSampleAt     time.Time
@@ -84,6 +92,8 @@ type Options struct {
 	PersistListenPort    bool
 	TickerInterval       time.Duration
 	CounterFlushInterval time.Duration
+	VolumesRoot          string
+	WrapStorage          func(storage.ClientImplCloser) storage.ClientImplCloser
 }
 
 // Manager coordinates the anacrolix/torrent client, persistent state, speed
@@ -96,6 +106,8 @@ type Manager struct {
 	torrentsDir       string
 	statePath         string
 	defaultSavePath   string
+	volumesRoot       string
+	wrapStorage       func(storage.ClientImplCloser) storage.ClientImplCloser
 	persistListenPort bool
 	listenPort        int
 	logger            *log.Logger
@@ -179,6 +191,11 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 	if flushInterval <= 0 {
 		flushInterval = counterFlushInterval
 	}
+	volumesRoot := opts.VolumesRoot
+	if strings.TrimSpace(volumesRoot) == "" {
+		volumesRoot = "/Volumes"
+	}
+	volumesRoot = filepath.Clean(volumesRoot)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
@@ -188,6 +205,8 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		torrentsDir:          torrentsDir,
 		statePath:            statePath,
 		defaultSavePath:      defaultSave,
+		volumesRoot:          volumesRoot,
+		wrapStorage:          opts.WrapStorage,
 		persistListenPort:    opts.PersistListenPort && opts.ListenPort == 0,
 		listenPort:           persistedPort,
 		logger:               logger,
@@ -334,12 +353,201 @@ func resolveInitialSavePath(dataDir, requested string) string {
 	return fallback
 }
 
-func (m *Manager) storageFor(savePath string) storage.ClientImplCloser {
-	return storage.NewFileOpts(storage.NewFileClientOpts{
+func (m *Manager) storageFor(infoHash, savePath string) *managedStorage {
+	base := storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir:   savePath,
 		PieceCompletion: nonClosingPieceCompletion{m.pieceCompletion},
 	})
+	var inner storage.ClientImplCloser = base
+	if m.wrapStorage != nil {
+		inner = m.wrapStorage(base)
+	}
+	return &managedStorage{
+		inner:    inner,
+		infoHash: infoHash,
+		onIOErr:  m.handleStorageError,
+	}
 }
+
+type managedStorage struct {
+	inner    storage.ClientImplCloser
+	infoHash string
+	onIOErr  func(infoHash string, err error, isWrite bool)
+
+	mu       sync.Mutex
+	torrents []*managedTorrent
+}
+
+func (s *managedStorage) Close() error {
+	return s.inner.Close()
+}
+
+func (s *managedStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, infoHash metainfo.Hash) (storage.TorrentImpl, error) {
+	mt := &managedTorrent{
+		openFn: func() (storage.TorrentImpl, error) {
+			return s.inner.OpenTorrent(ctx, info, infoHash)
+		},
+		infoHash: s.infoHash,
+		onIOErr:  s.onIOErr,
+	}
+	if err := mt.tryOpen(); err != nil {
+		mt.lastOpenErr = err
+	}
+	s.mu.Lock()
+	s.torrents = append(s.torrents, mt)
+	s.mu.Unlock()
+	return storage.TorrentImpl{
+		Piece:        mt.Piece,
+		Close:        mt.Close,
+		CloseWriters: mt.CloseWriters,
+	}, nil
+}
+
+func (s *managedStorage) ensureOpen() error {
+	s.mu.Lock()
+	list := append([]*managedTorrent(nil), s.torrents...)
+	s.mu.Unlock()
+	for _, mt := range list {
+		if err := mt.tryOpen(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type managedTorrent struct {
+	mu          sync.Mutex
+	openFn      func() (storage.TorrentImpl, error)
+	opened      bool
+	inner       storage.TorrentImpl
+	lastOpenErr error
+	infoHash    string
+	onIOErr     func(infoHash string, err error, isWrite bool)
+}
+
+func (mt *managedTorrent) tryOpen() error {
+	mt.mu.Lock()
+	defer mt.mu.Unlock()
+	if mt.opened {
+		return nil
+	}
+	ti, err := mt.openFn()
+	if err != nil {
+		mt.lastOpenErr = err
+		return err
+	}
+	mt.inner = ti
+	mt.opened = true
+	mt.lastOpenErr = nil
+	return nil
+}
+
+func (mt *managedTorrent) wrapPiece(p storage.PieceImpl) storage.PieceImpl {
+	mp := &managedPiece{
+		PieceImpl: p,
+		infoHash:  mt.infoHash,
+		onIOErr:   mt.onIOErr,
+	}
+	if _, ok := p.(io.WriterTo); ok {
+		return &managedPieceWriterTo{mp}
+	}
+	return mp
+}
+
+func (mt *managedTorrent) Piece(p metainfo.Piece) storage.PieceImpl {
+	mt.mu.Lock()
+	opened := mt.opened
+	ti := mt.inner
+	err := mt.lastOpenErr
+	mt.mu.Unlock()
+	if !opened || ti.Piece == nil {
+		if err == nil {
+			err = os.ErrNotExist
+		}
+		return &unopenedPiece{err: err, infoHash: mt.infoHash, onIOErr: mt.onIOErr}
+	}
+	return mt.wrapPiece(ti.Piece(p))
+}
+
+func (mt *managedTorrent) Close() error {
+	mt.mu.Lock()
+	opened := mt.opened
+	ti := mt.inner
+	mt.mu.Unlock()
+	if opened && ti.Close != nil {
+		return ti.Close()
+	}
+	return nil
+}
+
+func (mt *managedTorrent) CloseWriters() error {
+	mt.mu.Lock()
+	opened := mt.opened
+	ti := mt.inner
+	mt.mu.Unlock()
+	if opened && ti.CloseWriters != nil {
+		return ti.CloseWriters()
+	}
+	return nil
+}
+
+type managedPiece struct {
+	storage.PieceImpl
+	infoHash string
+	onIOErr  func(infoHash string, err error, isWrite bool)
+}
+
+func (mp *managedPiece) ReadAt(p []byte, off int64) (int, error) {
+	n, err := mp.PieceImpl.ReadAt(p, off)
+	if err != nil && !errors.Is(err, io.EOF) && mp.onIOErr != nil {
+		mp.onIOErr(mp.infoHash, err, false)
+	}
+	return n, err
+}
+
+func (mp *managedPiece) WriteAt(p []byte, off int64) (int, error) {
+	n, err := mp.PieceImpl.WriteAt(p, off)
+	if err != nil && mp.onIOErr != nil {
+		mp.onIOErr(mp.infoHash, err, true)
+	}
+	return n, err
+}
+
+type managedPieceWriterTo struct {
+	*managedPiece
+}
+
+func (mp *managedPieceWriterTo) WriteTo(w io.Writer) (int64, error) {
+	n, err := mp.PieceImpl.(io.WriterTo).WriteTo(w)
+	if err != nil && !errors.Is(err, io.EOF) && mp.onIOErr != nil {
+		mp.onIOErr(mp.infoHash, err, false)
+	}
+	return n, err
+}
+
+type unopenedPiece struct {
+	err      error
+	infoHash string
+	onIOErr  func(infoHash string, err error, isWrite bool)
+}
+
+func (u *unopenedPiece) ReadAt([]byte, int64) (int, error) {
+	if u.onIOErr != nil {
+		u.onIOErr(u.infoHash, u.err, false)
+	}
+	return 0, u.err
+}
+
+func (u *unopenedPiece) WriteAt([]byte, int64) (int, error) {
+	if u.onIOErr != nil {
+		u.onIOErr(u.infoHash, u.err, true)
+	}
+	return 0, u.err
+}
+
+func (u *unopenedPiece) MarkComplete() error            { return u.err }
+func (u *unopenedPiece) MarkNotComplete() error         { return nil }
+func (u *unopenedPiece) Completion() storage.Completion { return storage.Completion{} }
 
 // ActiveTickers returns the number of currently running ticker goroutines.
 func (m *Manager) ActiveTickers() int32 {
@@ -376,6 +584,10 @@ func (m *Manager) Close() error {
 		if e.cancelWatch != nil {
 			e.cancelWatch()
 			e.cancelWatch = nil
+		}
+		if e.cancelVerify != nil {
+			e.cancelVerify()
+			e.cancelVerify = nil
 		}
 	}
 	if err := m.saveStateLocked(); err != nil {
@@ -519,7 +731,7 @@ func (m *Manager) syncCompletionWatchersLocked() {
 	}
 
 	for _, e := range m.entries {
-		if e.t.Info() == nil || e.paused || e.wasCompleted {
+		if e.t.Info() == nil || e.paused || e.err != nil || e.verifying || e.wasCompleted {
 			if e.cancelWatch != nil {
 				e.cancelWatch()
 				e.cancelWatch = nil
@@ -545,7 +757,10 @@ func (m *Manager) syncCompletionWatchersLocked() {
 
 func (m *Manager) hasActiveTorrentsLocked() bool {
 	for _, e := range m.entries {
-		if e.paused {
+		if e.verifying {
+			return true
+		}
+		if e.paused || e.err != nil {
 			continue
 		}
 		if e.t.Info() == nil {
@@ -980,7 +1195,7 @@ func (m *Manager) AddMagnet(uri, savePath string, paused bool) (model.Torrent, e
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, nil, 0, 0, false, nil, time.Now().UTC(), true)
+	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, nil, 0, 0, false, nil, time.Now().UTC(), true, false)
 }
 
 // AddTorrentBytes adds a torrent from raw .torrent file bytes.
@@ -993,7 +1208,7 @@ func (m *Manager) AddTorrentBytes(data []byte, savePath string, paused bool) (mo
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	return m.addSpec(spec, "", data, savePath, paused, nil, nil, 0, 0, false, nil, time.Now().UTC(), true)
+	return m.addSpec(spec, "", data, savePath, paused, nil, nil, 0, 0, false, nil, time.Now().UTC(), true, false)
 }
 
 func (m *Manager) addSpec(
@@ -1010,29 +1225,36 @@ func (m *Manager) addSpec(
 	returnedAt *time.Time,
 	addedAt time.Time,
 	persist bool,
+	fromRestore bool,
 ) (model.Torrent, error) {
 	m.mu.Lock()
 	targetDir := savePath
 	if strings.TrimSpace(targetDir) == "" {
 		targetDir = m.defaultSavePath
 	}
+	volumesRoot := m.volumesRoot
 	m.mu.Unlock()
 
-	cleanedDir, err := validateAndEnsureDir(targetDir)
+	cleanedDir, pathErr, err := prepareTorrentSavePath(volumesRoot, targetDir, strings.TrimSpace(savePath) != "", fromRestore)
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: invalid savePath: %v", ErrBadRequest, err)
 	}
 
-	spec.Storage = m.storageFor(cleanedDir)
-	spec.DisallowDataDownload = paused
-	spec.DisallowDataUpload = paused
+	ih := strings.ToLower(spec.InfoHash.HexString())
+	managedStor := m.storageFor(ih, cleanedDir)
+	spec.Storage = managedStor
+	spec.DisallowDataDownload = paused || pathErr != nil
+	spec.DisallowDataUpload = paused || pathErr != nil
 
 	t, _, err := m.client.AddTorrentSpec(spec)
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("add torrent spec: %w", err)
 	}
 
-	ih := strings.ToLower(t.InfoHash().HexString())
+	ih = strings.ToLower(t.InfoHash().HexString())
+	t.SetOnWriteChunkError(func(writeErr error) {
+		m.handleStorageError(ih, writeErr, true)
+	})
 
 	m.mu.Lock()
 	if existing, ok := m.entries[ih]; ok {
@@ -1073,6 +1295,8 @@ func (m *Manager) addSpec(
 		baseSentBytes:     baseSentBytes,
 		returned:          returned,
 		returnedAt:        copyTimePtr(returnedAt),
+		err:               pathErr,
+		storageRef:        managedStor,
 		lastSampleAt:      time.Now(),
 		cancelWait:        cancelWait,
 	}
@@ -1257,7 +1481,7 @@ func applyFilePriorities(e *entry) {
 		return
 	}
 	files := e.t.Files()
-	if e.paused {
+	if e.paused || e.err != nil || e.verifying {
 		for _, f := range files {
 			f.SetPriority(torrent.PiecePriorityNone)
 		}
@@ -1334,6 +1558,38 @@ func (m *Manager) Resume(infoHash string) (model.Torrent, error) {
 	if !ok {
 		return model.Torrent{}, ErrNotFound
 	}
+	if e.verifying {
+		return m.buildAndTrackTorrentLocked(e, time.Now().UTC()), nil
+	}
+
+	if pathErr := checkSavePath(m.volumesRoot, e.savePath); pathErr != nil {
+		e.err = pathErr
+		e.downloadSpeed = 0
+		e.uploadSpeed = 0
+		e.t.DisallowDataDownload()
+		e.t.DisallowDataUpload()
+		applyFilePriorities(e)
+		res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
+		m.emitSnapshotIfSubscribedLocked()
+		m.syncCompletionWatchersLocked()
+		return res, nil
+	}
+	if e.storageRef != nil {
+		if openErr := e.storageRef.ensureOpen(); openErr != nil {
+			e.err = classifyStorageError(m.volumesRoot, e.savePath, openErr)
+			e.downloadSpeed = 0
+			e.uploadSpeed = 0
+			e.t.DisallowDataDownload()
+			e.t.DisallowDataUpload()
+			applyFilePriorities(e)
+			res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
+			m.emitSnapshotIfSubscribedLocked()
+			m.syncCompletionWatchersLocked()
+			return res, nil
+		}
+	}
+
+	e.err = nil
 	e.paused = false
 	e.t.AllowDataDownload()
 	e.t.AllowDataUpload()
@@ -1344,6 +1600,135 @@ func (m *Manager) Resume(infoHash string) (model.Torrent, error) {
 	m.emitSnapshotIfSubscribedLocked()
 	m.syncCompletionWatchersLocked()
 	return res, nil
+}
+
+// Verify re-hashes all pieces of a torrent in the background, reporting verifying status and progress.
+func (m *Manager) Verify(infoHash string) (model.Torrent, error) {
+	key := strings.ToLower(strings.TrimSpace(infoHash))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	e, ok := m.entries[key]
+	if !ok {
+		return model.Torrent{}, ErrNotFound
+	}
+	if e.t.Info() == nil {
+		return model.Torrent{}, ErrNoMetadata
+	}
+	if e.verifying {
+		return m.buildAndTrackTorrentLocked(e, time.Now().UTC()), nil
+	}
+
+	if pathErr := checkSavePath(m.volumesRoot, e.savePath); pathErr != nil {
+		e.err = pathErr
+		e.downloadSpeed = 0
+		e.uploadSpeed = 0
+		e.t.DisallowDataDownload()
+		e.t.DisallowDataUpload()
+		applyFilePriorities(e)
+		res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
+		m.emitSnapshotIfSubscribedLocked()
+		m.syncCompletionWatchersLocked()
+		return res, nil
+	}
+	if e.storageRef != nil {
+		if openErr := e.storageRef.ensureOpen(); openErr != nil {
+			e.err = classifyStorageError(m.volumesRoot, e.savePath, openErr)
+			e.downloadSpeed = 0
+			e.uploadSpeed = 0
+			e.t.DisallowDataDownload()
+			e.t.DisallowDataUpload()
+			applyFilePriorities(e)
+			res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
+			m.emitSnapshotIfSubscribedLocked()
+			m.syncCompletionWatchersLocked()
+			return res, nil
+		}
+	}
+
+	e.err = nil
+	e.verifying = true
+	e.verifyProgress = 0
+	e.downloadSpeed = 0
+	e.uploadSpeed = 0
+	e.t.DisallowDataDownload()
+	e.t.DisallowDataUpload()
+	applyFilePriorities(e)
+
+	verifyCtx, cancelVerify := context.WithCancel(m.ctx)
+	e.cancelVerify = cancelVerify
+
+	m.wg.Add(1)
+	go m.runVerify(verifyCtx, key, e.t)
+
+	res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
+	m.emitSnapshotIfSubscribedLocked()
+	m.syncCompletionWatchersLocked()
+	return res, nil
+}
+
+func (m *Manager) runVerify(ctx context.Context, infoHash string, t *torrent.Torrent) {
+	defer m.wg.Done()
+
+	numPieces := t.NumPieces()
+	var verifyErr error
+	lastEmit := time.Now()
+
+	for i := range numPieces {
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		if err := t.Piece(i).VerifyDataContext(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			verifyErr = err
+			break
+		}
+		m.mu.Lock()
+		e, exists := m.entries[infoHash]
+		if !exists || ctx.Err() != nil {
+			m.mu.Unlock()
+			return
+		}
+		e.verifyProgress = float64(i+1) / float64(numPieces)
+		if time.Since(lastEmit) >= 150*time.Millisecond {
+			lastEmit = time.Now()
+			m.emitSnapshotIfSubscribedLocked()
+		}
+		m.mu.Unlock()
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, exists := m.entries[infoHash]
+	if !exists || ctx.Err() != nil {
+		return
+	}
+	e.verifying = false
+	e.cancelVerify = nil
+
+	if verifyErr != nil {
+		e.err = classifyStorageError(m.volumesRoot, e.savePath, verifyErr)
+		e.t.DisallowDataDownload()
+		e.t.DisallowDataUpload()
+		applyFilePriorities(e)
+	} else if pathErr := checkSavePath(m.volumesRoot, e.savePath); pathErr != nil {
+		e.err = pathErr
+		e.t.DisallowDataDownload()
+		e.t.DisallowDataUpload()
+		applyFilePriorities(e)
+	} else {
+		e.verifyProgress = 0
+		e.wasCompleted = isEntryCompleted(e)
+		if !e.paused {
+			e.t.AllowDataDownload()
+			e.t.AllowDataUpload()
+			applyFilePriorities(e)
+		}
+	}
+	m.emitSnapshotIfSubscribedLocked()
+	m.syncCompletionWatchersLocked()
 }
 
 // UpdateFiles updates file selection inside a torrent.
@@ -1418,6 +1803,10 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 	if e.cancelWatch != nil {
 		e.cancelWatch()
 		e.cancelWatch = nil
+	}
+	if e.cancelVerify != nil {
+		e.cancelVerify()
+		e.cancelVerify = nil
 	}
 
 	var bestName string
@@ -1537,6 +1926,11 @@ func buildTorrentModel(e *entry) model.Torrent {
 
 	var status model.TorrentStatus
 	switch {
+	case e.verifying:
+		status = model.StatusVerifying
+		progress = e.verifyProgress
+	case e.err != nil:
+		status = model.StatusError
 	case e.paused:
 		status = model.StatusPaused
 	case !hasMetadata:
@@ -1548,7 +1942,7 @@ func buildTorrentModel(e *entry) model.Torrent {
 	}
 
 	var eta *int64
-	if !e.paused && hasMetadata && !isCompleted && e.downloadSpeed > 0 && totalBytes > downloadedBytes {
+	if !e.paused && !e.verifying && e.err == nil && hasMetadata && !isCompleted && e.downloadSpeed > 0 && totalBytes > downloadedBytes {
 		remaining := totalBytes - downloadedBytes
 		secs := remaining / e.downloadSpeed
 		eta = &secs
@@ -1556,7 +1950,7 @@ func buildTorrentModel(e *entry) model.Torrent {
 
 	downSpeed := e.downloadSpeed
 	upSpeed := e.uploadSpeed
-	if e.paused {
+	if e.paused || e.verifying || e.err != nil {
 		downSpeed = 0
 		upSpeed = 0
 	}
@@ -1569,10 +1963,17 @@ func buildTorrentModel(e *entry) model.Torrent {
 		returnedAt = &s
 	}
 
+	var errCopy *model.TorrentError
+	if e.err != nil {
+		cp := *e.err
+		errCopy = &cp
+	}
+
 	return model.Torrent{
 		InfoHash:        e.infoHash,
 		Name:            name,
 		Status:          status,
+		Error:           errCopy,
 		IsCompleted:     isCompleted,
 		Progress:        progress,
 		TotalBytes:      totalBytes,
@@ -1782,8 +2183,8 @@ func (m *Manager) loadState() error {
 	}
 	m.applyRateLimitersLocked()
 	if state.DefaultSavePath != "" {
-		if cleaned, err := validateAndEnsureDir(state.DefaultSavePath); err == nil {
-			m.defaultSavePath = cleaned
+		if abs, err := filepath.Abs(strings.TrimSpace(state.DefaultSavePath)); err == nil {
+			m.defaultSavePath = filepath.Clean(abs)
 		}
 	}
 	m.mu.Unlock()
@@ -1843,8 +2244,149 @@ func (m *Manager) restoreTorrent(pt model.PersistedTorrent) error {
 		pt.ReturnedAt,
 		addedAt,
 		false,
+		true,
 	)
 	return err
+}
+
+func (m *Manager) handleStorageError(infoHash string, storageErr error, isWrite bool) {
+	if storageErr == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.entries[infoHash]
+	if !ok || e.paused || e.verifying {
+		return
+	}
+	if !isWrite && checkSavePath(m.volumesRoot, e.savePath) == nil {
+		// Individual missing files during read/verify are handled by piece verification,
+		// not as a missing destination folder error.
+		return
+	}
+	if e.err != nil {
+		return
+	}
+	e.err = classifyStorageError(m.volumesRoot, e.savePath, storageErr)
+	e.downloadSpeed = 0
+	e.uploadSpeed = 0
+	e.t.DisallowDataDownload()
+	e.t.DisallowDataUpload()
+	applyFilePriorities(e)
+	m.emitSnapshotIfSubscribedLocked()
+	m.syncCompletionWatchersLocked()
+}
+
+func prepareTorrentSavePath(volumesRoot, targetDir string, customPath, fromRestore bool) (string, *model.TorrentError, error) {
+	trimmed := strings.TrimSpace(targetDir)
+	if trimmed == "" {
+		return "", nil, errors.New("path cannot be empty")
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return "", nil, err
+	}
+	cleaned := filepath.Clean(abs)
+	if fromRestore {
+		return cleaned, checkSavePath(volumesRoot, cleaned), nil
+	}
+	if volErr := checkVolumePath(volumesRoot, cleaned); volErr != nil {
+		return cleaned, volErr, nil
+	}
+	if !customPath {
+		return cleaned, checkSavePath(volumesRoot, cleaned), nil
+	}
+	info, statErr := os.Stat(cleaned)
+	if statErr == nil {
+		if !info.IsDir() {
+			return "", nil, errors.New("path is not a directory")
+		}
+		return cleaned, nil, nil
+	}
+	if !os.IsNotExist(statErr) {
+		return "", nil, statErr
+	}
+	parent := filepath.Dir(cleaned)
+	if pInfo, pErr := os.Stat(parent); pErr == nil && pInfo.IsDir() {
+		if mkErr := os.MkdirAll(cleaned, 0o755); mkErr != nil {
+			return "", nil, mkErr
+		}
+		return cleaned, nil, nil
+	}
+	return cleaned, &model.TorrentError{
+		Code:    model.TorrentErrorMissingFolder,
+		Message: "A pasta de destino deste torrent não foi encontrada.",
+	}, nil
+}
+
+func checkVolumePath(volumesRoot, savePath string) *model.TorrentError {
+	cleanRoot := filepath.Clean(volumesRoot)
+	cleanPath := filepath.Clean(savePath)
+	rel, err := filepath.Rel(cleanRoot, cleanPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil
+	}
+	volName := rel
+	if idx := strings.IndexRune(rel, filepath.Separator); idx >= 0 {
+		volName = rel[:idx]
+	}
+	volPath := filepath.Join(cleanRoot, volName)
+	info, statErr := os.Stat(volPath)
+	if statErr != nil || !info.IsDir() {
+		return &model.TorrentError{
+			Code:    model.TorrentErrorVolumeOffline,
+			Message: "O disco externo configurado para este torrent está desconectado.",
+		}
+	}
+	return nil
+}
+
+func checkSavePath(volumesRoot, savePath string) *model.TorrentError {
+	if volErr := checkVolumePath(volumesRoot, savePath); volErr != nil {
+		return volErr
+	}
+	info, err := os.Stat(filepath.Clean(savePath))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &model.TorrentError{
+				Code:    model.TorrentErrorMissingFolder,
+				Message: "A pasta de destino deste torrent não foi encontrada.",
+			}
+		}
+		return &model.TorrentError{
+			Code:    model.TorrentErrorOther,
+			Message: fmt.Sprintf("Não foi possível acessar a pasta de destino: %v", err),
+		}
+	}
+	if !info.IsDir() {
+		return &model.TorrentError{
+			Code:    model.TorrentErrorMissingFolder,
+			Message: "A pasta de destino configurada não é uma pasta válida.",
+		}
+	}
+	return nil
+}
+
+func classifyStorageError(volumesRoot, savePath string, err error) *model.TorrentError {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return &model.TorrentError{
+			Code:    model.TorrentErrorDiskFull,
+			Message: "Sem espaço livre no disco de destino.",
+		}
+	}
+	if pathErr := checkSavePath(volumesRoot, savePath); pathErr != nil {
+		return pathErr
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOENT) {
+		return &model.TorrentError{
+			Code:    model.TorrentErrorMissingFolder,
+			Message: "A pasta de destino deste torrent não foi encontrada.",
+		}
+	}
+	return &model.TorrentError{
+		Code:    model.TorrentErrorOther,
+		Message: fmt.Sprintf("Erro ao gravar ou ler os arquivos do torrent: %v", err),
+	}
 }
 
 func copyPriorityMap(src map[int]model.FilePriority) map[int]model.FilePriority {

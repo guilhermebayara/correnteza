@@ -2,10 +2,12 @@ package manager_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -16,6 +18,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -389,6 +393,24 @@ func TestPersistListenPort(t *testing.T) {
 	}
 	if persisted.ListenPort != port1 {
 		t.Fatalf("state.json listenPort=%d, want %d", persisted.ListenPort, port1)
+	}
+
+	// Wait briefly for OS socket teardown before reopening mgr2 on port1.
+	reopenDeadline := time.Now().Add(2 * time.Second)
+	for {
+		ln, lErr := net.Listen("tcp", fmt.Sprintf(":%d", port1))
+		if lErr == nil {
+			_ = ln.Close()
+			pc, pErr := net.ListenPacket("udp", fmt.Sprintf(":%d", port1))
+			if pErr == nil {
+				_ = pc.Close()
+				break
+			}
+		}
+		if time.Now().After(reopenDeadline) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 
 	// 2. Second launch reuses the exact same port
@@ -1242,5 +1264,274 @@ func TestFilePriorityPersistsAndUnselectedNeverDownloads(t *testing.T) {
 	}
 	if final.Files[1].CompletedBytes != 0 {
 		t.Fatalf("expected unselected file 1 (with priority=high) to remain 0 bytes, got %d", final.Files[1].CompletedBytes)
+	}
+}
+
+type errInjectStorage struct {
+	storage.ClientImplCloser
+	writeErr atomic.Pointer[error]
+}
+
+func (s *errInjectStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, infoHash metainfo.Hash) (storage.TorrentImpl, error) {
+	ti, err := s.ClientImplCloser.OpenTorrent(ctx, info, infoHash)
+	if err != nil {
+		return ti, err
+	}
+	origPiece := ti.Piece
+	ti.Piece = func(p metainfo.Piece) storage.PieceImpl {
+		return &errInjectPiece{PieceImpl: origPiece(p), parent: s}
+	}
+	return ti, nil
+}
+
+type errInjectPiece struct {
+	storage.PieceImpl
+	parent *errInjectStorage
+}
+
+func (p *errInjectPiece) WriteAt(b []byte, off int64) (int, error) {
+	if ep := p.parent.writeErr.Load(); ep != nil && *ep != nil {
+		return 0, *ep
+	}
+	return p.PieceImpl.WriteAt(b, off)
+}
+
+func TestErrorCodesAndRecoveryOnResume(t *testing.T) {
+	payload := make([]byte, 32*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	_, _, raw := startLocalSeeder(t, "errcodes.bin", payload)
+	logger := log.New(io.Discard, "", 0)
+
+	// 1. missing_folder on reopen + recovery on Resume.
+	dataMissing := t.TempDir()
+	saveMissing := filepath.Join(t.TempDir(), "folder-to-delete")
+	if err := os.MkdirAll(saveMissing, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	m1, err := manager.NewWithOptions(dataMissing, manager.Options{DefaultSavePath: saveMissing}, logger)
+	if err != nil {
+		t.Fatalf("m1: %v", err)
+	}
+	added1, err := m1.AddTorrentBytes(raw, saveMissing, true)
+	if err != nil {
+		m1.Close()
+		t.Fatalf("AddTorrentBytes missing: %v", err)
+	}
+	_ = m1.Close()
+	if err := os.RemoveAll(saveMissing); err != nil {
+		t.Fatalf("RemoveAll saveMissing: %v", err)
+	}
+	m2, err := manager.NewWithOptions(dataMissing, manager.Options{DefaultSavePath: t.TempDir()}, logger)
+	if err != nil {
+		t.Fatalf("m2: %v", err)
+	}
+	gotMissing, err := m2.GetTorrent(added1.InfoHash)
+	if err != nil {
+		m2.Close()
+		t.Fatalf("GetTorrent missing: %v", err)
+	}
+	if gotMissing.Status != model.StatusError || gotMissing.Error == nil || gotMissing.Error.Code != model.TorrentErrorMissingFolder {
+		m2.Close()
+		t.Fatalf("expected missing_folder error, got status=%s err=%+v", gotMissing.Status, gotMissing.Error)
+	}
+	// Calling Resume while still missing keeps error.
+	stillErr, _ := m2.Resume(added1.InfoHash)
+	if stillErr.Status != model.StatusError {
+		m2.Close()
+		t.Fatalf("expected error to persist while folder still missing, got %s", stillErr.Status)
+	}
+	// Restore folder and Resume -> exits error.
+	if err := os.MkdirAll(saveMissing, 0o755); err != nil {
+		m2.Close()
+		t.Fatalf("recreate saveMissing: %v", err)
+	}
+	recovered, err := m2.Resume(added1.InfoHash)
+	if err != nil {
+		m2.Close()
+		t.Fatalf("Resume recovered: %v", err)
+	}
+	if recovered.Status == model.StatusError || recovered.Error != nil {
+		m2.Close()
+		t.Fatalf("expected error cleared after Resume, got status=%s err=%+v", recovered.Status, recovered.Error)
+	}
+	_ = m2.Close()
+
+	// 2. volume_offline on reopen + recovery on Resume.
+	volRoot := t.TempDir()
+	volDir := filepath.Join(volRoot, "ExtDisk")
+	volSave := filepath.Join(volDir, "Torrents")
+	if err := os.MkdirAll(volSave, 0o755); err != nil {
+		t.Fatalf("mkdir volSave: %v", err)
+	}
+	dataVol := t.TempDir()
+	v1, err := manager.NewWithOptions(dataVol, manager.Options{
+		DefaultSavePath: t.TempDir(),
+		VolumesRoot:     volRoot,
+	}, logger)
+	if err != nil {
+		t.Fatalf("v1: %v", err)
+	}
+	addedVol, err := v1.AddTorrentBytes(raw, volSave, true)
+	if err != nil {
+		v1.Close()
+		t.Fatalf("AddTorrentBytes vol: %v", err)
+	}
+	_ = v1.Close()
+	if err := os.RemoveAll(volDir); err != nil {
+		t.Fatalf("RemoveAll volDir: %v", err)
+	}
+	v2, err := manager.NewWithOptions(dataVol, manager.Options{
+		DefaultSavePath: t.TempDir(),
+		VolumesRoot:     volRoot,
+	}, logger)
+	if err != nil {
+		t.Fatalf("v2: %v", err)
+	}
+	gotVol, _ := v2.GetTorrent(addedVol.InfoHash)
+	if gotVol.Status != model.StatusError || gotVol.Error == nil || gotVol.Error.Code != model.TorrentErrorVolumeOffline {
+		v2.Close()
+		t.Fatalf("expected volume_offline error, got status=%s err=%+v", gotVol.Status, gotVol.Error)
+	}
+	if err := os.MkdirAll(volSave, 0o755); err != nil {
+		v2.Close()
+		t.Fatalf("recreate volSave: %v", err)
+	}
+	recVol, _ := v2.Resume(addedVol.InfoHash)
+	if recVol.Status == model.StatusError || recVol.Error != nil {
+		v2.Close()
+		t.Fatalf("expected volume_offline cleared after Resume, got status=%s err=%+v", recVol.Status, recVol.Error)
+	}
+	_ = v2.Close()
+
+	// 3. disk_full via WriteChunk error callback, then clear and recover on Resume.
+	var injDisk *errInjectStorage
+	mDisk, err := manager.NewWithOptions(t.TempDir(), manager.Options{
+		DefaultSavePath: t.TempDir(),
+		WrapStorage: func(inner storage.ClientImplCloser) storage.ClientImplCloser {
+			injDisk = &errInjectStorage{ClientImplCloser: inner}
+			var e error = syscall.ENOSPC
+			injDisk.writeErr.Store(&e)
+			return injDisk
+		},
+	}, logger)
+	if err != nil {
+		t.Fatalf("mDisk: %v", err)
+	}
+	defer mDisk.Close()
+
+	addedDisk, err := mDisk.AddTorrentBytes(raw, "", false)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes disk_full: %v", err)
+	}
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mDisk.GetTorrent(addedDisk.InfoHash)
+		return err == nil && got.Status == model.StatusError && got.Error != nil && got.Error.Code == model.TorrentErrorDiskFull
+	}) {
+		got, _ := mDisk.GetTorrent(addedDisk.InfoHash)
+		t.Fatalf("expected disk_full error, got status=%s err=%+v", got.Status, got.Error)
+	}
+	injDisk.writeErr.Store(nil)
+	if _, err := mDisk.Resume(addedDisk.InfoHash); err != nil {
+		t.Fatalf("Resume after disk_full: %v", err)
+	}
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mDisk.GetTorrent(addedDisk.InfoHash)
+		return err == nil && got.IsCompleted && got.Error == nil
+	}) {
+		got, _ := mDisk.GetTorrent(addedDisk.InfoHash)
+		t.Fatalf("expected download completion after clearing disk_full, got=%+v", got)
+	}
+
+	// 4. other error via WriteChunk error callback.
+	mOther, err := manager.NewWithOptions(t.TempDir(), manager.Options{
+		DefaultSavePath: t.TempDir(),
+		WrapStorage: func(inner storage.ClientImplCloser) storage.ClientImplCloser {
+			inj := &errInjectStorage{ClientImplCloser: inner}
+			e := errors.New("simulated io failure")
+			inj.writeErr.Store(&e)
+			return inj
+		},
+	}, logger)
+	if err != nil {
+		t.Fatalf("mOther: %v", err)
+	}
+	defer mOther.Close()
+
+	addedOther, err := mOther.AddTorrentBytes(raw, "", false)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes other: %v", err)
+	}
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mOther.GetTorrent(addedOther.InfoHash)
+		return err == nil && got.Status == model.StatusError && got.Error != nil && got.Error.Code == model.TorrentErrorOther
+	}) {
+		got, _ := mOther.GetTorrent(addedOther.InfoHash)
+		t.Fatalf("expected other error, got status=%s err=%+v", got.Status, got.Error)
+	}
+}
+
+func TestVerifyTransitionsAndDetectsCorruption(t *testing.T) {
+	payload := make([]byte, 512*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	seederClient, _, raw := startLocalSeeder(t, "verify.bin", payload)
+
+	saveDir := t.TempDir()
+	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  20 * time.Millisecond,
+	}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+	defer mgr.Close()
+
+	added, err := mgr.AddTorrentBytes(raw, saveDir, false)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mgr.GetTorrent(added.InfoHash)
+		return err == nil && got.IsCompleted && got.Status == model.StatusSeeding
+	}) {
+		t.Fatal("timed out waiting for download completion")
+	}
+
+	// Verify while seeding: immediately returns verifying status, then returns to seeding.
+	verifyingRes, err := mgr.Verify(added.InfoHash)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if verifyingRes.Status != model.StatusVerifying {
+		t.Fatalf("expected status verifying immediately, got %s", verifyingRes.Status)
+	}
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mgr.GetTorrent(added.InfoHash)
+		return err == nil && got.Status == model.StatusSeeding && got.IsCompleted
+	}) {
+		got, _ := mgr.GetTorrent(added.InfoHash)
+		t.Fatalf("expected return to seeding after verify, got status=%s", got.Status)
+	}
+
+	// Stop seeder and corrupt downloaded file on disk; verify must detect missing/bad pieces and enter downloading.
+	seederClient.Close()
+	targetFile := filepath.Join(saveDir, "verify.bin")
+	_ = os.Chmod(targetFile, 0o644)
+	corrupted := make([]byte, len(payload))
+	if err := os.WriteFile(targetFile, corrupted, 0o644); err != nil {
+		t.Fatalf("WriteFile corrupt: %v", err)
+	}
+	if _, err := mgr.Verify(added.InfoHash); err != nil {
+		t.Fatalf("Verify after corruption: %v", err)
+	}
+	if !waitUntil(t, 15*time.Second, func() bool {
+		got, err := mgr.GetTorrent(added.InfoHash)
+		return err == nil && got.Status == model.StatusDownloading && !got.IsCompleted
+	}) {
+		got, _ := mgr.GetTorrent(added.InfoHash)
+		t.Fatalf("expected status downloading and isCompleted=false after verifying corrupted file, got status=%s completed=%v", got.Status, got.IsCompleted)
 	}
 }

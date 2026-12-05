@@ -18,8 +18,25 @@ const (
 	StatusDownloading TorrentStatus = "downloading"
 	StatusSeeding     TorrentStatus = "seeding"
 	StatusPaused      TorrentStatus = "paused"
+	StatusVerifying   TorrentStatus = "verifying"
 	StatusError       TorrentStatus = "error"
 )
+
+// TorrentErrorCode enumerates stable machine-readable torrent error codes.
+type TorrentErrorCode string
+
+const (
+	TorrentErrorMissingFolder TorrentErrorCode = "missing_folder"
+	TorrentErrorVolumeOffline TorrentErrorCode = "volume_offline"
+	TorrentErrorDiskFull      TorrentErrorCode = "disk_full"
+	TorrentErrorOther         TorrentErrorCode = "other"
+)
+
+// TorrentError describes an actionable storage or runtime error for a torrent.
+type TorrentError struct {
+	Code    TorrentErrorCode `json:"code"`
+	Message string           `json:"message"`
+}
 
 // FilePriority enumerates per-file download priority values.
 type FilePriority string
@@ -45,6 +62,7 @@ type Torrent struct {
 	InfoHash        string        `json:"infoHash"`
 	Name            string        `json:"name"`
 	Status          TorrentStatus `json:"status"`
+	Error           *TorrentError `json:"error"`
 	IsCompleted     bool          `json:"isCompleted"`
 	Progress        float64       `json:"progress"`
 	TotalBytes      int64         `json:"totalBytes"`

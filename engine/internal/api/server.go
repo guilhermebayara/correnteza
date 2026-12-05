@@ -42,6 +42,7 @@ func NewHandler(mgr *manager.Manager, token string, logger *log.Logger) http.Han
 	mux.HandleFunc("POST /api/v1/torrents/file", s.handleAddFile)
 	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/pause", s.handlePause)
 	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/resume", s.handleResume)
+	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/verify", s.handleVerify)
 	mux.HandleFunc("PUT /api/v1/torrents/{infoHash}/files", s.handleUpdateFiles)
 	mux.HandleFunc("DELETE /api/v1/torrents/{infoHash}", s.handleDeleteTorrent)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
@@ -174,6 +175,16 @@ func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	ih := r.PathValue("infoHash")
 	t, err := s.mgr.Resume(ih)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
+	ih := r.PathValue("infoHash")
+	t, err := s.mgr.Verify(ih)
 	if err != nil {
 		writeManagerError(w, err)
 		return

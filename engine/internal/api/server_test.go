@@ -358,6 +358,24 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 		t.Fatalf("resume status=%d", respResume.StatusCode)
 	}
 
+	// Verify endpoint
+	respVerify := authedRequest(t, http.MethodPost, ts2.URL+"/api/v1/torrents/"+added.InfoHash+"/verify", nil, "")
+	if respVerify.StatusCode != http.StatusOK {
+		respVerify.Body.Close()
+		t.Fatalf("verify status=%d", respVerify.StatusCode)
+	}
+	var verifying model.Torrent
+	_ = json.NewDecoder(respVerify.Body).Decode(&verifying)
+	respVerify.Body.Close()
+	if verifying.Status != model.StatusVerifying {
+		t.Fatalf("expected status verifying from POST /verify, got %q", verifying.Status)
+	}
+	respVerifyMissing := authedRequest(t, http.MethodPost, ts2.URL+"/api/v1/torrents/deadbeefdeadbeefdeadbeefdeadbeefdeadbeef/verify", nil, "")
+	respVerifyMissing.Body.Close()
+	if respVerifyMissing.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown verify, got %d", respVerifyMissing.StatusCode)
+	}
+
 	// Create dummy downloaded folder and delete with deleteFiles=true
 	dummyDir := filepath.Join(saveDir, "test-bundle")
 	if err := os.MkdirAll(dummyDir, 0o755); err != nil {
