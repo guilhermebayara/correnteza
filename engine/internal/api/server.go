@@ -227,42 +227,29 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if mode == "lifecycle" {
 		ch, unsub := s.mgr.SubscribeLifecycle()
 		defer unsub()
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case evt, open := <-ch:
-				if !open {
-					return
-				}
-				payload, err := json.Marshal(evt)
-				if err != nil {
-					continue
-				}
-				if _, err := fmt.Fprintf(w, "event: completed\ndata: %s\n\n", payload); err != nil {
-					return
-				}
-				flusher.Flush()
-			}
-		}
+		streamSSE(w, flusher, r, ch)
+		return
 	}
 
 	ch, unsub := s.mgr.Subscribe()
 	defer unsub()
+	streamSSE(w, flusher, r, ch)
+}
 
+func streamSSE(w http.ResponseWriter, flusher http.Flusher, r *http.Request, ch <-chan model.SSEEvent) {
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case snap, open := <-ch:
+		case evt, open := <-ch:
 			if !open {
 				return
 			}
-			payload, err := json.Marshal(snap)
+			payload, err := json.Marshal(evt.Data)
 			if err != nil {
 				continue
 			}
-			if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", payload); err != nil {
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evt.Name, payload); err != nil {
 				return
 			}
 			flusher.Flush()

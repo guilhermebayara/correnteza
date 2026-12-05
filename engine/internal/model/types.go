@@ -38,6 +38,8 @@ type Torrent struct {
 	ReceivedBytes   int64         `json:"receivedBytes"`
 	SentBytes       int64         `json:"sentBytes"`
 	Ratio           float64       `json:"ratio"`
+	Returned        bool          `json:"returned"`
+	ReturnedAt      *string       `json:"returnedAt"`
 	DownloadSpeed   int64         `json:"downloadSpeed"`
 	UploadSpeed     int64         `json:"uploadSpeed"`
 	ETASeconds      *int64        `json:"etaSeconds"`
@@ -63,6 +65,18 @@ type SnapshotEvent struct {
 type CompletedEvent struct {
 	InfoHash string `json:"infoHash"`
 	Name     string `json:"name"`
+}
+
+// ReturnedEvent is emitted over SSE in both modes when a torrent reaches ratio 1.0.
+type ReturnedEvent struct {
+	InfoHash string `json:"infoHash"`
+	Name     string `json:"name"`
+}
+
+// SSEEvent represents a named Server-Sent Event payload.
+type SSEEvent struct {
+	Name string
+	Data any
 }
 
 // HealthResponse is returned by GET /api/v1/health.
@@ -130,6 +144,8 @@ type PersistedTorrent struct {
 	SelectedFiles  map[int]bool `json:"selectedFiles,omitempty"`
 	ReceivedBytes  int64        `json:"receivedBytes,omitempty"`
 	SentBytes      int64        `json:"sentBytes,omitempty"`
+	Returned       bool         `json:"returned,omitempty"`
+	ReturnedAt     *time.Time   `json:"returnedAt,omitempty"`
 }
 
 // PersistedState is the root JSON schema for <data-dir>/state.json.

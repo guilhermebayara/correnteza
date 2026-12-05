@@ -61,6 +61,8 @@ type entry struct {
 
 	baseReceivedBytes int64
 	baseSentBytes     int64
+	returned          bool
+	returnedAt        *time.Time
 
 	lastReadBytes    int64
 	lastWrittenBytes int64
@@ -109,8 +111,8 @@ type Manager struct {
 	activeWatchers       atomic.Int32
 
 	sseMu                sync.Mutex
-	fullSubscribers      map[chan model.SnapshotEvent]struct{}
-	lifecycleSubscribers map[chan model.CompletedEvent]struct{}
+	fullSubscribers      map[chan model.SSEEvent]struct{}
+	lifecycleSubscribers map[chan model.SSEEvent]struct{}
 	sseStopped           bool
 
 	ctx    context.Context
@@ -175,8 +177,8 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		counterFlushInterval: flushInterval,
 		lastCounterSaveAt:    time.Now(),
 		tickerInterval:       interval,
-		fullSubscribers:      make(map[chan model.SnapshotEvent]struct{}),
-		lifecycleSubscribers: make(map[chan model.CompletedEvent]struct{}),
+		fullSubscribers:      make(map[chan model.SSEEvent]struct{}),
+		lifecycleSubscribers: make(map[chan model.SSEEvent]struct{}),
 		ctx:                  ctx,
 		cancel:               cancel,
 	}
@@ -389,9 +391,10 @@ func (m *Manager) StopSSE() {
 	m.mu.Unlock()
 }
 
-// Subscribe returns a full snapshot channel and an unsubscribe cleanup function.
-func (m *Manager) Subscribe() (<-chan model.SnapshotEvent, func()) {
-	ch := make(chan model.SnapshotEvent, 4)
+// Subscribe returns a full event stream channel (snapshot and returned events)
+// and an unsubscribe cleanup function.
+func (m *Manager) Subscribe() (<-chan model.SSEEvent, func()) {
+	ch := make(chan model.SSEEvent, 8)
 	m.sseMu.Lock()
 	if m.sseStopped {
 		m.sseMu.Unlock()
@@ -407,7 +410,7 @@ func (m *Manager) Subscribe() (<-chan model.SnapshotEvent, func()) {
 	m.mu.Unlock()
 
 	select {
-	case ch <- snap:
+	case ch <- model.SSEEvent{Name: "snapshot", Data: snap}:
 	default:
 	}
 
@@ -425,9 +428,10 @@ func (m *Manager) Subscribe() (<-chan model.SnapshotEvent, func()) {
 	}
 }
 
-// SubscribeLifecycle returns a completion-only event channel for closed-window notifications.
-func (m *Manager) SubscribeLifecycle() (<-chan model.CompletedEvent, func()) {
-	ch := make(chan model.CompletedEvent, 8)
+// SubscribeLifecycle returns a lifecycle event channel (completed and returned events)
+// for closed-window notifications.
+func (m *Manager) SubscribeLifecycle() (<-chan model.SSEEvent, func()) {
+	ch := make(chan model.SSEEvent, 8)
 	m.sseMu.Lock()
 	if m.sseStopped {
 		m.sseMu.Unlock()
@@ -614,6 +618,7 @@ func (m *Manager) tickerLoop(ctx context.Context) {
 }
 
 func (m *Manager) broadcastSnapshot(snap model.SnapshotEvent) {
+	evt := model.SSEEvent{Name: "snapshot", Data: snap}
 	m.sseMu.Lock()
 	defer m.sseMu.Unlock()
 	if m.sseStopped {
@@ -621,7 +626,7 @@ func (m *Manager) broadcastSnapshot(snap model.SnapshotEvent) {
 	}
 	for ch := range m.fullSubscribers {
 		select {
-		case ch <- snap:
+		case ch <- evt:
 		default:
 			// Drop stale frame if slow consumer hasn't drained buffer.
 		}
@@ -629,6 +634,7 @@ func (m *Manager) broadcastSnapshot(snap model.SnapshotEvent) {
 }
 
 func (m *Manager) broadcastCompleted(evt model.CompletedEvent) {
+	sseEvt := model.SSEEvent{Name: "completed", Data: evt}
 	m.sseMu.Lock()
 	defer m.sseMu.Unlock()
 	if m.sseStopped {
@@ -636,7 +642,28 @@ func (m *Manager) broadcastCompleted(evt model.CompletedEvent) {
 	}
 	for ch := range m.lifecycleSubscribers {
 		select {
-		case ch <- evt:
+		case ch <- sseEvt:
+		default:
+		}
+	}
+}
+
+func (m *Manager) broadcastReturned(evt model.ReturnedEvent) {
+	sseEvt := model.SSEEvent{Name: "returned", Data: evt}
+	m.sseMu.Lock()
+	defer m.sseMu.Unlock()
+	if m.sseStopped {
+		return
+	}
+	for ch := range m.fullSubscribers {
+		select {
+		case ch <- sseEvt:
+		default:
+		}
+	}
+	for ch := range m.lifecycleSubscribers {
+		select {
+		case ch <- sseEvt:
 		default:
 		}
 	}
@@ -794,8 +821,9 @@ func (m *Manager) listLocked() []model.Torrent {
 		return entries[i].addedAt.Before(entries[j].addedAt)
 	})
 	out := make([]model.Torrent, 0, len(entries))
+	now := time.Now().UTC()
 	for _, e := range entries {
-		out = append(out, buildTorrentModel(e))
+		out = append(out, m.buildAndTrackTorrentLocked(e, now))
 	}
 	return out
 }
@@ -809,7 +837,7 @@ func (m *Manager) GetTorrent(infoHash string) (model.Torrent, error) {
 	if !ok {
 		return model.Torrent{}, ErrNotFound
 	}
-	return buildTorrentModel(e), nil
+	return m.buildAndTrackTorrentLocked(e, time.Now().UTC()), nil
 }
 
 // AddMagnet adds a torrent from a magnet URI.
@@ -822,7 +850,7 @@ func (m *Manager) AddMagnet(uri, savePath string, paused bool) (model.Torrent, e
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, 0, 0, time.Now().UTC(), true)
+	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, 0, 0, false, nil, time.Now().UTC(), true)
 }
 
 // AddTorrentBytes adds a torrent from raw .torrent file bytes.
@@ -835,7 +863,7 @@ func (m *Manager) AddTorrentBytes(data []byte, savePath string, paused bool) (mo
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	return m.addSpec(spec, "", data, savePath, paused, nil, 0, 0, time.Now().UTC(), true)
+	return m.addSpec(spec, "", data, savePath, paused, nil, 0, 0, false, nil, time.Now().UTC(), true)
 }
 
 func (m *Manager) addSpec(
@@ -847,6 +875,8 @@ func (m *Manager) addSpec(
 	selectedFiles map[int]bool,
 	baseReceivedBytes int64,
 	baseSentBytes int64,
+	returned bool,
+	returnedAt *time.Time,
 	addedAt time.Time,
 	persist bool,
 ) (model.Torrent, error) {
@@ -909,6 +939,8 @@ func (m *Manager) addSpec(
 		selectedFiles:     copySelectedMap(selectedFiles),
 		baseReceivedBytes: baseReceivedBytes,
 		baseSentBytes:     baseSentBytes,
+		returned:          returned,
+		returnedAt:        copyTimePtr(returnedAt),
 		lastSampleAt:      time.Now(),
 		cancelWait:        cancelWait,
 	}
@@ -1129,7 +1161,7 @@ func (m *Manager) Pause(infoHash string) (model.Torrent, error) {
 	applyFilePriorities(e)
 
 	m.scheduleSaveLocked()
-	res := buildTorrentModel(e)
+	res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
 	m.emitSnapshotIfSubscribedLocked()
 	m.syncCompletionWatchersLocked()
 	return res, nil
@@ -1151,7 +1183,7 @@ func (m *Manager) Resume(infoHash string) (model.Torrent, error) {
 	applyFilePriorities(e)
 
 	m.scheduleSaveLocked()
-	res := buildTorrentModel(e)
+	res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
 	m.emitSnapshotIfSubscribedLocked()
 	m.syncCompletionWatchersLocked()
 	return res, nil
@@ -1187,7 +1219,7 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 	}
 	applyFilePriorities(e)
 
-	res := buildTorrentModel(e)
+	res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
 	if !res.IsCompleted {
 		e.wasCompleted = false
 	}
@@ -1355,6 +1387,11 @@ func buildTorrentModel(e *entry) model.Torrent {
 
 	receivedBytes, sentBytes := entryTransferTotals(e, stats)
 	ratio := computeTorrentRatio(sentBytes, receivedBytes, downloadedBytes)
+	var returnedAt *string
+	if e.returnedAt != nil {
+		s := e.returnedAt.UTC().Format(time.RFC3339)
+		returnedAt = &s
+	}
 
 	return model.Torrent{
 		InfoHash:        e.infoHash,
@@ -1367,6 +1404,8 @@ func buildTorrentModel(e *entry) model.Torrent {
 		ReceivedBytes:   receivedBytes,
 		SentBytes:       sentBytes,
 		Ratio:           ratio,
+		Returned:        e.returned,
+		ReturnedAt:      returnedAt,
 		DownloadSpeed:   downSpeed,
 		UploadSpeed:     upSpeed,
 		ETASeconds:      eta,
@@ -1414,6 +1453,24 @@ func (m *Manager) scheduleSaveLocked() {
 			m.logger.Printf("warning: failed persisting debounced state: %v", err)
 		}
 	})
+}
+
+func (m *Manager) buildAndTrackTorrentLocked(e *entry, now time.Time) model.Torrent {
+	tm := buildTorrentModel(e)
+	if !e.returned && tm.Ratio >= 1.0 {
+		tNow := now.UTC()
+		e.returned = true
+		e.returnedAt = &tNow
+		ts := tNow.Format(time.RFC3339)
+		tm.Returned = true
+		tm.ReturnedAt = &ts
+		m.scheduleSaveLocked()
+		m.broadcastReturned(model.ReturnedEvent{
+			InfoHash: e.infoHash,
+			Name:     tm.Name,
+		})
+	}
+	return tm
 }
 
 func entryTransferTotals(e *entry, stats torrent.TorrentStats) (received, sent int64) {
@@ -1473,6 +1530,8 @@ func (m *Manager) saveStateLocked() error {
 			SelectedFiles:  copySelectedMap(e.selectedFiles),
 			ReceivedBytes:  rec,
 			SentBytes:      sent,
+			Returned:       e.returned,
+			ReturnedAt:     copyTimePtr(e.returnedAt),
 		})
 	}
 	sort.Slice(torrents, func(i, j int) bool {
@@ -1577,10 +1636,20 @@ func (m *Manager) restoreTorrent(pt model.PersistedTorrent) error {
 		pt.SelectedFiles,
 		pt.ReceivedBytes,
 		pt.SentBytes,
+		pt.Returned,
+		pt.ReturnedAt,
 		addedAt,
 		false,
 	)
 	return err
+}
+
+func copyTimePtr(src *time.Time) *time.Time {
+	if src == nil {
+		return nil
+	}
+	v := src.UTC()
+	return &v
 }
 
 func copySelectedMap(src map[int]bool) map[int]bool {

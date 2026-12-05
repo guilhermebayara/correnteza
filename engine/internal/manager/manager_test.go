@@ -122,7 +122,8 @@ func TestIdleQueueEmitsOnlyDiscreteSnapshots(t *testing.T) {
 	defer unsub()
 
 	select {
-	case snap := <-ch:
+	case evt := <-ch:
+		snap := evt.Data.(model.SnapshotEvent)
 		if len(snap.Torrents) != 1 {
 			t.Fatalf("expected 1 torrent in initial snapshot, got %d", len(snap.Torrents))
 		}
@@ -148,7 +149,8 @@ func TestIdleQueueEmitsOnlyDiscreteSnapshots(t *testing.T) {
 	}
 
 	select {
-	case snap := <-ch:
+	case evt := <-ch:
+		snap := evt.Data.(model.SnapshotEvent)
 		if len(snap.Torrents) != 2 {
 			t.Fatalf("expected 2 torrents in discrete snapshot, got %d", len(snap.Torrents))
 		}
@@ -334,9 +336,10 @@ func TestPieceCompletionWatchDemandDrivenAndLocalSwarm(t *testing.T) {
 	}
 
 	select {
-	case evt := <-lcCh:
-		if evt.InfoHash != added.InfoHash || evt.Name != fileName {
-			t.Fatalf("unexpected completed event: %+v", evt)
+	case sseEvt := <-lcCh:
+		evt, ok := sseEvt.Data.(model.CompletedEvent)
+		if !ok || evt.InfoHash != added.InfoHash || evt.Name != fileName {
+			t.Fatalf("unexpected completed event: %+v", sseEvt)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("timed out waiting for local swarm completion event")
@@ -520,7 +523,7 @@ func TestTransferCountersAccumulateAcrossRestarts(t *testing.T) {
 	if _, err := rand.Read(payload); err != nil {
 		t.Fatalf("rand.Read: %v", err)
 	}
-	_, _, rawTorrent := startLocalSeeder(t, "counters.bin", payload)
+	seederClient, _, rawTorrent := startLocalSeeder(t, "counters.bin", payload)
 
 	dataDir := t.TempDir()
 	saveDir := t.TempDir()
@@ -551,6 +554,7 @@ func TestTransferCountersAccumulateAcrossRestarts(t *testing.T) {
 	if err := mgr1.Close(); err != nil {
 		t.Fatalf("mgr1.Close: %v", err)
 	}
+	seederClient.Close()
 
 	// Reopen and attach a leecher so mgr2 uploads to it on top of persisted counters.
 	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
@@ -686,5 +690,195 @@ func TestRatioWithPreexistingFilesAndZeroReceived(t *testing.T) {
 	}) {
 		got, _ := mgr.GetTorrent(added.InfoHash)
 		t.Fatalf("expected meaningful ratio with receivedBytes=0, got=%+v", got)
+	}
+}
+
+func TestReturnedAtRatioOnePersistsAndEmitsOnce(t *testing.T) {
+	payload := make([]byte, 32*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+
+	// Build a two-file torrent so we can verify returned stays true after changing file selection.
+	const pieceLen = 16384
+	partA := payload[:16*1024]
+	partB := payload[16*1024:]
+	pieces := make([]byte, 0, 2*sha1.Size)
+	sumA := sha1.Sum(partA)
+	sumB := sha1.Sum(partB)
+	pieces = append(pieces, sumA[:]...)
+	pieces = append(pieces, sumB[:]...)
+	info := metainfo.Info{
+		Name:        "multi-returned",
+		PieceLength: pieceLen,
+		Pieces:      pieces,
+		Files: []metainfo.FileInfo{
+			{Length: int64(len(partA)), Path: []string{"part-a.bin"}},
+			{Length: int64(len(partB)), Path: []string{"part-b.bin"}},
+		},
+	}
+	infoBytes, _ := bencode.Marshal(info)
+	var buf bytes.Buffer
+	miMulti := metainfo.MetaInfo{InfoBytes: infoBytes}
+	_ = miMulti.Write(&buf)
+	multiRaw := buf.Bytes()
+
+	saveDir := t.TempDir()
+	bundleDir := filepath.Join(saveDir, "multi-returned")
+	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(bundleDir, "part-a.bin"), partA, 0o644)
+	_ = os.WriteFile(filepath.Join(bundleDir, "part-b.bin"), partB, 0o644)
+
+	dataDir := t.TempDir()
+	preCfg := torrent.NewDefaultClientConfig()
+	preCfg.DataDir = dataDir
+	preCfg.ListenPort = 0
+	preCfg.NoDHT = true
+	preCfg.NoDefaultPortForwarding = true
+	preCfg.DisableIPv6 = true
+	preCfg.DefaultStorage = storage.NewFile(saveDir)
+	preClient, err := torrent.NewClient(preCfg)
+	if err != nil {
+		t.Fatalf("preClient: %v", err)
+	}
+	mi, _ := metainfo.Load(bytes.NewReader(multiRaw))
+	pt, _ := preClient.AddTorrent(mi)
+	<-pt.GotInfo()
+	pt.VerifyData()
+	preClient.Close()
+
+	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  20 * time.Millisecond,
+	}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatalf("NewWithOptions: %v", err)
+	}
+
+	added, err := mgr.AddTorrentBytes(multiRaw, saveDir, false)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+	// Deselect part-b initially so ratio reaches 1.0 after seeding only part-a (16 KiB).
+	if _, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 1, Selected: false}}); err != nil {
+		t.Fatalf("UpdateFiles: %v", err)
+	}
+
+	fullCh, unsubFull := mgr.Subscribe()
+	defer unsubFull()
+	lcCh, unsubLC := mgr.SubscribeLifecycle()
+	defer unsubLC()
+
+	// Drain initial snapshot.
+	select {
+	case <-fullCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected initial snapshot")
+	}
+
+	// Leecher downloads part-a so mgr reaches ratio >= 1.0.
+	leechCfg := torrent.NewDefaultClientConfig()
+	leechCfg.DataDir = t.TempDir()
+	leechCfg.ListenHost = func(string) string { return "127.0.0.1" }
+	leechCfg.ListenPort = 0
+	leechCfg.NoDHT = true
+	leechCfg.NoDefaultPortForwarding = true
+	leechCfg.DisableIPv6 = true
+	leechCfg.DefaultStorage = storage.NewFile(t.TempDir())
+	leechClient, err := torrent.NewClient(leechCfg)
+	if err != nil {
+		t.Fatalf("leechClient: %v", err)
+	}
+	defer leechClient.Close()
+
+	lt, _ := leechClient.AddTorrent(mi)
+	<-lt.GotInfo()
+	lt.AddPeers([]torrent.PeerInfo{{Addr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: mgr.LocalPort()}}})
+	lt.Files()[0].SetPriority(torrent.PiecePriorityNormal)
+	lt.Files()[1].SetPriority(torrent.PiecePriorityNone)
+
+	var fullReturned, lcReturned int
+	deadline := time.Now().Add(15 * time.Second)
+	for (fullReturned == 0 || lcReturned == 0) && time.Now().Before(deadline) {
+		_, _ = mgr.GetTorrent(added.InfoHash)
+		select {
+		case evt := <-fullCh:
+			if evt.Name == "returned" {
+				ret := evt.Data.(model.ReturnedEvent)
+				if ret.InfoHash != added.InfoHash {
+					t.Fatalf("unexpected infoHash in full returned event: %+v", ret)
+				}
+				fullReturned++
+			}
+		case evt := <-lcCh:
+			if evt.Name == "returned" {
+				ret := evt.Data.(model.ReturnedEvent)
+				if ret.InfoHash != added.InfoHash {
+					t.Fatalf("unexpected infoHash in lifecycle returned event: %+v", ret)
+				}
+				lcReturned++
+			}
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	if fullReturned != 1 || lcReturned != 1 {
+		t.Fatalf("expected 1 returned event in both modes, got full=%d lifecycle=%d", fullReturned, lcReturned)
+	}
+
+	got, _ := mgr.GetTorrent(added.InfoHash)
+	if !got.Returned || got.Status != model.StatusSeeding || got.ReturnedAt == nil {
+		t.Fatalf("expected returned=true, seeding status and non-nil returnedAt, got %+v", got)
+	}
+
+	// Re-select part-b (ratio drops below 1.0): returned must remain true and never re-emit.
+	updated, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 1, Selected: true}})
+	if err != nil {
+		t.Fatalf("reselect part-b: %v", err)
+	}
+	if !updated.Returned || updated.ReturnedAt == nil {
+		t.Fatalf("expected returned to remain true after changing file selection, got %+v", updated)
+	}
+
+	extraDeadline := time.After(150 * time.Millisecond)
+drainLoop:
+	for {
+		select {
+		case evt := <-fullCh:
+			if evt.Name == "returned" {
+				t.Fatalf("unexpected second returned event on mode=full")
+			}
+		case evt := <-lcCh:
+			if evt.Name == "returned" {
+				t.Fatalf("unexpected second returned event on mode=lifecycle")
+			}
+		case <-extraDeadline:
+			break drainLoop
+		}
+	}
+
+	unsubFull()
+	unsubLC()
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("mgr.Close: %v", err)
+	}
+
+	// Persistence across restart.
+	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  20 * time.Millisecond,
+	}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatalf("mgr2: %v", err)
+	}
+	defer mgr2.Close()
+
+	restored, err := mgr2.GetTorrent(added.InfoHash)
+	if err != nil {
+		t.Fatalf("mgr2.GetTorrent: %v", err)
+	}
+	if !restored.Returned || restored.ReturnedAt == nil {
+		t.Fatalf("expected returned=true after restart, got %+v", restored)
 	}
 }
