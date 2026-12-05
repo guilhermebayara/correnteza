@@ -4,7 +4,13 @@ import Observation
 @MainActor
 @Observable
 final class TorrentStore {
-    var torrents: [Torrent] = []
+    var torrents: [Torrent] = [] {
+        didSet {
+            let updated = SidebarFilter.counts(in: torrents)
+            if counts != updated { counts = updated }
+        }
+    }
+    private(set) var counts: [SidebarFilter: Int] = [.all: 0]
     var selectedFilter: SidebarFilter = .all
     var selectedTorrentIDs: Set<String> = []
     var isSearchAvailable = true
@@ -76,8 +82,6 @@ final class TorrentStore {
         guard !selectedTorrentIDs.isEmpty else { return [] }
         return torrents.filter { selectedTorrentIDs.contains($0.id) }
     }
-
-    var counts: [SidebarFilter: Int] { SidebarFilter.counts(in: torrents) }
 
     private var hasDownloadingTorrent: Bool {
         torrents.contains { !$0.isCompleted && ($0.status == .downloading || $0.status == .metadata) }

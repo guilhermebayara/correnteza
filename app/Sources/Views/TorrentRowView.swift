@@ -118,19 +118,13 @@ struct TorrentRowView: View {
     }
 
     private var progressBar: some View {
-        GeometryReader { geometry in
-            let value = torrent.status == .metadata ? 0 : torrent.status == .seeding ? 1 : torrent.progress
-            RoundedRectangle(cornerRadius: 2).fill(WindowColor.edge)
-                .overlay(alignment: .leading) {
-                    if value > 0 {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(progressColor)
-                            .frame(width: geometry.size.width * min(value, 1))
-                    }
-                }
-        }
-        .frame(height: 3)
-        .accessibilityHidden(true)
+        let value = torrent.status == .metadata ? 0 : torrent.status == .seeding ? 1 : torrent.progress
+        return RoundedRectangle(cornerRadius: 2).fill(WindowColor.edge)
+            .overlay {
+                TorrentProgressShape(fraction: value).fill(progressColor)
+            }
+            .frame(height: 3)
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -170,6 +164,16 @@ struct TorrentRowView: View {
             .help("Mostrar no Finder")
             .accessibilityLabel("Mostrar no Finder")
         }
+    }
+}
+
+private struct TorrentProgressShape: Shape {
+    let fraction: Double
+
+    func path(in rect: CGRect) -> Path {
+        guard fraction > 0 else { return Path() }
+        let filled = CGRect(x: rect.minX, y: rect.minY, width: rect.width * min(fraction, 1), height: rect.height)
+        return RoundedRectangle(cornerRadius: 2).path(in: filled)
     }
 }
 

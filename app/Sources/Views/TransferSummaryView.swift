@@ -2,12 +2,13 @@ import SwiftUI
 
 struct TransferSummaryView: View {
     @Environment(TorrentStore.self) private var store
+    @Environment(\.displayScale) private var displayScale
     @State private var showsSpeedPanel = false
     let compact: Bool
 
     var body: some View {
         Group {
-            if store.torrents.isEmpty {
+            if store.counts[.all, default: 0] == 0 {
                 VStack(alignment: .leading, spacing: 6) {
                     lifetimeSentence.font(.system(size: 18, weight: .semibold))
                     Text("Nada transferindo agora.")
@@ -18,7 +19,7 @@ struct TransferSummaryView: View {
             } else if compact {
                 VStack(alignment: .leading, spacing: 8) {
                     speeds
-                    SpeedChart(bands: store.chartBands, compact: true).equatable()
+                    chart
                     Text("Recebeu \(Formatters.bytes(store.lifetimeReceivedBytes)), devolveu \(Formatters.bytes(store.lifetimeSentBytes))")
                         .font(.system(size: 12))
                         .foregroundStyle(WindowColor.secondary)
@@ -33,13 +34,18 @@ struct TransferSummaryView: View {
                         Spacer(minLength: 3)
                         speeds
                     }
-                    SpeedChart(bands: store.chartBands, compact: false).equatable()
+                    chart
                 }
             }
         }
         .padding(.horizontal, compact ? 16 : 24)
         .padding(.top, compact ? 14 : 22)
         .padding(.bottom, compact ? 14 : 18)
+    }
+
+    private var chart: some View {
+        let heights = SpeedChartHeights(bands: store.chartBands, compact: compact, displayScale: displayScale)
+        return SpeedChart(heights: heights, compact: compact).equatable()
     }
 
     private var lifetimeSentence: Text {
@@ -101,28 +107,51 @@ struct TransferSummaryView: View {
     }
 }
 
+private struct SpeedChartHeights: Equatable {
+    let upload: [CGFloat]
+    let download: [CGFloat]
+
+    static func aboveBaseline(compact: Bool) -> CGFloat { compact ? 14 : 30 }
+    static func belowBaseline(compact: Bool) -> CGFloat { compact ? 21 : 43 }
+
+    init(bands: [SpeedHistory.Band?], compact: Bool, displayScale: CGFloat) {
+        let uploadScale = max(64_000, bands.lazy.compactMap { $0?.uploadSpeed }.max() ?? 0)
+        let downloadScale = max(64_000, bands.lazy.compactMap { $0?.downloadSpeed }.max() ?? 0)
+        let above = Self.aboveBaseline(compact: compact)
+        let below = Self.belowBaseline(compact: compact)
+
+        // A média continua a considerar toda amostra. O Canvas só recebe
+        // mudanças nas alturas que aparecem em pixels no monitor.
+        upload = bands.map { band in
+            (above * max(0, band?.uploadSpeed ?? 0) / uploadScale * displayScale).rounded() / displayScale
+        }
+        download = bands.map { band in
+            (below * max(0, band?.downloadSpeed ?? 0) / downloadScale * displayScale).rounded() / displayScale
+        }
+    }
+}
+
 private struct SpeedChart: View, Equatable {
-    let bands: [SpeedHistory.Band?]
+    let heights: SpeedChartHeights
     let compact: Bool
 
     var body: some View {
-        let top: CGFloat = compact ? 14 : 30
-        let bottom: CGFloat = compact ? 21 : 43
+        let top = SpeedChartHeights.aboveBaseline(compact: compact)
+        let bottom = SpeedChartHeights.belowBaseline(compact: compact)
         let gap: CGFloat = compact ? 2 : 3
-        Canvas { context, size in
+        Canvas(opaque: true) { context, size in
             let baseline = (size.height - top - bottom - 1) / 2 + top
-            let step = size.width / CGFloat(bands.count)
+            let step = size.width / CGFloat(heights.download.count)
             let width = max(1, step - gap)
-            let downloadScale = max(64_000, bands.lazy.compactMap { $0?.downloadSpeed }.max() ?? 0)
-            let uploadScale = max(64_000, bands.lazy.compactMap { $0?.uploadSpeed }.max() ?? 0)
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(WindowColor.content))
             context.fill(Path(CGRect(x: 0, y: baseline, width: size.width, height: 1)),
                          with: .color(WindowColor.baseline))
-            for (index, band) in bands.enumerated() {
-                guard let band else { continue }
+            for index in heights.download.indices {
+                let upload = heights.upload[index]
+                let download = heights.download[index]
+                guard upload > 0 || download > 0 else { continue }
                 let x = CGFloat(index) * step
-                let opacity = 0.35 + 0.65 * Double(index) / Double(bands.count - 1)
-                let upload = top * max(0, band.uploadSpeed) / uploadScale
-                let download = bottom * max(0, band.downloadSpeed) / downloadScale
+                let opacity = 0.35 + 0.65 * Double(index) / Double(heights.download.count - 1)
                 if upload > 0 {
                     let rect = CGRect(x: x, y: baseline - upload, width: width, height: upload)
                     let radius = min(2, upload, width / 2)
