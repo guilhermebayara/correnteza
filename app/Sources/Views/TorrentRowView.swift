@@ -77,6 +77,7 @@ struct TorrentRowView: View {
         case .downloading: return "arrow.down.circle.fill"
         case .seeding: return "checkmark.circle.fill"
         case .paused: return "pause.circle.fill"
+        case .verifying: return "arrow.triangle.2.circlepath.circle.fill"
         case .error: return "exclamationmark.triangle.fill"
         }
     }
@@ -87,6 +88,7 @@ struct TorrentRowView: View {
         case .downloading: return .accentColor
         case .seeding: return .green
         case .paused: return .secondary
+        case .verifying: return .orange
         case .error: return .red
         }
     }
