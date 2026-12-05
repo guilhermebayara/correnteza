@@ -37,8 +37,8 @@ Do mesmo código saem dois aplicativos que podem rodar ao mesmo tempo sem confli
   Gera o binário do motor em `app/Resources/correnteza-engine`, atualiza o projeto pelo `xcodegen` e compila `app/.build/Build/Products/Debug/Correnteza Debug.app`.
 - Build de uso (Release): `./scripts/build.sh uso`
   Compila `app/.build/Build/Products/Release/Correnteza.app` e desfaz o registro do build de desenvolvimento no LaunchServices para que links `magnet:` e arquivos `.torrent` continuem apontando para `/Applications`. O script nunca substitui ou fecha qualquer app em execução.
-- Instalar o app de uso em `/Applications` em um passo:
-  `ditto app/.build/Build/Products/Release/Correnteza.app /Applications/Correnteza.app`
+- Instalar o app de uso em `/Applications`:
+  saia do Correnteza se estiver aberto e rode `./scripts/instalar.sh` (compila com `scripts/build.sh uso`, recusa se o `com.correnteza.app` estiver aberto, copia para `/Applications/Correnteza.app` e registra no Launch Services).
 - Suíte completa (motor e app): `./scripts/test.sh`
   Roda `go -C engine test -race ./...` e os testes unitários do app (`CorrentezaTests`) via `xcodebuild test` com `CORRENTEZA_TEST_DATA_DIR` em pasta temporária isolada.
 - Testes apenas do motor em Go: `go -C engine test -race -v ./...`
