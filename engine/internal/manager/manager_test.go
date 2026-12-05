@@ -888,8 +888,7 @@ func TestLifetimeTotalsPersistAfterRemoval(t *testing.T) {
 	if _, err := rand.Read(payload); err != nil {
 		t.Fatalf("rand.Read: %v", err)
 	}
-	seederClient, _, raw := startLocalSeeder(t, "lifetime.bin", payload)
-	defer seederClient.Close()
+	_, _, raw := startLocalSeeder(t, "lifetime.bin", payload)
 
 	dataDir := t.TempDir()
 	saveDir := t.TempDir()
@@ -953,5 +952,138 @@ func TestLifetimeTotalsPersistAfterRemoval(t *testing.T) {
 	statsRestart := mgr2.GetStats()
 	if statsRestart != statsAfter {
 		t.Fatalf("expected lifetime totals across restart %+v, got %+v", statsAfter, statsRestart)
+	}
+}
+
+func TestRateLimitsAndLightModeSwarm(t *testing.T) {
+	// 1. Settings persistence and defaults.
+	dataDir := t.TempDir()
+	saveDir := t.TempDir()
+	logger := log.New(io.Discard, "", 0)
+
+	mgr1, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  50 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("mgr1: %v", err)
+	}
+
+	s0 := mgr1.GetSettings()
+	if s0.LightDownloadLimit != model.DefaultLightDownloadLimit || s0.LightUploadLimit != model.DefaultLightUploadLimit {
+		mgr1.Close()
+		t.Fatalf("unexpected default light limits: %+v", s0)
+	}
+
+	dlLimit := int64(250_000)
+	ulLimit := int64(150_000)
+	lightOn := true
+	lightDL := int64(100_000)
+	lightUL := int64(80_000)
+	if _, err := mgr1.UpdateSettings(model.PatchSettingsRequest{
+		DownloadLimit:      &dlLimit,
+		UploadLimit:        &ulLimit,
+		LightMode:          &lightOn,
+		LightDownloadLimit: &lightDL,
+		LightUploadLimit:   &lightUL,
+	}); err != nil {
+		mgr1.Close()
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+	if err := mgr1.Close(); err != nil {
+		t.Fatalf("mgr1.Close: %v", err)
+	}
+
+	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
+		DefaultSavePath: saveDir,
+		TickerInterval:  100 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("mgr2: %v", err)
+	}
+	defer mgr2.Close()
+
+	s2 := mgr2.GetSettings()
+	if s2.DownloadLimit != dlLimit || s2.UploadLimit != ulLimit || !s2.LightMode || s2.LightDownloadLimit != lightDL || s2.LightUploadLimit != lightUL {
+		t.Fatalf("persisted settings mismatch: %+v", s2)
+	}
+
+	// 2. Local swarm proof: verify limit holds speed in reasonable margin and toggling lightMode changes speed within a few seconds.
+	// Use 2 MiB payload so download lasts long enough to observe both throttled and unthrottled phases.
+	payload := make([]byte, 2*1024*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	_, _, raw := startLocalSeeder(t, "ratelimit.bin", payload)
+
+	// Start with lightMode ON and lightDownloadLimit = 200_000 B/s (~200 KB/s).
+	limit200k := int64(200_000)
+	zero := int64(0)
+	if _, err := mgr2.UpdateSettings(model.PatchSettingsRequest{
+		DownloadLimit:      &zero,
+		UploadLimit:        &zero,
+		LightMode:          &lightOn,
+		LightDownloadLimit: &limit200k,
+	}); err != nil {
+		t.Fatalf("UpdateSettings swarm: %v", err)
+	}
+
+	subCh, unsub := mgr2.Subscribe()
+	defer unsub()
+
+	startAt := time.Now()
+	added, err := mgr2.AddTorrentBytes(raw, saveDir, false)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+
+	// Measure over ~2.2 seconds while lightMode is ON (200 KB/s).
+	// Even including initial 100 KB burst, total bytes read in ~2.2s should stay well below 800 KB.
+	var lightPhaseBytes int64
+	lightTimer := time.NewTimer(2 * time.Second)
+	defer lightTimer.Stop()
+	for {
+		select {
+		case <-subCh:
+		case <-lightTimer.C:
+			got, _ := mgr2.GetTorrent(added.InfoHash)
+			lightPhaseBytes = got.DownloadedBytes
+			goto checkLight
+		}
+	}
+
+checkLight:
+	elapsedLight := time.Since(startAt).Seconds()
+	lightRate := float64(lightPhaseBytes) / elapsedLight
+	// Reasonable margin around 200_000 B/s (accounting for initial burst): [70_000, 450_000].
+	if lightRate < 70_000 || lightRate > 450_000 {
+		t.Fatalf("lightMode rate %.0f B/s outside reasonable margin around 200000 B/s (downloaded=%d in %.2fs)", lightRate, lightPhaseBytes, elapsedLight)
+	}
+
+	// Turn lightMode OFF (unlimited downloadLimit=0): remaining ~1.5 MiB should finish within a few seconds at much higher speed.
+	lightOff := false
+	unlimitStart := time.Now()
+	if _, err := mgr2.UpdateSettings(model.PatchSettingsRequest{
+		LightMode: &lightOff,
+	}); err != nil {
+		t.Fatalf("disable lightMode: %v", err)
+	}
+
+	if !waitUntil(t, 5*time.Second, func() bool {
+		select {
+		case <-subCh:
+		default:
+		}
+		got, err := mgr2.GetTorrent(added.InfoHash)
+		return err == nil && got.IsCompleted
+	}) {
+		got, _ := mgr2.GetTorrent(added.InfoHash)
+		t.Fatalf("expected download to accelerate and finish within 5s after disabling lightMode, got=%+v", got)
+	}
+	unlimitElapsed := time.Since(unlimitStart).Seconds()
+	unlimitBytes := int64(len(payload)) - lightPhaseBytes
+	unlimitRate := float64(unlimitBytes) / unlimitElapsed
+	if unlimitRate <= lightRate*1.5 {
+		t.Fatalf("expected unthrottled rate (%.0f B/s) to be significantly faster than lightMode (%.0f B/s)", unlimitRate, lightRate)
 	}
 }

@@ -5,6 +5,11 @@ import "time"
 // EngineVersion is reported by GET /api/v1/health.
 const EngineVersion = "0.1.0"
 
+const (
+	DefaultLightDownloadLimit int64 = 1_000_000
+	DefaultLightUploadLimit   int64 = 200_000
+)
+
 // TorrentStatus enumerates the API status values defined in SPEC.md.
 type TorrentStatus string
 
@@ -95,13 +100,23 @@ type HealthResponse struct {
 
 // Settings is returned by GET/PATCH /api/v1/settings.
 type Settings struct {
-	DefaultSavePath string `json:"defaultSavePath"`
-	ListenPort      int    `json:"listenPort"`
+	DefaultSavePath    string `json:"defaultSavePath"`
+	ListenPort         int    `json:"listenPort"`
+	DownloadLimit      int64  `json:"downloadLimit"`
+	UploadLimit        int64  `json:"uploadLimit"`
+	LightMode          bool   `json:"lightMode"`
+	LightDownloadLimit int64  `json:"lightDownloadLimit"`
+	LightUploadLimit   int64  `json:"lightUploadLimit"`
 }
 
 // PatchSettingsRequest is the body for PATCH /api/v1/settings.
 type PatchSettingsRequest struct {
-	DefaultSavePath string `json:"defaultSavePath"`
+	DefaultSavePath    *string `json:"defaultSavePath,omitempty"`
+	DownloadLimit      *int64  `json:"downloadLimit,omitempty"`
+	UploadLimit        *int64  `json:"uploadLimit,omitempty"`
+	LightMode          *bool   `json:"lightMode,omitempty"`
+	LightDownloadLimit *int64  `json:"lightDownloadLimit,omitempty"`
+	LightUploadLimit   *int64  `json:"lightUploadLimit,omitempty"`
 }
 
 // TorrentsListResponse is returned by GET /api/v1/torrents.
@@ -160,6 +175,11 @@ type PersistedTorrent struct {
 type PersistedState struct {
 	DefaultSavePath       string             `json:"defaultSavePath"`
 	ListenPort            int                `json:"listenPort,omitempty"`
+	DownloadLimit         int64              `json:"downloadLimit,omitempty"`
+	UploadLimit           int64              `json:"uploadLimit,omitempty"`
+	LightMode             bool               `json:"lightMode,omitempty"`
+	LightDownloadLimit    *int64             `json:"lightDownloadLimit,omitempty"`
+	LightUploadLimit      *int64             `json:"lightUploadLimit,omitempty"`
 	ArchivedReceivedBytes int64              `json:"archivedReceivedBytes,omitempty"`
 	ArchivedSentBytes     int64              `json:"archivedSentBytes,omitempty"`
 	Torrents              []PersistedTorrent `json:"torrents"`

@@ -87,7 +87,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	settings, err := s.mgr.UpdateSettings(req.DefaultSavePath)
+	settings, err := s.mgr.UpdateSettings(req)
 	if err != nil {
 		writeManagerError(w, err)
 		return

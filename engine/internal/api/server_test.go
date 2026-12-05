@@ -152,7 +152,7 @@ func TestSettingsAndValidation(t *testing.T) {
 	defer mgr.Close()
 
 	customDir := filepath.Join(t.TempDir(), "custom-downloads")
-	body, _ := json.Marshal(model.PatchSettingsRequest{DefaultSavePath: customDir})
+	body, _ := json.Marshal(model.PatchSettingsRequest{DefaultSavePath: &customDir})
 	resp := authedRequest(t, http.MethodPatch, ts.URL+"/api/v1/settings", bytes.NewReader(body), "application/json")
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -164,6 +164,27 @@ func TestSettingsAndValidation(t *testing.T) {
 	}
 	if settings.DefaultSavePath != customDir {
 		t.Fatalf("expected %q, got %q", customDir, settings.DefaultSavePath)
+	}
+
+	dl := int64(512_000)
+	ul := int64(128_000)
+	lm := true
+	patchBody, _ := json.Marshal(model.PatchSettingsRequest{
+		DownloadLimit: &dl,
+		UploadLimit:   &ul,
+		LightMode:     &lm,
+	})
+	respLimits := authedRequest(t, http.MethodPatch, ts.URL+"/api/v1/settings", bytes.NewReader(patchBody), "application/json")
+	defer respLimits.Body.Close()
+	if respLimits.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH limits status = %d", respLimits.StatusCode)
+	}
+	var updatedSettings model.Settings
+	if err := json.NewDecoder(respLimits.Body).Decode(&updatedSettings); err != nil {
+		t.Fatalf("decode updated settings: %v", err)
+	}
+	if updatedSettings.DefaultSavePath != customDir || updatedSettings.DownloadLimit != dl || updatedSettings.UploadLimit != ul || !updatedSettings.LightMode {
+		t.Fatalf("unexpected partial patch result: %+v", updatedSettings)
 	}
 
 	// Invalid magnet -> 400

@@ -20,6 +20,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
+	"golang.org/x/time/rate"
 
 	"correnteza/engine/internal/model"
 )
@@ -36,6 +37,8 @@ const (
 	counterFlushInterval = 5 * time.Minute
 	minFixedListenPort   = 49152
 	maxFixedListenPort   = 65535
+	minRateBurst         = 64 << 10
+	maxRateBurst         = 256 << 10
 )
 
 // nonClosingPieceCompletion prevents per-torrent storage instances from closing
@@ -96,6 +99,14 @@ type Manager struct {
 	listenPort        int
 	logger            *log.Logger
 
+	downloadLimiter    *rate.Limiter
+	uploadLimiter      *rate.Limiter
+	downloadLimit      int64
+	uploadLimit        int64
+	lightMode          bool
+	lightDownloadLimit int64
+	lightUploadLimit   int64
+
 	entries map[string]*entry
 
 	archivedReceivedBytes int64
@@ -150,7 +161,10 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 	defaultSave := resolveInitialSavePath(absDataDir, opts.DefaultSavePath)
 	statePath := filepath.Join(absDataDir, "state.json")
 
-	client, persistedPort, needsSavePort, err := openTorrentClient(absDataDir, defaultSave, statePath, opts, pc, logger)
+	downloadLimiter := rate.NewLimiter(rate.Inf, maxRateBurst)
+	uploadLimiter := rate.NewLimiter(rate.Inf, maxRateBurst)
+
+	client, persistedPort, needsSavePort, err := openTorrentClient(absDataDir, defaultSave, statePath, opts, pc, downloadLimiter, uploadLimiter, logger)
 	if err != nil {
 		_ = pc.Close()
 		return nil, fmt.Errorf("start torrent client: %w", err)
@@ -176,6 +190,10 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		persistListenPort:    opts.PersistListenPort && opts.ListenPort == 0,
 		listenPort:           persistedPort,
 		logger:               logger,
+		downloadLimiter:      downloadLimiter,
+		uploadLimiter:        uploadLimiter,
+		lightDownloadLimit:   model.DefaultLightDownloadLimit,
+		lightUploadLimit:     model.DefaultLightUploadLimit,
 		entries:              make(map[string]*entry),
 		counterFlushInterval: flushInterval,
 		lastCounterSaveAt:    time.Now(),
@@ -207,6 +225,8 @@ func openTorrentClient(
 	statePath string,
 	opts Options,
 	pc storage.PieceCompletion,
+	downloadLimiter *rate.Limiter,
+	uploadLimiter *rate.Limiter,
 	logger *log.Logger,
 ) (*torrent.Client, int, bool, error) {
 	newConfig := func(port int) *torrent.ClientConfig {
@@ -219,6 +239,8 @@ func openTorrentClient(
 			PieceCompletion: nonClosingPieceCompletion{pc},
 		})
 		cfg.Seed = true
+		cfg.DownloadRateLimiter = downloadLimiter
+		cfg.UploadRateLimiter = uploadLimiter
 		return cfg
 	}
 
@@ -783,27 +805,108 @@ func (m *Manager) GetStats() model.StatsResponse {
 func (m *Manager) GetSettings() model.Settings {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.settingsLocked()
+}
+
+func (m *Manager) settingsLocked() model.Settings {
 	return model.Settings{
-		DefaultSavePath: m.defaultSavePath,
-		ListenPort:      m.client.LocalPort(),
+		DefaultSavePath:    m.defaultSavePath,
+		ListenPort:         m.client.LocalPort(),
+		DownloadLimit:      m.downloadLimit,
+		UploadLimit:        m.uploadLimit,
+		LightMode:          m.lightMode,
+		LightDownloadLimit: m.lightDownloadLimit,
+		LightUploadLimit:   m.lightUploadLimit,
 	}
 }
 
-// UpdateSettings updates defaultSavePath and schedules state persistence.
-func (m *Manager) UpdateSettings(savePath string) (model.Settings, error) {
-	cleaned, err := validateAndEnsureDir(savePath)
-	if err != nil {
-		return model.Settings{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
+// UpdateSettings updates engine settings, applies rate limits immediately, and schedules persistence.
+func (m *Manager) UpdateSettings(req model.PatchSettingsRequest) (model.Settings, error) {
+	var cleanedSavePath *string
+	if req.DefaultSavePath != nil {
+		cleaned, err := validateAndEnsureDir(*req.DefaultSavePath)
+		if err != nil {
+			return model.Settings{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
+		}
+		cleanedSavePath = &cleaned
+	}
+	if req.DownloadLimit != nil && *req.DownloadLimit < 0 {
+		return model.Settings{}, fmt.Errorf("%w: downloadLimit must be >= 0", ErrBadRequest)
+	}
+	if req.UploadLimit != nil && *req.UploadLimit < 0 {
+		return model.Settings{}, fmt.Errorf("%w: uploadLimit must be >= 0", ErrBadRequest)
+	}
+	if req.LightDownloadLimit != nil && *req.LightDownloadLimit < 0 {
+		return model.Settings{}, fmt.Errorf("%w: lightDownloadLimit must be >= 0", ErrBadRequest)
+	}
+	if req.LightUploadLimit != nil && *req.LightUploadLimit < 0 {
+		return model.Settings{}, fmt.Errorf("%w: lightUploadLimit must be >= 0", ErrBadRequest)
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.defaultSavePath = cleaned
+	if cleanedSavePath != nil {
+		m.defaultSavePath = *cleanedSavePath
+	}
+	if req.DownloadLimit != nil {
+		m.downloadLimit = *req.DownloadLimit
+	}
+	if req.UploadLimit != nil {
+		m.uploadLimit = *req.UploadLimit
+	}
+	if req.LightMode != nil {
+		m.lightMode = *req.LightMode
+	}
+	if req.LightDownloadLimit != nil {
+		m.lightDownloadLimit = *req.LightDownloadLimit
+	}
+	if req.LightUploadLimit != nil {
+		m.lightUploadLimit = *req.LightUploadLimit
+	}
+	m.applyRateLimitersLocked()
 	m.scheduleSaveLocked()
-	return model.Settings{
-		DefaultSavePath: m.defaultSavePath,
-		ListenPort:      m.client.LocalPort(),
-	}, nil
+	return m.settingsLocked(), nil
+}
+
+func (m *Manager) applyRateLimitersLocked() {
+	effDown := m.downloadLimit
+	effUp := m.uploadLimit
+	if m.lightMode {
+		effDown = effectiveLightLimit(m.downloadLimit, m.lightDownloadLimit)
+		effUp = effectiveLightLimit(m.uploadLimit, m.lightUploadLimit)
+	}
+	applyLimiter(m.downloadLimiter, effDown)
+	applyLimiter(m.uploadLimiter, effUp)
+}
+
+func effectiveLightLimit(normalLimit, lightLimit int64) int64 {
+	if lightLimit == 0 {
+		return normalLimit
+	}
+	if normalLimit > 0 && normalLimit < lightLimit {
+		return normalLimit
+	}
+	return lightLimit
+}
+
+func applyLimiter(lim *rate.Limiter, bytesPerSec int64) {
+	if lim == nil {
+		return
+	}
+	if bytesPerSec <= 0 {
+		lim.SetLimit(rate.Inf)
+		lim.SetBurst(maxRateBurst)
+		return
+	}
+	burst := int(bytesPerSec / 2)
+	if burst < minRateBurst {
+		burst = minRateBurst
+	}
+	if burst > maxRateBurst {
+		burst = maxRateBurst
+	}
+	lim.SetLimit(rate.Limit(bytesPerSec))
+	lim.SetBurst(burst)
 }
 
 func validateAndEnsureDir(p string) (string, error) {
@@ -1571,8 +1674,15 @@ func (m *Manager) saveStateLocked() error {
 		return torrents[i].AddedAt.Before(torrents[j].AddedAt)
 	})
 
+	lightDown := m.lightDownloadLimit
+	lightUp := m.lightUploadLimit
 	state := model.PersistedState{
 		DefaultSavePath:       m.defaultSavePath,
+		DownloadLimit:         m.downloadLimit,
+		UploadLimit:           m.uploadLimit,
+		LightMode:             m.lightMode,
+		LightDownloadLimit:    &lightDown,
+		LightUploadLimit:      &lightUp,
 		ArchivedReceivedBytes: m.archivedReceivedBytes,
 		ArchivedSentBytes:     m.archivedSentBytes,
 		Torrents:              torrents,
@@ -1613,6 +1723,20 @@ func (m *Manager) loadState() error {
 	m.mu.Lock()
 	m.archivedReceivedBytes = state.ArchivedReceivedBytes
 	m.archivedSentBytes = state.ArchivedSentBytes
+	if state.DownloadLimit >= 0 {
+		m.downloadLimit = state.DownloadLimit
+	}
+	if state.UploadLimit >= 0 {
+		m.uploadLimit = state.UploadLimit
+	}
+	m.lightMode = state.LightMode
+	if state.LightDownloadLimit != nil && *state.LightDownloadLimit >= 0 {
+		m.lightDownloadLimit = *state.LightDownloadLimit
+	}
+	if state.LightUploadLimit != nil && *state.LightUploadLimit >= 0 {
+		m.lightUploadLimit = *state.LightUploadLimit
+	}
+	m.applyRateLimitersLocked()
 	if state.DefaultSavePath != "" {
 		if cleaned, err := validateAndEnsureDir(state.DefaultSavePath); err == nil {
 			m.defaultSavePath = cleaned
