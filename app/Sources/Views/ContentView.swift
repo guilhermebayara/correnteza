@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Environment(EngineManager.self) private var engineManager
@@ -9,209 +8,200 @@ struct ContentView: View {
 
     var onRegisterOpenWindow: (@MainActor @escaping () -> Void) -> Void = { _ in }
 
-    @State private var isInspectorPresented = true
+    @AppStorage("torrentSort") private var sort: TorrentSort = .recent
+    @State private var sidebarHidden = false
     @State private var isAddMagnetPresented = false
     @State private var isDropTargeted = false
-    @State private var torrentPendingRemoval: Torrent?
+    @State private var selectionAnchor: String?
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
-        @Bindable var bindableStore = store
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 700
+            let showsSidebar = !compact && !sidebarHidden
+            HStack(spacing: 0) {
+                if showsSidebar { SidebarView() }
 
-        NavigationSplitView {
-            SidebarView()
-                .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 260)
-        } detail: {
-            TorrentListView(
-                onRequestAddMagnet: { isAddMagnetPresented = true },
-                onRequestOpenTorrent: openTorrentPanel,
-                onRequestRemove: { torrentPendingRemoval = $0 }
-            )
-            .navigationTitle(store.selectedFilter.rawValue)
-            .searchable(text: $bindableStore.searchText, prompt: "Buscar torrents")
-        }
-        .inspector(isPresented: $isInspectorPresented) {
-            TorrentInspectorView(torrent: store.selectedTorrent)
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    isAddMagnetPresented = true
-                } label: {
-                    Label("Magnet Link", systemImage: "link.badge.plus")
+                VStack(spacing: 0) {
+                    header(compact: compact, showsSidebar: showsSidebar)
+                    WindowDivider()
+                    TransferSummaryView(compact: compact)
+                    WindowDivider()
+                    TorrentListView(compact: compact, sort: sort, onSelect: select)
+                    TorrentSelectionBar()
                 }
-                .help("Adicionar via Magnet Link")
-                .disabled(!engineManager.state.isRunning)
-
-                Button {
-                    openTorrentPanel()
-                } label: {
-                    Label("Abrir .torrent", systemImage: "doc.badge.plus")
-                }
-                .help("Abrir arquivo .torrent")
-                .disabled(!engineManager.state.isRunning)
-
-                Divider()
-
-                Button {
-                    if let t = store.selectedTorrent {
-                        Task { await store.togglePause(t) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .overlay(alignment: .topLeading) {
+                if !compact {
+                    Button {
+                        sidebarHidden.toggle()
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                            .font(.system(size: 14))
+                            .foregroundStyle(WindowColor.tertiary)
+                            .frame(width: 28, height: 26)
+                            .contentShape(Rectangle())
                     }
-                } label: {
-                    let isPaused = store.selectedTorrent?.status == .paused
-                    Label(
-                        isPaused ? "Retomar" : "Pausar",
-                        systemImage: isPaused ? "play.fill" : "pause.fill"
-                    )
+                    .buttonStyle(.plain)
+                    .help(showsSidebar ? "Ocultar barra lateral" : "Mostrar barra lateral")
+                    .accessibilityLabel(showsSidebar ? "Ocultar barra lateral" : "Mostrar barra lateral")
+                    .padding(.leading, 80)
+                    .padding(.top, 1)
                 }
-                .help(store.selectedTorrent?.status == .paused ? "Retomar torrent selecionado" : "Pausar torrent selecionado")
-                .disabled(store.selectedTorrent == nil)
-
-                Button {
-                    if let t = store.selectedTorrent {
-                        torrentPendingRemoval = t
-                    }
-                } label: {
-                    Label("Remover", systemImage: "trash")
-                }
-                .help("Remover torrent selecionado")
-                .disabled(store.selectedTorrent == nil)
-
-                Button {
-                    isInspectorPresented.toggle()
-                } label: {
-                    Label("Inspetor", systemImage: "sidebar.trailing")
-                }
-                .help("Mostrar ou ocultar inspetor de arquivos")
+            }
+            .onChange(of: compact, initial: true) { _, compact in
+                store.isSearchAvailable = !compact
+                if compact { searchFocused = false }
             }
         }
+        .frame(minWidth: 420, minHeight: 480)
+        .background(WindowColor.content)
+        .overlay {
+            Rectangle().strokeBorder(WindowColor.edge, lineWidth: 1).allowsHitTesting(false)
+        }
+        .foregroundStyle(WindowColor.text)
+        .preferredColorScheme(.dark)
         .sheet(isPresented: $isAddMagnetPresented) {
             AddMagnetSheet(defaultSavePath: store.defaultSavePath) { uri, savePath in
-                Task {
-                    await store.addMagnet(uri: uri, savePath: savePath)
-                }
+                Task { await store.addMagnet(uri: uri, savePath: savePath) }
             }
         }
-        .confirmationDialog(
-            "Remover \"\(torrentPendingRemoval?.name ?? "")\"?",
-            isPresented: Binding(
-                get: { torrentPendingRemoval != nil },
-                set: { if !$0 { torrentPendingRemoval = nil } }
-            ),
-            presenting: torrentPendingRemoval
-        ) { torrent in
-            Button("Remover apenas da fila") {
-                Task { await store.remove(torrent, deleteFiles: false) }
-            }
-            Button("Remover e apagar arquivos do disco", role: .destructive) {
-                Task { await store.remove(torrent, deleteFiles: true) }
-            }
-            Button("Cancelar", role: .cancel) {}
-        } message: { torrent in
-            Text("Os arquivos baixados estão em \(torrent.savePath).")
-        }
-        .alert(
-            "Erro",
-            isPresented: Binding(
-                get: { store.lastError != nil },
-                set: { if !$0 { store.lastError = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {
-                store.lastError = nil
-            }
+        .alert("Erro", isPresented: Binding(
+            get: { store.lastError != nil },
+            set: { if !$0 { store.lastError = nil } }
+        )) {
+            Button("OK", role: .cancel) { store.lastError = nil }
         } message: {
             Text(store.lastError ?? "")
         }
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleDroppedProviders(providers)
-        }
         .onAppear {
             store.setWindowVisible(true)
-            onRegisterOpenWindow {
-                openWindow(id: "main")
-            }
+            onRegisterOpenWindow { openWindow(id: "main") }
         }
-        .background(
+        .background {
             WindowVisibilityBridge(
                 onVisible: { store.setWindowVisible(true) },
-                onClose: { store.setWindowVisible(false) }
+                onClose: { store.setWindowVisible(false) },
+                onKey: handleKey
             )
             .frame(width: 0, height: 0)
-        )
-        .overlay {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8]))
-                    .background(Color.accentColor.opacity(0.08))
-                    .overlay {
-                        VStack(spacing: 8) {
-                            Image(systemName: "arrow.down.doc.fill")
-                                .font(.system(size: 36))
-                                .foregroundStyle(Color.accentColor)
-                            Text("Solte o arquivo .torrent para adicionar")
-                                .font(.headline)
-                        }
-                        .padding(20)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    .padding(12)
-                    .allowsHitTesting(false)
-            }
         }
+        .modifier(ExistingTorrentDrop(isTargeted: $isDropTargeted))
     }
 
-    private func openTorrentPanel() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        if let torrentType = UTType(filenameExtension: "torrent") {
-            panel.allowedContentTypes = [torrentType]
-        }
-        panel.prompt = "Adicionar"
-        panel.message = "Selecione um ou mais arquivos .torrent"
-        if panel.runModal() == .OK {
-            for url in panel.urls {
-                Task {
-                    await store.addTorrentFile(url: url)
+    private func header(compact: Bool, showsSidebar: Bool) -> some View {
+        HStack(spacing: 12) {
+            if compact {
+                Spacer(minLength: 66)
+                filterMenu
+            } else if showsSidebar {
+                Text(store.selectedFilter.rawValue)
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer(minLength: 4)
+            } else {
+                filterMenu.padding(.leading, 100)
+                Spacer(minLength: 4)
+            }
+
+            if !compact { searchField }
+
+            Button {
+                isAddMagnetPresented = true
+            } label: {
+                if compact {
+                    Image(systemName: "plus").accessibilityLabel("Adicionar")
+                } else {
+                    Text("Adicionar")
                 }
             }
+            .buttonStyle(WindowButtonStyle(fill: WindowColor.primaryButton, ink: WindowColor.primaryButtonText))
+            .disabled(!engineManager.state.isRunning)
+            .help("Adicionar")
         }
+        .padding(.horizontal, compact ? 16 : 24)
+        .frame(height: 52)
     }
 
-    private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
-        var accepted = false
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                accepted = true
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    let resolvedURL: URL?
-                    if let data = item as? Data {
-                        resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
-                    } else if let url = item as? URL {
-                        resolvedURL = url
-                    } else {
-                        resolvedURL = nil
-                    }
-                    guard let url = resolvedURL, url.pathExtension.lowercased() == "torrent" else {
-                        return
-                    }
-                    Task { @MainActor in
-                        await store.addTorrentFile(url: url)
-                    }
+    private var filterMenu: some View {
+        let counts = store.counts
+        return Menu {
+            ForEach(SidebarFilter.allCases) { filter in
+                Button("\(filter.rawValue) (\(counts[filter, default: 0]))") {
+                    store.selectedFilter = filter
                 }
             }
+        } label: {
+            Text(store.selectedFilter.rawValue)
+                .font(.system(size: 13, weight: .medium))
         }
-        return accepted
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityLabel("Filtro, \(store.selectedFilter.rawValue)")
+    }
+
+    private var searchField: some View {
+        @Bindable var store = store
+        return HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(WindowColor.tertiary)
+                .accessibilityHidden(true)
+            TextField("Buscar", text: $store.searchText)
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 9)
+        .frame(width: 200, height: 30)
+        .background(WindowColor.field, in: RoundedRectangle(cornerRadius: 7))
+        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(WindowColor.fieldEdge) }
+    }
+
+    private func select(_ id: String, checkbox: Bool, in visible: [String]) {
+        let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+        if modifiers.contains(.shift), let selectionAnchor,
+           let anchor = visible.firstIndex(of: selectionAnchor), let end = visible.firstIndex(of: id) {
+            store.selectedTorrentIDs.formUnion(visible[min(anchor, end)...max(anchor, end)])
+            return
+        }
+
+        if checkbox || modifiers.contains(.command) {
+            if store.selectedTorrentIDs.remove(id) == nil { store.selectedTorrentIDs.insert(id) }
+        } else {
+            store.selectedTorrentIDs = [id]
+        }
+        selectionAnchor = id
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard !isAddMagnetPresented else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if modifiers == .command, event.charactersIgnoringModifiers == "f", store.isSearchAvailable {
+            searchFocused = true
+            return true
+        }
+        if modifiers.isEmpty, event.keyCode == 53, !store.selectedTorrentIDs.isEmpty {
+            store.selectedTorrentIDs.removeAll()
+            selectionAnchor = nil
+            return true
+        }
+        if modifiers == .command, event.charactersIgnoringModifiers == "a",
+           !(event.window?.firstResponder is NSTextView) {
+            store.selectedTorrentIDs = Set(store.filteredTorrents.map(\.id))
+            selectionAnchor = store.filteredTorrents.sorted(by: sort.orders).first?.id
+            return true
+        }
+        return false
     }
 }
 
 private struct WindowVisibilityBridge: NSViewRepresentable {
     let onVisible: @MainActor () -> Void
     let onClose: @MainActor () -> Void
+    let onKey: @MainActor (NSEvent) -> Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onVisible: onVisible, onClose: onClose)
+        Coordinator(onVisible: onVisible, onClose: onClose, onKey: onKey)
     }
 
     func makeNSView(context: Context) -> ObserverView {
@@ -222,7 +212,13 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ nsView: ObserverView, context: Context) {}
+    func updateNSView(_ nsView: ObserverView, context: Context) {
+        context.coordinator.onKey = onKey
+    }
+
+    static func dismantleNSView(_ view: ObserverView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
 
     final class ObserverView: NSView {
         var onWindowChange: ((NSWindow?) -> Void)?
@@ -237,20 +233,28 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
     final class Coordinator {
         private let onVisible: @MainActor () -> Void
         private let onClose: @MainActor () -> Void
+        var onKey: @MainActor (NSEvent) -> Bool
+        private var keyMonitor: Any?
         private var closeObserver: NSObjectProtocol?
         private var openObserver: NSObjectProtocol?
         private weak var observedWindow: NSWindow?
 
-        init(onVisible: @escaping @MainActor () -> Void, onClose: @escaping @MainActor () -> Void) {
+        init(onVisible: @escaping @MainActor () -> Void, onClose: @escaping @MainActor () -> Void,
+             onKey: @escaping @MainActor (NSEvent) -> Bool) {
             self.onVisible = onVisible
             self.onClose = onClose
+            self.onKey = onKey
         }
 
         func attach(to window: NSWindow?) {
             guard let window, window !== observedWindow else { return }
             detach()
             observedWindow = window
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.backgroundColor = NSColor(srgbRed: 21 / 255, green: 20 / 255, blue: 19 / 255, alpha: 1)
+            window.isMovableByWindowBackground = true
             onVisible()
+            startKeyMonitor()
 
             closeObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification,
@@ -258,6 +262,7 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
+                    self?.stopKeyMonitor()
                     self?.onClose()
                 }
             }
@@ -268,12 +273,27 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
+                    self?.startKeyMonitor()
                     self?.onVisible()
                 }
             }
         }
 
-        private func detach() {
+        private func startKeyMonitor() {
+            guard keyMonitor == nil else { return }
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window === observedWindow, onKey(event) else { return event }
+                return nil
+            }
+        }
+
+        private func stopKeyMonitor() {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
+        }
+
+        func detach() {
+            stopKeyMonitor()
             if let closeObserver {
                 NotificationCenter.default.removeObserver(closeObserver)
                 self.closeObserver = nil

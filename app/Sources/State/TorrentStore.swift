@@ -6,11 +6,25 @@ import Observation
 final class TorrentStore {
     var torrents: [Torrent] = []
     var selectedFilter: SidebarFilter = .all
-    var selectedTorrentID: String?
+    var selectedTorrentIDs: Set<String> = []
+    var isSearchAvailable = true
     var searchText: String = ""
     var defaultSavePath: String = ""
     var totalDownloadSpeed: Int64 = 0
     var totalUploadSpeed: Int64 = 0
+    private(set) var lifetimeReceivedBytes: Int64 = 0
+    private(set) var lifetimeSentBytes: Int64 = 0
+    private(set) var chartBands: [SpeedHistory.Band?] = SpeedHistory().bands
+    private(set) var settings: EngineSettings?
+    private(set) var isUpdatingSettings = false
+    private(set) var fileUpdates: Set<String> = []
+    private(set) var errorText: [String: TorrentErrorText] = [:]
+    @ObservationIgnored private var errorSources: [String: ErrorSource] = [:]
+
+    private struct ErrorSource: Equatable {
+        let error: TorrentError
+        let savePath: String
+    }
     var lastError: String?
     private(set) var isWindowVisible: Bool = true
     private(set) var activeStreamMode: StreamMode = .none
@@ -23,6 +37,9 @@ final class TorrentStore {
     }
 
     private var client: EngineClient?
+    @ObservationIgnored private var history = SpeedHistory()
+    @ObservationIgnored private var lastSpeedSample: SpeedSample?
+    private var historyTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
     private var lifecycleTask: Task<Void, Never>?
     private var pendingURLs: [URL] = []
@@ -42,27 +59,28 @@ final class TorrentStore {
         self.completionNotifier = completionNotifier
     }
 
-    var selectedTorrent: Torrent? {
-        guard let selectedTorrentID else { return nil }
-        return torrents.first { $0.id == selectedTorrentID }
+    var searchQuery: String {
+        isSearchAvailable ? searchText.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 
     var filteredTorrents: [Torrent] {
-        let byFilter = torrents.filter { selectedFilter.matches($0) }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return byFilter }
-        return byFilter.filter {
-            $0.name.localizedCaseInsensitiveContains(query) ||
-            $0.infoHash.localizedCaseInsensitiveContains(query)
+        let filter = selectedFilter
+        let query = searchQuery
+        return torrents.filter {
+            filter.matches($0) && (query.isEmpty ||
+                $0.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil)
         }
     }
 
-    private var hasDownloadingTorrent: Bool {
-        torrents.contains { !$0.isCompleted && ($0.status == .downloading || $0.status == .metadata) }
+    var selectedTorrents: [Torrent] {
+        guard !selectedTorrentIDs.isEmpty else { return [] }
+        return torrents.filter { selectedTorrentIDs.contains($0.id) }
     }
 
-    func count(for filter: SidebarFilter) -> Int {
-        torrents.filter { filter.matches($0) }.count
+    var counts: [SidebarFilter: Int] { SidebarFilter.counts(in: torrents) }
+
+    private var hasDownloadingTorrent: Bool {
+        torrents.contains { !$0.isCompleted && ($0.status == .downloading || $0.status == .metadata) }
     }
 
     func connect(baseURL: URL, token: String) {
@@ -73,6 +91,9 @@ final class TorrentStore {
 
         cancelStreams()
         returnedTransitions.removeAll()
+        history = SpeedHistory()
+        chartBands = history.bands
+        lastSpeedSample = nil
         // Roda sozinho: busca estado inicial e mantem stream SSE adequado a visibilidade da janela.
         // Com janela fechada, fecha mode=full e usa mode=lifecycle apenas se houver download ativo.
         streamTask = Task { [weak self] in
@@ -126,7 +147,7 @@ final class TorrentStore {
                 savePath: (trimmedSave?.isEmpty == false) ? trimmedSave : nil
             )
             upsert(torrent)
-            selectedTorrentID = torrent.id
+            selectedTorrentIDs = [torrent.id]
             lastError = nil
             if !isWindowVisible {
                 syncStreamsForVisibility()
@@ -152,7 +173,7 @@ final class TorrentStore {
                 savePath: (trimmedSave?.isEmpty == false) ? trimmedSave : nil
             )
             upsert(torrent)
-            selectedTorrentID = torrent.id
+            selectedTorrentIDs = [torrent.id]
             lastError = nil
             if !isWindowVisible {
                 syncStreamsForVisibility()
@@ -185,11 +206,12 @@ final class TorrentStore {
         }
     }
 
-    func togglePause(_ torrent: Torrent) async {
-        if torrent.status == .paused {
-            await resume(torrent)
-        } else {
-            await pause(torrent)
+    func verify(_ torrent: Torrent) async {
+        guard let client else { return }
+        do {
+            upsert(try await client.verify(infoHash: torrent.id))
+        } catch {
+            lastError = error.localizedDescription
         }
     }
 
@@ -200,9 +222,9 @@ final class TorrentStore {
             torrents.removeAll { $0.id == torrent.infoHash }
             knownCompletion.removeValue(forKey: torrent.infoHash)
             returnedTransitions.remove(torrent.infoHash)
-            if selectedTorrentID == torrent.infoHash {
-                selectedTorrentID = nil
-            }
+            selectedTorrentIDs.remove(torrent.id)
+            errorText.removeValue(forKey: torrent.id)
+            errorSources.removeValue(forKey: torrent.id)
             if !isWindowVisible {
                 syncStreamsForVisibility()
             }
@@ -211,24 +233,24 @@ final class TorrentStore {
         }
     }
 
-    func setFileSelected(torrent: Torrent, fileIndex: Int, selected: Bool) async {
-        guard let client else { return }
+    func updateFiles(_ torrent: Torrent, updates: [FileSelectionUpdate]) async {
+        guard let client, !updates.isEmpty, fileUpdates.insert(torrent.id).inserted else { return }
+        defer { fileUpdates.remove(torrent.id) }
         do {
-            let updated = try await client.updateFiles(
-                infoHash: torrent.infoHash,
-                updates: [FileSelectionUpdate(index: fileIndex, selected: selected)]
-            )
-            upsert(updated)
+            upsert(try await client.updateFiles(infoHash: torrent.id, updates: updates))
         } catch {
             lastError = error.localizedDescription
         }
     }
 
-    func setDefaultSavePath(_ path: String) async {
-        guard let client else { return }
+    func patchSettings(_ update: SettingsUpdate) async {
+        guard let client, !isUpdatingSettings else { return }
+        isUpdatingSettings = true
+        defer { isUpdatingSettings = false }
         do {
-            let settings = try await client.updateDefaultSavePath(path)
-            defaultSavePath = settings.defaultSavePath
+            let updated = try await client.updateSettings(update)
+            settings = updated
+            defaultSavePath = updated.defaultSavePath
         } catch {
             lastError = error.localizedDescription
         }
@@ -236,14 +258,17 @@ final class TorrentStore {
 
     private func bootstrapAndSync(client: EngineClient) async {
         do {
-            let settings = try await client.getSettings()
-            defaultSavePath = settings.defaultSavePath
+            let initial = try await client.getSettings()
+            guard !Task.isCancelled else { return }
+            settings = initial
+            defaultSavePath = initial.defaultSavePath
         } catch {
             lastError = error.localizedDescription
         }
 
         do {
             let initial = try await client.fetchTorrents()
+            guard !Task.isCancelled else { return }
             applyTorrents(initial, allowNotifications: false)
             hasSeededInitialState = true
         } catch {
@@ -267,6 +292,7 @@ final class TorrentStore {
         }
 
         if isWindowVisible {
+            requestSpeedHistory(client)
             lifecycleTask?.cancel()
             lifecycleTask = nil
             activeStreamMode = .full
@@ -277,6 +303,8 @@ final class TorrentStore {
                 await self?.runFullStream(client: client)
             }
         } else {
+            historyTask?.cancel()
+            historyTask = nil
             streamTask?.cancel()
             streamTask = nil
             totalDownloadSpeed = 0
@@ -298,6 +326,17 @@ final class TorrentStore {
         }
     }
 
+    private func requestSpeedHistory(_ client: EngineClient) {
+        guard historyTask == nil else { return }
+        historyTask = Task { [weak self] in
+            guard let samples = try? await client.getSpeedHistory(), !Task.isCancelled,
+                  let self, isWindowVisible else { return }
+            history.advance(to: Date())
+            for sample in samples { _ = history.append(sample) }
+            chartBands = history.bands
+        }
+    }
+
     private func runFullStream(client: EngineClient) async {
         while !Task.isCancelled && isEngineAvailable {
             do {
@@ -307,6 +346,12 @@ final class TorrentStore {
                     case .snapshot(let snapshot):
                         totalDownloadSpeed = snapshot.totalDownloadSpeed
                         totalUploadSpeed = snapshot.totalUploadSpeed
+                        lifetimeReceivedBytes = snapshot.lifetimeReceivedBytes ?? lifetimeReceivedBytes
+                        lifetimeSentBytes = snapshot.lifetimeSentBytes ?? lifetimeSentBytes
+                        if let sample = snapshot.latestSpeedSample, sample != lastSpeedSample {
+                            lastSpeedSample = sample
+                            if history.append(sample) { chartBands = history.bands }
+                        }
                         applyTorrents(snapshot.torrents, allowNotifications: hasSeededInitialState)
                         hasSeededInitialState = true
                     case .returned(let returned):
@@ -356,6 +401,8 @@ final class TorrentStore {
     }
 
     private func cancelStreams() {
+        historyTask?.cancel()
+        historyTask = nil
         streamTask?.cancel()
         streamTask = nil
         lifecycleTask?.cancel()
@@ -403,9 +450,41 @@ final class TorrentStore {
             knownCompletion[t.infoHash] = t.isCompleted
         }
         torrents = returnedTransitions.isEmpty ? incoming : incoming.map(preservingReturned)
+        if isWindowVisible { refreshErrors(incoming) }
+    }
+
+    private func refreshErrors(_ incoming: [Torrent]) {
+        var active: Set<String> = []
+        for torrent in incoming where torrent.status == .error {
+            active.insert(torrent.id)
+            recordError(torrent)
+        }
+        if errorText.count != active.count {
+            errorText = errorText.filter { active.contains($0.key) }
+            errorSources = errorSources.filter { active.contains($0.key) }
+        }
+    }
+
+    private func recordError(_ torrent: Torrent) {
+        guard torrent.status == .error, let error = torrent.error else {
+            errorText.removeValue(forKey: torrent.id)
+            errorSources.removeValue(forKey: torrent.id)
+            return
+        }
+        let source = ErrorSource(error: error, savePath: torrent.savePath)
+        guard errorSources[torrent.id] != source else { return }
+        errorSources[torrent.id] = source
+        var missingBytes: Int64?
+        if error.code == .diskFull,
+           let space = try? FileManager.default.attributesOfFileSystem(forPath: torrent.savePath),
+           let free = (space[.systemFreeSize] as? NSNumber)?.int64Value {
+            missingBytes = max(0, torrent.totalBytes - torrent.downloadedBytes - free)
+        }
+        errorText[torrent.id] = TorrentErrorText(error: error, savePath: torrent.savePath, missingBytes: missingBytes)
     }
 
     private func upsert(_ torrent: Torrent) {
+        if isWindowVisible { recordError(torrent) }
         if knownCompletion[torrent.infoHash] == nil {
             knownCompletion[torrent.infoHash] = torrent.isCompleted
         }

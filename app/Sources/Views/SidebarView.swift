@@ -1,101 +1,98 @@
-import AppKit
 import SwiftUI
 
 struct SidebarView: View {
-    @Environment(EngineManager.self) private var engineManager
     @Environment(TorrentStore.self) private var store
 
     var body: some View {
-        @Bindable var bindableStore = store
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: 48)
 
-        List(SidebarFilter.allCases, selection: $bindableStore.selectedFilter) { filter in
-            HStack {
-                Label(filter.rawValue, systemImage: filter.systemImage)
+            HStack(spacing: 9) {
+                CorrentezaMark()
+                    .frame(width: 25, height: 23)
+                Text(AppIdentity.current.appName)
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 22)
+
+            let counts = store.counts
+            ForEach(SidebarFilter.allCases) { filter in
+                filterButton(filter, count: counts[filter, default: 0])
+            }
+
+            Spacer()
+
+            if let port = store.settings?.listenPort, port > 0 {
+                HStack(spacing: 8) {
+                    Circle().fill(WindowColor.paused).frame(width: 7, height: 7)
+                    Text("Porta \(String(port))")
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(WindowColor.secondary)
+                }
+                .padding(16)
+            }
+        }
+        .frame(width: 216)
+        .background(WindowColor.sidebar)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(WindowColor.divider).frame(width: 1)
+        }
+    }
+
+    private func filterButton(_ filter: SidebarFilter, count: Int) -> some View {
+        let active = store.selectedFilter == filter
+        return Button {
+            store.selectedFilter = filter
+        } label: {
+            HStack(spacing: 8) {
+                if let color = filter.dotColor {
+                    Circle().fill(color).frame(width: 7, height: 7)
+                }
+                Text(filter.rawValue)
+                    .font(.system(size: 13))
+                    .foregroundStyle(active ? WindowColor.activeFilterText : WindowColor.text)
                 Spacer()
-                Text("\(store.count(for: filter))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(.quaternary.opacity(0.6), in: Capsule())
+                Text(count.formatted(.number.locale(Formatters.brazil)))
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(WindowColor.tertiary)
             }
-            .tag(filter)
+            .padding(.vertical, 7)
+            .padding(.horizontal, 10)
+            .background(active ? WindowColor.activeFilter : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
         }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                Divider()
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 8, height: 8)
-                    Text(engineManager.state.statusLabel)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    if case .failed = engineManager.state {
-                        Button("Reiniciar") {
-                            engineManager.restartNow()
-                        }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                    }
-                }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .padding(.horizontal, 12)
+    }
+}
 
-                HStack(spacing: 12) {
-                    Label(Formatters.speed(store.totalDownloadSpeed), systemImage: "arrow.down")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Label(Formatters.speed(store.totalUploadSpeed), systemImage: "arrow.up")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-
-                if !store.defaultSavePath.isEmpty {
-                    Button {
-                        chooseDefaultFolder()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "folder")
-                            Text((store.defaultSavePath as NSString).abbreviatingWithTildeInPath)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Alterar pasta padrão de downloads")
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
+extension SidebarFilter {
+    var dotColor: Color? {
+        switch self {
+        case .all: return nil
+        case .downloading: return WindowColor.receive
+        case .seeding, .returned: return WindowColor.send
+        case .paused: return WindowColor.paused
         }
     }
+}
 
-    private var statusColor: Color {
-        switch engineManager.state {
-        case .running: return .green
-        case .starting, .restarting, .idle: return .orange
-        case .failed, .stopped: return .red
-        }
-    }
-
-    private func chooseDefaultFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Selecionar"
-        panel.message = "Escolha a pasta padrão de destino para novos torrents"
-        if !store.defaultSavePath.isEmpty {
-            panel.directoryURL = URL(fileURLWithPath: store.defaultSavePath)
-        }
-        if panel.runModal() == .OK, let url = panel.url {
-            Task {
-                await store.setDefaultSavePath(url.path)
+private struct CorrentezaMark: View {
+    var body: some View {
+        VStack(spacing: 2) {
+            HStack(alignment: .bottom, spacing: 3) {
+                Capsule().fill(WindowColor.receive).frame(width: 4, height: 8)
+                Capsule().fill(WindowColor.receive).frame(width: 4, height: 15)
+                Capsule().fill(WindowColor.send).frame(width: 4, height: 19)
+                Capsule().fill(WindowColor.send).frame(width: 4, height: 11)
             }
+            Rectangle().fill(WindowColor.rgb(0x5d5953)).frame(height: 1)
         }
+        .accessibilityHidden(true)
     }
 }

@@ -49,10 +49,20 @@ struct EngineClient: Sendable {
         return try await perform(req)
     }
 
+    func getSpeedHistory() async throws -> [SpeedSample] {
+        let request = try authorizedRequest(path: "/api/v1/speed-history")
+        let response: SpeedHistoryResponse = try await perform(request)
+        return response.samples
+    }
+
     func updateDefaultSavePath(_ path: String) async throws -> EngineSettings {
+        try await updateSettings(SettingsUpdate(defaultSavePath: path))
+    }
+
+    func updateSettings(_ update: SettingsUpdate) async throws -> EngineSettings {
         var req = try authorizedRequest(path: "/api/v1/settings", method: "PATCH")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(["defaultSavePath": path])
+        req.httpBody = try JSONEncoder().encode(update)
         return try await perform(req)
     }
 
@@ -108,6 +118,11 @@ struct EngineClient: Sendable {
     func resume(infoHash: String) async throws -> Torrent {
         let req = try authorizedRequest(path: "/api/v1/torrents/\(infoHash)/resume", method: "POST")
         return try await perform(req)
+    }
+
+    func verify(infoHash: String) async throws -> Torrent {
+        let request = try authorizedRequest(path: "/api/v1/torrents/\(infoHash)/verify", method: "POST")
+        return try await perform(request)
     }
 
     func updateFiles(infoHash: String, updates: [FileSelectionUpdate]) async throws -> Torrent {
