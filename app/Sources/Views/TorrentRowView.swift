@@ -126,7 +126,7 @@ struct TorrentRowView: View {
 
     private var progressBar: some View {
         let value = torrent.status == .metadata ? 0 : torrent.status == .seeding ? 1 : torrent.progress
-        return RoundedRectangle(cornerRadius: 2).fill(WindowColor.edge)
+        return RoundedRectangle(cornerRadius: 2).fill(WindowColor.glyphTrack)
             .overlay {
                 TorrentProgressShape(fraction: value).fill(progressColor)
             }
@@ -156,7 +156,7 @@ struct TorrentRowView: View {
         if hovered {
             if torrent.files.contains(where: { $0.selected && $0.completedBytes >= $0.length }) {
                 Button("Abrir") { TorrentLocation.open(torrent) }
-                    .buttonStyle(WindowButtonStyle(height: 26, fill: WindowColor.edge))
+                    .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
             }
             Button {
                 TorrentLocation.reveal(torrent)

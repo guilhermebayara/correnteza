@@ -11,7 +11,7 @@ struct SidebarView: View {
                 MareMark()
                     .frame(width: 24, height: 24)
                 Text(AppIdentity.current.appName)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 21, weight: .bold, design: .rounded))
                     .lineLimit(1)
             }
             .padding(.horizontal, 14)
@@ -58,11 +58,11 @@ struct SidebarView: View {
                 Text(count.formatted(.number.locale(Formatters.brazil)))
                     .font(.system(size: 12))
                     .monospacedDigit()
-                    .foregroundStyle(WindowColor.tertiary)
+                    .foregroundStyle(active ? WindowColor.activeFilterCount : WindowColor.tertiary)
             }
             .padding(.vertical, 7)
             .padding(.horizontal, 10)
-            .background(active ? WindowColor.activeFilter : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .background(active ? WindowColor.activeFilter : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -86,9 +86,9 @@ struct MareMark: View {
     var body: some View {
         ZStack {
             MareWaterShape()
-                .fill(WindowColor.rgb(0x86A8F5))
+                .fill(WindowColor.receive)
             MareMoonRingShape()
-                .fill(WindowColor.rgb(0xEADCBC), style: FillStyle(eoFill: true))
+                .fill(WindowColor.send, style: FillStyle(eoFill: true))
         }
         .accessibilityHidden(true)
     }

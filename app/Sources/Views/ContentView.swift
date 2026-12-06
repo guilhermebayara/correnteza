@@ -58,12 +58,6 @@ struct ContentView: View {
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 420, minHeight: 480)
         .background(WindowColor.content)
-        .overlay {
-            Rectangle()
-                .strokeBorder(WindowColor.edge, lineWidth: 1)
-                .ignoresSafeArea(.container, edges: .top)
-                .allowsHitTesting(false)
-        }
         .foregroundStyle(WindowColor.text)
         .preferredColorScheme(.dark)
         .sheet(isPresented: $isAddMagnetPresented) {
@@ -120,7 +114,7 @@ struct ContentView: View {
                     Text("Adicionar")
                 }
             }
-            .buttonStyle(WindowButtonStyle(fill: WindowColor.primaryButton, ink: WindowColor.primaryButtonText))
+            .buttonStyle(WindowButtonStyle.primary(horizontalPadding: compact ? 0 : 14))
             .disabled(!engineManager.state.isRunning)
             .help("Adicionar")
         }
@@ -156,10 +150,10 @@ struct ContentView: View {
                 .focused($searchFocused)
         }
         .font(.system(size: 13))
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 12)
         .frame(width: 200, height: 30)
-        .background(WindowColor.field, in: RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(WindowColor.fieldEdge) }
+        .background(WindowColor.field, in: RoundedRectangle(cornerRadius: 15))
+        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(WindowColor.fieldEdge) }
     }
 
     private func select(_ id: String, checkbox: Bool, in visible: [String]) {
@@ -263,7 +257,7 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
             window.appearance = NSAppearance(named: .darkAqua)
             window.titlebarAppearsTransparent = true
             window.titlebarSeparatorStyle = .none
-            window.backgroundColor = NSColor(srgbRed: 21 / 255, green: 20 / 255, blue: 19 / 255, alpha: 1)
+            window.backgroundColor = NSColor(srgbRed: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
             window.isMovableByWindowBackground = true
             reportVisible()
 

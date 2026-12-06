@@ -10,7 +10,7 @@ struct TransferSummaryView: View {
         Group {
             if store.counts[.all, default: 0] == 0 {
                 VStack(alignment: .leading, spacing: 6) {
-                    lifetimeSentence.font(.system(size: 18, weight: .semibold))
+                    lifetimeSentence.font(.system(size: 18, weight: .semibold, design: .rounded))
                     Text("Nada transferindo agora.")
                         .font(.system(size: 12))
                         .foregroundStyle(WindowColor.secondary)
@@ -29,7 +29,7 @@ struct TransferSummaryView: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
                         lifetimeSentence
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(.system(size: 20, weight: .semibold, design: .rounded))
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 3)
                         speeds
@@ -66,7 +66,7 @@ struct TransferSummaryView: View {
                         Text("↓ \(Formatters.speed(store.totalDownloadSpeed))").foregroundStyle(WindowColor.receive)
                         Text("↑ \(Formatters.speed(store.totalUploadSpeed))").foregroundStyle(WindowColor.send)
                     }
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                 } else {
                     HStack(spacing: 12) {
@@ -100,7 +100,7 @@ struct TransferSummaryView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(WindowColor.secondary)
             Text(Formatters.speed(value))
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: 22, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(color)
         }
@@ -145,7 +145,7 @@ private struct SpeedChart: View, Equatable {
             let width = max(1, step - gap)
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(WindowColor.content))
             context.fill(Path(CGRect(x: 0, y: baseline, width: size.width, height: 1)),
-                         with: .color(WindowColor.baseline))
+                         with: .color(WindowColor.waterline))
             for index in heights.download.indices {
                 let upload = heights.upload[index]
                 let download = heights.download[index]

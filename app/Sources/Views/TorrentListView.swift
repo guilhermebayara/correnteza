@@ -133,18 +133,17 @@ struct TorrentSelectionBar: View {
                     else if torrent.status != .paused { await store.pause(torrent) }
                 }
             }
-            .buttonStyle(WindowButtonStyle(border: WindowColor.secondaryEdge))
+            .buttonStyle(WindowButtonStyle.secondary())
 
             Button("Tirar da lista") {
                 apply(to: store.selectedTorrents) { await store.removeSelected($0, deleteFiles: false) }
             }
-            .buttonStyle(WindowButtonStyle(border: WindowColor.secondaryEdge))
+            .buttonStyle(WindowButtonStyle.secondary())
 
             Button("Apagar com os arquivos") {
                 apply(to: store.selectedTorrents) { await store.removeSelected($0, deleteFiles: true) }
             }
-            .buttonStyle(WindowButtonStyle(fill: WindowColor.delete, ink: WindowColor.deleteText,
-                                           border: WindowColor.deleteEdge))
+            .buttonStyle(WindowButtonStyle.delete())
         }
         .fixedSize()
         .disabled(isApplying)

@@ -17,7 +17,7 @@ struct AddMagnetSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Adicionar Magnet Link")
-                .font(.headline)
+                .font(.system(size: 18, weight: .bold, design: .rounded))
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Link Magnet")

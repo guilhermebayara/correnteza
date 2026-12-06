@@ -24,7 +24,7 @@ struct SpeedPanel: View {
                 .disabled(store.settings == nil || store.isUpdatingSettings)
             }
 
-            WindowDivider(color: WindowColor.baseline)
+            WindowDivider(color: WindowColor.divider)
 
             if let settings = store.settings {
                 let light = settings.lightMode == true
@@ -40,7 +40,7 @@ struct SpeedPanel: View {
         .frame(width: 290)
         .background(WindowColor.field, in: RoundedRectangle(cornerRadius: 12))
         .overlay {
-            RoundedRectangle(cornerRadius: 12).strokeBorder(WindowColor.baseline)
+            RoundedRectangle(cornerRadius: 12).strokeBorder(WindowColor.secondaryEdge)
                 .allowsHitTesting(false)
         }
         .foregroundStyle(WindowColor.text)
