@@ -130,11 +130,20 @@ final class AppLifecycleAndStoreTests: XCTestCase {
             }
         }
 
-        let store = TorrentStore(session: StubURLProtocol.makeSession(), completionNotifier: { _, _ in })
+        let store = TorrentStore(session: StubURLProtocol.makeSession(), windowVisible: false,
+                                 completionNotifier: { _, _ in })
         let url = URL(string: "http://127.0.0.1:59999")!
 
-        // 1. Window open -> full stream attempts reconnect
         store.connect(baseURL: url, token: "tok")
+        let launchesWithoutWindow = await waitUntil {
+            store.activeStreamMode == .lifecycle && lifecycleAttempts.withLock { $0 >= 1 }
+        }
+        XCTAssertTrue(launchesWithoutWindow)
+        XCTAssertEqual(streamAttempts.withLock { $0 }, 0)
+        let initialLifecycleCount = lifecycleAttempts.withLock { $0 }
+
+        // 1. Window open -> full stream attempts reconnect
+        store.setWindowVisible(true)
         let fullStarted = await waitUntil {
             store.activeStreamMode == .full && streamAttempts.withLock { $0 >= 1 }
         }
@@ -158,7 +167,7 @@ final class AppLifecycleAndStoreTests: XCTestCase {
 
         store.setWindowVisible(false)
         let lifecycleStarted = await waitUntil {
-            store.activeStreamMode == .lifecycle && lifecycleAttempts.withLock { $0 >= 1 }
+            store.activeStreamMode == .lifecycle && lifecycleAttempts.withLock { $0 > initialLifecycleCount }
         }
         XCTAssertTrue(lifecycleStarted)
 

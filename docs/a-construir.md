@@ -13,3 +13,18 @@ Criar `.githooks/pre-push` (como nos repositórios de referência) bloqueando pu
 ## 3. Marca visual no ícone do Debug
 
 O MVP ainda não tem conjunto de ícones próprio (`AppIcon` no asset catalog). Quando o app ganhar ícone próprio em `app/`, criar uma variante simples para o alvo Debug (por exemplo uma faixa discreta de Debug) para diferenciar os dois ícones no Dock e no Seletor de Aplicativos além do nome `Correnteza Debug`.
+
+## 4. Localizar pasta na caixa de erro (GUI-299)
+
+Adicionar “Localizar pasta” à caixa de erro. A ação precisa de um endpoint para trocar o `savePath` do torrent.
+
+## 5. Porta aberta no rodapé da barra lateral (GUI-300)
+
+Mostrar “Porta aberta no roteador” no pé da barra lateral quando a sessão de rede disponibilizar essa informação.
+
+## Pendências das revisões COR-13 e COR-14
+
+- Com a janela fechada, o stream SSE `lifecycle` fica aberto após a resposta da última pausa ou com um torrent com metadados e zero bytes selecionados que o motor informa como `downloading`. Reavaliar o trabalho pendente ao aplicar a resposta e se seleção vazia merece outro status. Hoje o custo é um socket parado, sem envios periódicos.
+- A fila SSE acumula transições enquanto o cliente não lê, desde antes do PR 3. Na COR-13, 4.096 ficaram pendentes e chegaram em ordem quando a leitura voltou. Definir um teto por cliente quando houver outro consumidor além do app.
+- Se “Mostrar no Finder” ficar sem alvo e sem pasta de destino, tratar o caso junto com “Localizar pasta” na sessão que vai definir a escolha da pasta ao adicionar um torrent (GUI-299).
+- Nas medições da COR-14, a janela do Debug reapareceu sozinha tanto na main quanto na branch. O macOS registrou a ativação sem passar pelo gancho de reabertura. A causa ficou indeterminada. Investigar se ocorrer em uso real.

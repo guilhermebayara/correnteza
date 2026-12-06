@@ -9,7 +9,7 @@ Este arquivo vale para qualquer agente e sessão. O `CLAUDE.md` aponta para cá.
 1. Leia `docs/decisoes.md`. O que está registrado lá foi decidido pelo Gui e segue valendo. Se algo parecer errado, traga como pergunta no relatório sem reabrir a decisão por conta própria.
 2. Leia `SPEC.md` quando tocar na API HTTP, nos eventos SSE ou no esquema do `state.json`.
 3. Faça apenas o escopo pedido na sessão.
-4. O Correnteza é feito só no Antigravity e no Cursor, inclusive interface (decisão do Gui em 04/12). Qualquer decisão de interface ou layout novo que a tarefa não pediu interrompe a mudança naquele ponto e volta ao chat como pergunta.
+4. O Correnteza é feito no Antigravity, no Cursor e no Codex (decisão do Gui em 05/12). O conceito visual sai do chat em docs/conceito.md, e a sessão aplica o que está decidido. Decisão de interface ou layout que o conceito não cobre interrompe a mudança naquele ponto e volta ao chat como pergunta.
 
 ## Arquitetura em poucas linhas
 
@@ -42,6 +42,7 @@ Do mesmo código saem dois aplicativos que podem rodar ao mesmo tempo sem confli
 - Suíte completa (motor e app): `./scripts/test.sh`
   Roda `go -C engine test -race ./...` e os testes unitários do app (`CorrentezaTests`) via `xcodebuild test` com `CORRENTEZA_TEST_DATA_DIR` em pasta temporária isolada.
 - Testes apenas do motor em Go: `go -C engine test -race -v ./...`
+- Prévia isolada da janela: `./scripts/previa.sh` compila e abre o Debug com um enxame local descartado ao sair. Use `./scripts/previa.sh --vazia` para abrir com a fila vazia.
 
 ## Branches
 
@@ -92,6 +93,16 @@ Descarte a primeira amostra do `top`. Use a média de CPU nas 36 amostras seguin
 | (c) Torrent ativo, janela fechada | 0,000% / 52,79 / 88,28 / 0,083 | 0,003% / 50,68 / 90,58 / 0,061 | 1,192% / 45,75 / 13,256 | 1,331% / 47,34 / 17,250 |
 | (d) Torrent ativo, janela aberta | 0,800% / 60,83 / 118,13 / 1,033 | 1,000% / 53,18 / 110,13 / 0,694 | 1,094% / 49,09 / 16,544 | 1,061% / 48,94 / 14,583 |
 | (e) Só semeando, conectado e sem envio, janela fechada | 0,117% / 50,60 / 30,56 / 0,194 | 0,028% / 51,42 / 41,23 / 0,139 | 0,192% / 21,50 / 2,350 | 0,206% / 18,95 / 1,911 |
+
+## Peso de cada achado
+
+Antes de decidir a próxima etapa, o chat do projeto pesa cada achado (defeito de revisão, caso de borda, pergunta de relatório, ideia de melhoria). A meta é cobrir com precisão os usos recorrentes e seguir construindo, sem ficar preso em caso raro.
+
+- Ação imediata: o que grava dado errado, faz um texto afirmar algo falso ou quebra um uso que acontece de verdade. Segura o merge e vai para a sessão de correção.
+- Trava o que vem depois: o que a próxima feature vai precisar ou piorar se ficar. Entra antes dela.
+- Espera: o resto. Vai com uma linha para docs/a-construir.md e entra quando a tela ou a regra for mexida de novo.
+
+Quanto mais de borda e menos crítico, mais dá para esperar e ver se o problema existe de fato. Deixar um caso sem solução só vale se isso não gera dado inconsistente, regra espalhada ou conserto mais caro depois; se gera, sobe para ação imediata. A revisão continua procurando tudo, e o peso decide o que vira trabalho agora. A sessão de correção segue a lista que o chat escreve e traz como pergunta, no relatório, o achado que ela acha que está no grupo errado.
 
 ## Fim de toda sessão
 

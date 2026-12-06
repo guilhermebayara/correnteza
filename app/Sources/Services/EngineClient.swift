@@ -49,10 +49,20 @@ struct EngineClient: Sendable {
         return try await perform(req)
     }
 
+    func getSpeedHistory() async throws -> [SpeedSample] {
+        let request = try authorizedRequest(path: "/api/v1/speed-history")
+        let response: SpeedHistoryResponse = try await perform(request)
+        return response.samples
+    }
+
     func updateDefaultSavePath(_ path: String) async throws -> EngineSettings {
+        try await updateSettings(SettingsUpdate(defaultSavePath: path))
+    }
+
+    func updateSettings(_ update: SettingsUpdate) async throws -> EngineSettings {
         var req = try authorizedRequest(path: "/api/v1/settings", method: "PATCH")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(["defaultSavePath": path])
+        req.httpBody = try JSONEncoder().encode(update)
         return try await perform(req)
     }
 
@@ -110,6 +120,11 @@ struct EngineClient: Sendable {
         return try await perform(req)
     }
 
+    func verify(infoHash: String) async throws -> Torrent {
+        let request = try authorizedRequest(path: "/api/v1/torrents/\(infoHash)/verify", method: "POST")
+        return try await perform(request)
+    }
+
     func updateFiles(infoHash: String, updates: [FileSelectionUpdate]) async throws -> Torrent {
         var req = try authorizedRequest(path: "/api/v1/torrents/\(infoHash)/files", method: "PUT")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -126,76 +141,61 @@ struct EngineClient: Sendable {
         return try await perform(req)
     }
 
-    func eventStream() -> AsyncThrowingStream<SnapshotEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    var req = try authorizedRequest(path: "/api/v1/events?mode=full")
-                    req.timeoutInterval = TimeInterval.infinity
-                    let (bytes, response) = try await session.bytes(for: req)
-                    guard let http = response as? HTTPURLResponse,
-                          (200..<300).contains(http.statusCode) else {
-                        let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-                        throw EngineClientError.serverError(
-                            statusCode: code,
-                            message: "Falha no stream de eventos (HTTP \(code))."
-                        )
-                    }
-
-                    let decoder = JSONDecoder()
-                    for try await line in bytes.lines {
-                        try Task.checkCancellation()
-                        if line.hasPrefix("data: ") {
-                            let jsonStr = String(line.dropFirst(6))
-                            if let data = jsonStr.data(using: .utf8),
-                               let snapshot = try? decoder.decode(SnapshotEvent.self, from: data) {
-                                continuation.yield(snapshot)
-                            }
-                        }
-                    }
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
-        }
+    enum Event: Sendable {
+        case snapshot(SnapshotEvent)
+        case completed(CompletedEvent)
+        case returned(ReturnedEvent)
     }
 
-    func lifecycleStream() -> AsyncThrowingStream<CompletedEvent, Error> {
+    enum EventMode: String, Sendable {
+        case full
+        case lifecycle
+    }
+
+    func events(mode: EventMode) -> AsyncThrowingStream<Event, Error> {
         AsyncThrowingStream { continuation in
+            // Roda sozinho: lê eventos conforme chegam. A inscrição é cancelada
+            // com o stream do store, que escolhe o modo pela visibilidade da janela.
             let task = Task {
                 do {
-                    var req = try authorizedRequest(path: "/api/v1/events?mode=lifecycle")
-                    req.timeoutInterval = TimeInterval.infinity
-                    let (bytes, response) = try await session.bytes(for: req)
-                    guard let http = response as? HTTPURLResponse,
-                          (200..<300).contains(http.statusCode) else {
+                    var request = try authorizedRequest(path: "/api/v1/events?mode=\(mode.rawValue)")
+                    request.timeoutInterval = .infinity
+                    let (bytes, response) = try await session.bytes(for: request)
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
                         throw EngineClientError.serverError(
-                            statusCode: code,
-                            message: "Falha no stream de ciclo de vida (HTTP \(code))."
+                            statusCode: code, message: "Falha no stream de eventos (HTTP \(code))."
                         )
                     }
 
                     let decoder = JSONDecoder()
-                    var currentEvent = ""
+                    var eventName: Substring?
+                    // O motor envia um nome e uma linha JSON por evento.
                     for try await line in bytes.lines {
                         try Task.checkCancellation()
-                        if line.hasPrefix("event: ") {
-                            currentEvent = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces)
-                        } else if line.hasPrefix("data: ") {
-                            let jsonStr = String(line.dropFirst(6))
-                            if currentEvent == "completed" || currentEvent.isEmpty,
-                               let data = jsonStr.data(using: .utf8),
-                               let completed = try? decoder.decode(CompletedEvent.self, from: data) {
-                                continuation.yield(completed)
+                        if line.hasPrefix("event:") {
+                            eventName = line.dropFirst(6).drop(while: { $0 == " " })
+                        } else if line.hasPrefix("data:") {
+                            defer { eventName = nil }
+                            let data = Data(line.dropFirst(5).utf8)
+                            switch eventName {
+                            case "snapshot":
+                                if let event = try? decoder.decode(SnapshotEvent.self, from: data) {
+                                    continuation.yield(.snapshot(event))
+                                }
+                            case "completed":
+                                if let event = try? decoder.decode(CompletedEvent.self, from: data) {
+                                    continuation.yield(.completed(event))
+                                }
+                            case "returned":
+                                if let event = try? decoder.decode(ReturnedEvent.self, from: data) {
+                                    continuation.yield(.returned(event))
+                                }
+                            default:
+                                break
                             }
-                            currentEvent = ""
+                        } else if line.isEmpty {
+                            eventName = nil
                         }
                     }
                     continuation.finish()
@@ -205,9 +205,7 @@ struct EngineClient: Sendable {
                     continuation.finish(throwing: error)
                 }
             }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 

@@ -216,6 +216,92 @@ final class EngineClientTests: XCTestCase {
         XCTAssertTrue(calls.contains { $0.0 == "DELETE" && $0.1 == "/api/v1/torrents/\(addedMag.infoHash)?deleteFiles=true" })
     }
 
+    @MainActor
+    func testPausingInDownloadingExcludesTorrentFromDeletion() async throws {
+        try await assertOnlyVisibleTorrentsAreDeleted(filter: .downloading, status: .downloading,
+                                                      updatedStatus: .paused) { store, hidden in
+            await store.pause(hidden)
+        }
+    }
+
+    @MainActor
+    func testResumingInPausedExcludesTorrentFromDeletion() async throws {
+        try await assertOnlyVisibleTorrentsAreDeleted(filter: .paused, status: .paused,
+                                                      updatedStatus: .downloading) { store, hidden in
+            await store.resume(hidden)
+        }
+    }
+
+    @MainActor
+    func testSearchingExcludesHiddenTorrentFromDeletion() async throws {
+        try await assertOnlyVisibleTorrentsAreDeleted(filter: .all, status: .downloading,
+                                                      updatedStatus: .downloading) { store, _ in
+            store.searchText = "visivel"
+        }
+    }
+
+    @MainActor
+    private func assertOnlyVisibleTorrentsAreDeleted(
+        filter: SidebarFilter, status: TorrentStatus, updatedStatus: TorrentStatus,
+        changeVisibility: (TorrentStore, Torrent) async -> Void
+    ) async throws {
+        let hiddenID = String(repeating: "a", count: 40)
+        let visibleID = String(repeating: "b", count: 40)
+        let hidden = sampleTorrentJSON(infoHash: hiddenID, status: status.rawValue)
+        var visible = sampleTorrentJSON(infoHash: visibleID, status: status.rawValue)
+        visible["name"] = "Visível.iso"
+        var updated = hidden
+        updated["status"] = updatedStatus.rawValue
+        let initialData = try JSONSerialization.data(withJSONObject: ["torrents": [hidden, visible]])
+        let updatedData = try JSONSerialization.data(withJSONObject: updated)
+        let deletions = OSAllocatedUnfairLock<[URL]>(initialState: [])
+        StubURLProtocol.setHandler { request in
+            let url = try XCTUnwrap(request.url)
+            let data: Data
+            switch request.httpMethod {
+            case "DELETE":
+                deletions.withLock { $0.append(url) }
+                data = try JSONEncoder().encode(DeleteTorrentResponse(
+                    deleted: true, infoHash: url.lastPathComponent, deletedFiles: true
+                ))
+            case "POST":
+                data = updatedData
+            default:
+                switch url.lastPathComponent {
+                case "torrents": data = initialData
+                case "settings": data = Data(#"{"defaultSavePath":"/tmp"}"#.utf8)
+                default: data = Data()
+                }
+            }
+            return (try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                  headerFields: ["Content-Type": "application/json"])), data)
+        }
+
+        let store = TorrentStore(session: StubURLProtocol.makeSession())
+        store.connect(baseURL: baseURL, token: token)
+        defer { store.disconnect() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while store.activeStreamMode != .full, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.activeStreamMode, .full)
+        let torrent = try XCTUnwrap(store.torrents.first { $0.id == hiddenID })
+        store.selectedFilter = filter
+        store.selectedTorrentIDs = [hiddenID, visibleID]
+
+        await changeVisibility(store, torrent)
+
+        XCTAssertEqual(store.filteredTorrents.map(\.id), [visibleID])
+        XCTAssertEqual(store.selectedTorrentIDs, [visibleID])
+        await store.removeSelected(torrent, deleteFiles: true)
+        for selected in store.selectedTorrents {
+            await store.removeSelected(selected, deleteFiles: true)
+        }
+        let requests = deletions.withLock { $0 }
+        XCTAssertEqual(requests.map(\.lastPathComponent), [visibleID])
+        XCTAssertEqual(requests.map(\.query), ["deleteFiles=true"])
+    }
+
     func testServerErrorDecoding() async {
         StubURLProtocol.setHandler { req in
             let data = try JSONSerialization.data(withJSONObject: [
@@ -258,9 +344,9 @@ final class EngineClientTests: XCTestCase {
                 .queryItems?.first(where: { $0.name == "mode" })?.value
             let sseText: String
             if mode == "lifecycle" {
-                sseText = "event: completed\ndata: \(compLine)\n\n"
+                sseText = "event: returned\ndata: \(compLine)\n\nevent: completed\ndata: \(compLine)\n\n"
             } else {
-                sseText = "event: snapshot\ndata: \(snapLine)\n\n"
+                sseText = "event: returned\ndata: \(compLine)\n\nevent: snapshot\ndata: \(snapLine)\n\n"
             }
             let resp = HTTPURLResponse(
                 url: req.url!,
@@ -272,19 +358,76 @@ final class EngineClientTests: XCTestCase {
         }
 
         let client = makeClient()
-        var snapshots: [SnapshotEvent] = []
-        for try await snap in client.eventStream() {
-            snapshots.append(snap)
+        var full: [EngineClient.Event] = []
+        for try await event in client.events(mode: .full) { full.append(event) }
+        guard full.count == 2, case .returned(let returned) = full[0],
+              case .snapshot(let snapshot) = full[1] else {
+            return XCTFail("Esperava returned seguido de snapshot.")
         }
-        XCTAssertEqual(snapshots.count, 1)
-        XCTAssertEqual(snapshots[0].totalDownloadSpeed, 512)
-        XCTAssertEqual(snapshots[0].torrents.first?.name, "sample.iso")
+        XCTAssertEqual(returned.name, "sample.iso")
+        XCTAssertEqual(snapshot.totalDownloadSpeed, 512)
+        XCTAssertEqual(snapshot.torrents.first?.infoHash, returned.infoHash)
 
-        var completions: [CompletedEvent] = []
-        for try await evt in client.lifecycleStream() {
-            completions.append(evt)
+        var lifecycle: [EngineClient.Event] = []
+        for try await event in client.events(mode: .lifecycle) { lifecycle.append(event) }
+        guard lifecycle.count == 2, case .returned(let lifecycleReturned) = lifecycle[0],
+              case .completed(let completed) = lifecycle[1] else {
+            return XCTFail("Esperava returned seguido de completed.")
         }
-        XCTAssertEqual(completions, [CompletedEvent(infoHash: "0123456789abcdef0123456789abcdef01234567", name: "sample.iso")])
+        XCTAssertEqual(lifecycleReturned, returned)
+        XCTAssertEqual(completed, CompletedEvent(infoHash: returned.infoHash, name: "sample.iso"))
+    }
+
+    @MainActor
+    func testRepeatedSampleExpiresUsingSnapshotTimestamp() async throws {
+        let now = Date()
+        let first = now.formatted(.iso8601)
+        let later = now.addingTimeInterval(660).formatted(.iso8601)
+        let sample = SpeedSample(timestamp: first, downloadSpeed: 512, uploadSpeed: 128)
+        let torrentData = try JSONSerialization.data(withJSONObject: sampleTorrentJSON(status: "paused"))
+        let torrent = try JSONDecoder().decode(Torrent.self, from: torrentData)
+        let snapshots = [
+            SnapshotEvent(timestamp: first, totalDownloadSpeed: 0, totalUploadSpeed: 0,
+                          lifetimeReceivedBytes: 1, lifetimeSentBytes: nil,
+                          latestSpeedSample: sample, torrents: [torrent]),
+            SnapshotEvent(timestamp: later, totalDownloadSpeed: 0, totalUploadSpeed: 0,
+                          lifetimeReceivedBytes: 2, lifetimeSentBytes: nil,
+                          latestSpeedSample: sample, torrents: [torrent]),
+        ]
+        let events = try snapshots.map { snapshot in
+            "event: snapshot\ndata: \(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self))\n\n"
+        }
+        StubURLProtocol.setHandler { request in
+            let url = try XCTUnwrap(request.url)
+            let data: Data
+            let contentType: String
+            switch url.lastPathComponent {
+            case "events":
+                data = Data(events.joined().utf8)
+                contentType = "text/event-stream"
+            case "settings":
+                data = Data(#"{"defaultSavePath":"/tmp"}"#.utf8)
+                contentType = "application/json"
+            case "torrents":
+                data = Data(#"{"torrents":[]}"#.utf8)
+                contentType = "application/json"
+            default:
+                data = Data(#"{"samples":[]}"#.utf8)
+                contentType = "application/json"
+            }
+            return (try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                  headerFields: ["Content-Type": contentType])), data)
+        }
+
+        let store = TorrentStore(session: StubURLProtocol.makeSession())
+        store.connect(baseURL: baseURL, token: token)
+        defer { store.disconnect() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while store.lifetimeReceivedBytes != 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.lifetimeReceivedBytes, 2)
+        XCTAssertEqual(store.chartBands, Array(repeating: nil, count: 60))
     }
 
     func testDecodeExtendedMotorModelsAndValues() throws {
