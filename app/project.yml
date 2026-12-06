@@ -21,6 +21,7 @@ targets:
     platform: macOS
     sources:
       - path: Sources
+      - path: Resources/Mare.icon
       - path: Resources/mare-engine
         buildPhase: resources
     entitlements:
@@ -28,6 +29,7 @@ targets:
     settings:
       base:
         PRODUCT_MODULE_NAME: Mare
+        ASSETCATALOG_COMPILER_APPICON_NAME: Mare
         INFOPLIST_FILE: Info.plist
         CODE_SIGN_ENTITLEMENTS: Mare.entitlements
         COMBINE_HIDPI_IMAGES: YES

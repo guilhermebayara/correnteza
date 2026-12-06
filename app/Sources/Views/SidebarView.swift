@@ -9,7 +9,7 @@ struct SidebarView: View {
 
             HStack(spacing: 9) {
                 MareMark()
-                    .frame(width: 25, height: 23)
+                    .frame(width: 24, height: 24)
                 Text(AppIdentity.current.appName)
                     .font(.system(size: 17, weight: .semibold))
                     .lineLimit(1)
@@ -82,17 +82,50 @@ extension SidebarFilter {
     }
 }
 
-private struct MareMark: View {
+struct MareMark: View {
     var body: some View {
-        VStack(spacing: 2) {
-            HStack(alignment: .bottom, spacing: 3) {
-                Capsule().fill(WindowColor.receive).frame(width: 4, height: 8)
-                Capsule().fill(WindowColor.receive).frame(width: 4, height: 15)
-                Capsule().fill(WindowColor.send).frame(width: 4, height: 19)
-                Capsule().fill(WindowColor.send).frame(width: 4, height: 11)
-            }
-            Rectangle().fill(WindowColor.rgb(0x5d5953)).frame(height: 1)
+        ZStack {
+            MareWaterShape()
+                .fill(WindowColor.rgb(0x86A8F5))
+            MareMoonRingShape()
+                .fill(WindowColor.rgb(0xEADCBC), style: FillStyle(eoFill: true))
         }
         .accessibilityHidden(true)
+    }
+}
+
+private struct MareWaterShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let scale = min(rect.width, rect.height) / 670
+        let cx = rect.midX
+        let cy = rect.midY
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: cx + (x - 512) * scale, y: cy + (y - 512) * scale)
+        }
+        let radius = 265 * scale
+        let startAngle = Angle(radians: atan2(540 - 512, 775.5 - 512))
+        let endAngle = Angle(radians: atan2(540 - 512, 248.5 - 512))
+
+        var path = Path()
+        path.move(to: pt(248.5, 540))
+        path.addCurve(to: pt(512, 540), control1: pt(330, 490), control2: pt(410, 490))
+        path.addCurve(to: pt(775.5, 540), control1: pt(614, 590), control2: pt(690, 590))
+        path.addArc(center: CGPoint(x: cx, y: cy), radius: radius,
+                    startAngle: startAngle, endAngle: endAngle, clockwise: false)
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct MareMoonRingShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let scale = min(rect.width, rect.height) / 670
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let outer = 335 * scale
+        let inner = 265 * scale
+        var path = Path()
+        path.addEllipse(in: CGRect(x: center.x - outer, y: center.y - outer, width: outer * 2, height: outer * 2))
+        path.addEllipse(in: CGRect(x: center.x - inner, y: center.y - inner, width: inner * 2, height: inner * 2))
+        return path
     }
 }
