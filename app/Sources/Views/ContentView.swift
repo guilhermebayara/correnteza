@@ -11,6 +11,7 @@ struct ContentView: View {
     @AppStorage("torrentSort") private var sort: TorrentSort = .recent
     @State private var sidebarHidden = false
     @State private var isAddMagnetPresented = false
+    @State private var isCleanupPresented = false
     @State private var isDropTargeted = false
     @State private var selectionAnchor: String?
     @FocusState private var searchFocused: Bool
@@ -27,7 +28,9 @@ struct ContentView: View {
                     WindowDivider()
                     TransferSummaryView(compact: compact)
                     WindowDivider()
-                    TorrentListView(compact: compact, sort: sort, onSelect: select)
+                    TorrentListView(compact: compact, sort: sort, onSelect: select, onCleanup: {
+                        isCleanupPresented = true
+                    })
                     TorrentSelectionBar()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -65,6 +68,11 @@ struct ContentView: View {
                 Task { await store.addMagnet(uri: uri, savePath: savePath) }
             }
         }
+        .sheet(isPresented: $isCleanupPresented) {
+            CleanupSheet(torrents: store.returnedTorrents(sortedBy: sort)) { actions in
+                await store.performCleanup(actions)
+            }
+        }
         .alert("Erro", isPresented: Binding(
             get: { store.lastError != nil },
             set: { if !$0 { store.lastError = nil } }
@@ -88,7 +96,8 @@ struct ContentView: View {
     }
 
     private func header(compact: Bool, showsSidebar: Bool) -> some View {
-        HStack(spacing: 12) {
+        let alignedToTrafficLights = compact || !showsSidebar
+        return HStack(spacing: 12) {
             if compact {
                 Spacer(minLength: WindowTrafficLights.sidebarButtonLeading)
                 filterMenu
@@ -119,7 +128,8 @@ struct ContentView: View {
             .help("Adicionar")
         }
         .padding(.horizontal, compact ? 16 : 24)
-        .frame(height: 52)
+        .frame(height: alignedToTrafficLights ? WindowTrafficLights.stripHeight : 52)
+        .frame(height: 52, alignment: alignedToTrafficLights ? .top : .center)
     }
 
     private var filterMenu: some View {
@@ -174,7 +184,7 @@ struct ContentView: View {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard !isAddMagnetPresented else { return false }
+        guard !isAddMagnetPresented, !isCleanupPresented else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers == .command, event.charactersIgnoringModifiers == "f", store.isSearchAvailable {
             searchFocused = true
@@ -187,8 +197,9 @@ struct ContentView: View {
         }
         if modifiers == .command, event.charactersIgnoringModifiers == "a",
            !(event.window?.firstResponder is NSTextView) {
-            store.selectedTorrentIDs = Set(store.filteredTorrents.map(\.id))
-            selectionAnchor = store.filteredTorrents.sorted(by: sort.orders).first?.id
+            let visible = store.visibleTorrents(sortedBy: sort)
+            store.selectedTorrentIDs = Set(visible.map(\.id))
+            selectionAnchor = visible.first?.id
             return true
         }
         return false

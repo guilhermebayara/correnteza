@@ -6,22 +6,39 @@ struct TorrentRowView: View {
     let error: TorrentErrorText?
     let compact: Bool
     let selected: Bool
+    let hasAnySelection: Bool
     let expanded: Bool
     let onSelect: (Bool) -> Void
     let onExpand: () -> Void
 
     @State private var hovered = false
 
+    private var showCheckbox: Bool {
+        hovered || hasAnySelection || selected
+    }
+
+    private var showsOpenButton: Bool {
+        torrent.canOpen && (torrent.cycleStage == .ready || hovered)
+    }
+
+    private var showsSpeed: Bool {
+        torrent.status != .paused && torrent.status != .error
+            && (torrent.downloadSpeed > 0 || torrent.uploadSpeed > 0)
+    }
+
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: compact ? 8 : 10) {
             if !compact {
                 WindowCheckbox(label: "Selecionar \(torrent.name)", checked: selected) { onSelect(true) }
+                    .opacity(showCheckbox ? 1 : 0)
+                    .allowsHitTesting(showCheckbox)
             }
+
             Button(action: onExpand) {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(WindowColor.tertiary)
-                    .frame(width: 22, height: 24)
+                    .frame(width: compact ? 18 : 20, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -30,32 +47,35 @@ struct TorrentRowView: View {
             .opacity(torrent.files.isEmpty ? 0 : 1)
             .disabled(torrent.files.isEmpty)
 
+            TorrentGlyphView(torrent: torrent, size: compact ? 22 : 28).equatable()
+
             if compact {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        name
-                        Spacer(minLength: 4)
-                        hoverActions
-                        speed
-                    }
-                    progressBar
+                VStack(alignment: .leading, spacing: 3) {
+                    name
                     status.font(.system(size: 11))
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 8) {
-                        name
-                        Spacer(minLength: 2)
-                        status.font(.system(size: 12))
+                    if showsSpeed || showsOpenButton || hovered {
+                        HStack(spacing: 8) {
+                            speed(fontSize: 12)
+                            Spacer(minLength: 4)
+                            rowActions
+                        }
                     }
-                    progressBar
                 }
-                hoverActions
-                speed.frame(width: 92, alignment: .trailing)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    name
+                    status.font(.system(size: 12))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                rowActions
+                speed(fontSize: 13)
+                    .frame(width: 92, alignment: .trailing)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
         .background(selected ? WindowColor.selection : hovered ? WindowColor.hover : .clear,
                     in: RoundedRectangle(cornerRadius: 9))
         .contentShape(Rectangle())
@@ -68,96 +88,79 @@ struct TorrentRowView: View {
         Text(torrent.name)
             .font(.system(size: compact ? 13 : 14, weight: .medium))
             .lineLimit(1)
+            .truncationMode(.tail)
             .frame(minWidth: 24, alignment: .leading)
     }
 
     private var status: some View {
-        HStack(spacing: 4) {
-            if torrent.status == .error {
-                Circle().fill(WindowColor.error).frame(width: 6, height: 6)
-            }
-            let details = Text(verbatim: statusText)
-            let returnedMark = Text(" · ✓ Devolvido").foregroundColor(WindowColor.send)
-            (isReturnedDownload ? Text("\(details)\(returnedMark)") : details)
-                .lineLimit(1)
-        }
-        .monospacedDigit()
-        .foregroundStyle(statusColor)
+        let details = Text(verbatim: statusText)
+        let returnedMark = Text(" · devolvido").foregroundColor(WindowColor.send)
+        return (torrent.isReturnedDownloading ? Text("\(details)\(returnedMark)") : details)
+            .lineLimit(1)
+            .monospacedDigit()
+            .foregroundStyle(statusColor)
     }
 
     private var statusText: String {
-        let progress = Formatters.percent(torrent.progress)
-        switch torrent.status {
-        case .downloading:
-            let details = "\(progress) de \(Formatters.bytes(torrent.totalBytes))"
-            return torrent.etaSeconds.map { "\(details) · \(Formatters.eta($0))" } ?? details
-        case .metadata:
-            return "Buscando informações do torrent"
-        case .seeding:
-            let state = torrent.returned == true ? "✓ Devolvido" : "Semeando"
-            return "\(state) · razão \(Formatters.ratio(torrent.ratio ?? 0))"
-        case .paused:
-            return "Pausado · \(progress) de \(Formatters.bytes(torrent.totalBytes))"
-        case .verifying:
-            return "Verificando \(progress)"
-        case .error:
+        if torrent.status == .error {
             return error?.short ?? "Parou com erro"
         }
-    }
 
-    private var isReturnedDownload: Bool {
-        torrent.status == .downloading && torrent.returned == true
+        switch torrent.cycleStage {
+        case .arriving:
+            let progress = Formatters.percent(torrent.progress)
+            switch torrent.status {
+            case .metadata:
+                return "Buscando informações do torrent"
+            case .paused:
+                return "Pausado · \(progress) de \(Formatters.bytes(torrent.totalBytes))"
+            case .verifying:
+                return "Verificando \(progress)"
+            default:
+                let details = "\(progress) de \(Formatters.bytes(torrent.totalBytes))"
+                return torrent.etaSeconds.map { "\(details) · \(Formatters.eta($0))" } ?? details
+            }
+        case .ready:
+            let ratioText = Formatters.ratio(torrent.ratio ?? 0)
+            if torrent.status == .paused {
+                return "Pausado · razão \(ratioText)"
+            }
+            return "razão \(ratioText) · falta devolver \(Formatters.bytes(torrent.remainingToReturnBytes))"
+        case .returned:
+            let ratioText = Formatters.ratio(torrent.ratio ?? 1)
+            let base = "razão \(ratioText) · \(Formatters.bytes(torrent.totalBytes))"
+            return torrent.status == .paused ? "Pausado · \(base)" : base
+        }
     }
 
     private var statusColor: Color {
-        if torrent.status == .error { return WindowColor.errorText }
-        if torrent.status == .seeding, torrent.returned == true { return WindowColor.send }
-        return WindowColor.secondary
-    }
-
-    private var progressColor: Color {
-        switch torrent.status {
-        case .downloading, .metadata, .verifying: return WindowColor.receive
-        case .seeding: return WindowColor.send
-        case .paused: return WindowColor.paused
-        case .error: return WindowColor.error
-        }
-    }
-
-    private var progressBar: some View {
-        let value = torrent.status == .metadata ? 0 : torrent.status == .seeding ? 1 : torrent.progress
-        return RoundedRectangle(cornerRadius: 2).fill(WindowColor.glyphTrack)
-            .overlay {
-                TorrentProgressShape(fraction: value).fill(progressColor)
-            }
-            .frame(height: 3)
-            .accessibilityHidden(true)
+        torrent.status == .error ? WindowColor.errorText : WindowColor.secondary
     }
 
     @ViewBuilder
-    private var speed: some View {
+    private func speed(fontSize: CGFloat) -> some View {
         Group {
-            if torrent.status != .paused, torrent.downloadSpeed > 0 {
+            if torrent.status != .paused, torrent.status != .error, torrent.downloadSpeed > 0 {
                 Text("↓ \(Formatters.speed(torrent.downloadSpeed))").foregroundStyle(WindowColor.receive)
-            } else if torrent.status != .paused, !isReturnedDownload, torrent.uploadSpeed > 0 {
+            } else if torrent.status != .paused, torrent.status != .error, torrent.uploadSpeed > 0 {
                 Text("↑ \(Formatters.speed(torrent.uploadSpeed))").foregroundStyle(WindowColor.send)
             } else {
                 Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
             }
         }
-        .font(.system(size: 13))
+        .font(.system(size: fontSize))
         .monospacedDigit()
         .lineLimit(1)
         .fixedSize()
     }
 
     @ViewBuilder
-    private var hoverActions: some View {
+    private var rowActions: some View {
+        if showsOpenButton {
+            Button("Abrir") { TorrentLocation.open(torrent) }
+                .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
+        }
         if hovered {
-            if torrent.files.contains(where: { $0.selected && $0.completedBytes >= $0.length }) {
-                Button("Abrir") { TorrentLocation.open(torrent) }
-                    .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
-            }
             Button {
                 TorrentLocation.reveal(torrent)
             } label: {
@@ -171,16 +174,6 @@ struct TorrentRowView: View {
             .help("Mostrar no Finder")
             .accessibilityLabel("Mostrar no Finder")
         }
-    }
-}
-
-private struct TorrentProgressShape: Shape {
-    let fraction: Double
-
-    func path(in rect: CGRect) -> Path {
-        guard fraction > 0 else { return Path() }
-        let filled = CGRect(x: rect.minX, y: rect.minY, width: rect.width * min(fraction, 1), height: rect.height)
-        return RoundedRectangle(cornerRadius: 2).path(in: filled)
     }
 }
 

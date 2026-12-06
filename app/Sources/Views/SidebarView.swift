@@ -13,16 +13,20 @@ struct SidebarView: View {
                 Text(AppIdentity.current.appName)
                     .font(.system(size: 21, weight: .bold, design: .rounded))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 22)
 
             let counts = store.counts
-            ForEach(SidebarFilter.allCases) { filter in
-                filterButton(filter, count: counts[filter, default: 0])
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(SidebarFilter.allCases) { filter in
+                    filterButton(filter, count: counts[filter, default: 0])
+                }
             }
 
-            Spacer()
+            // Espaço livre reservado para áreas futuras abaixo dos filtros.
+            Spacer(minLength: 16)
 
             if let port = store.settings?.listenPort, port > 0 {
                 HStack(spacing: 8) {
@@ -47,9 +51,9 @@ struct SidebarView: View {
         return Button {
             store.selectedFilter = filter
         } label: {
-            HStack(spacing: 8) {
-                if let color = filter.dotColor {
-                    Circle().fill(color).frame(width: 7, height: 7)
+            HStack(spacing: 9) {
+                if filter != .all {
+                    SidebarFilterIcon(filter: filter)
                 }
                 Text(filter.rawValue)
                     .font(.system(size: 13))
@@ -68,17 +72,6 @@ struct SidebarView: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
         .padding(.horizontal, 12)
-    }
-}
-
-extension SidebarFilter {
-    var dotColor: Color? {
-        switch self {
-        case .all: return nil
-        case .downloading: return WindowColor.receive
-        case .seeding, .returned: return WindowColor.send
-        case .paused: return WindowColor.paused
-        }
     }
 }
 
