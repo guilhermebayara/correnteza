@@ -54,7 +54,7 @@ func TestSuccessfulDeleteSurvivesAbruptExit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bin := filepath.Join(t.TempDir(), "correnteza-engine")
+	bin := filepath.Join(t.TempDir(), "mare-engine")
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}

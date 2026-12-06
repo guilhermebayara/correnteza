@@ -8,7 +8,7 @@ struct SidebarView: View {
             Color.clear.frame(height: 48)
 
             HStack(spacing: 9) {
-                CorrentezaMark()
+                MareMark()
                     .frame(width: 25, height: 23)
                 Text(AppIdentity.current.appName)
                     .font(.system(size: 17, weight: .semibold))
@@ -82,7 +82,7 @@ extension SidebarFilter {
     }
 }
 
-private struct CorrentezaMark: View {
+private struct MareMark: View {
     var body: some View {
         VStack(spacing: 2) {
             HStack(alignment: .bottom, spacing: 3) {

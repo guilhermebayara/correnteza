@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import Correnteza
+@testable import Mare
 
 @MainActor
 final class EngineManagerTests: XCTestCase {
@@ -9,7 +9,7 @@ final class EngineManagerTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("correnteza-engmgr-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("mare-engmgr-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
     }
 

@@ -1,6 +1,6 @@
-name: Correnteza
+name: Mare
 options:
-  bundleIdPrefix: com.correnteza
+  bundleIdPrefix: com.mare
   deploymentTarget:
     macOS: "14.0"
   xcodeVersion: "16.0"
@@ -16,59 +16,61 @@ settings:
     ENABLE_HARDENED_RUNTIME: NO
 
 targets:
-  Correnteza:
+  Mare:
     type: application
     platform: macOS
     sources:
       - path: Sources
-      - path: Resources/correnteza-engine
+      - path: Resources/mare-engine
         buildPhase: resources
     entitlements:
-      path: Correnteza.entitlements
+      path: Mare.entitlements
     settings:
       base:
-        PRODUCT_MODULE_NAME: Correnteza
+        PRODUCT_MODULE_NAME: Mare
         INFOPLIST_FILE: Info.plist
-        CODE_SIGN_ENTITLEMENTS: Correnteza.entitlements
+        CODE_SIGN_ENTITLEMENTS: Mare.entitlements
         COMBINE_HIDPI_IMAGES: YES
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
       configs:
         Debug:
           INFOPLIST_FILE: Info-Debug.plist
-          PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app.debug
-          PRODUCT_NAME: "Correnteza Debug"
+          PRODUCT_BUNDLE_IDENTIFIER: com.mare.app.debug
+          PRODUCT_NAME: "Mare Debug"
+          MARE_DISPLAY_NAME: "Maré Debug"
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG"
         Release:
-          PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app
-          PRODUCT_NAME: "Correnteza"
+          PRODUCT_BUNDLE_IDENTIFIER: com.mare.app
+          PRODUCT_NAME: "Mare"
+          MARE_DISPLAY_NAME: "Maré"
 
-  CorrentezaTests:
+  MareTests:
     type: bundle.unit-test
     platform: macOS
     sources:
       - path: Tests
     dependencies:
-      - target: Correnteza
+      - target: Mare
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.correnteza.app.tests
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Correnteza Debug.app/Contents/MacOS/Correnteza Debug"
+        PRODUCT_BUNDLE_IDENTIFIER: com.mare.app.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Mare Debug.app/Contents/MacOS/Mare Debug"
         BUNDLE_LOADER: "$(TEST_HOST)"
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG"
 
 schemes:
-  Correnteza:
+  Mare:
     build:
       targets:
-        Correnteza: all
-        CorrentezaTests: [test]
+        Mare: all
+        MareTests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - name: CorrentezaTests
+        - name: MareTests
           parallelizable: false

@@ -1,4 +1,4 @@
-# Correnteza
+# Maré
 
 Cliente BitTorrent nativo para macOS (Apple Silicon), de uso pessoal do Gui. Interface em Swift e SwiftUI para macOS 14 ou superior, acoplada a um motor em Go baseado na biblioteca `github.com/anacrolix/torrent`.
 
@@ -9,13 +9,13 @@ Este arquivo vale para qualquer agente e sessão. O `CLAUDE.md` aponta para cá.
 1. Leia `docs/decisoes.md`. O que está registrado lá foi decidido pelo Gui e segue valendo. Se algo parecer errado, traga como pergunta no relatório sem reabrir a decisão por conta própria.
 2. Leia `SPEC.md` quando tocar na API HTTP, nos eventos SSE ou no esquema do `state.json`.
 3. Faça apenas o escopo pedido na sessão.
-4. O Correnteza é feito no Antigravity, no Cursor e no Codex (decisão do Gui em 05/12). O conceito visual sai do chat em docs/conceito.md, e a sessão aplica o que está decidido. Decisão de interface ou layout que o conceito não cobre interrompe a mudança naquele ponto e volta ao chat como pergunta.
+4. O Maré é feito no Antigravity, no Cursor e no Codex (decisão do Gui em 05/12). O conceito visual sai do chat em docs/conceito.md, e a sessão aplica o que está decidido. Decisão de interface ou layout que o conceito não cobre interrompe a mudança naquele ponto e volta ao chat como pergunta.
 
 ## Arquitetura em poucas linhas
 
-- `app/`: aplicativo nativo em SwiftUI (`XcodeGen` a partir de `app/project.yml`, nunca edite o `.xcodeproj` na mão). Ao abrir, `EngineManager` sobe o binário `correnteza-engine` embutido em `Contents/Resources/` via `Process`, ouvindo apenas em `127.0.0.1` em porta escolhida pelo sistema e autenticado por token de sessão.
+- `app/`: aplicativo nativo em SwiftUI (`XcodeGen` a partir de `app/project.yml`, nunca edite o `.xcodeproj` na mão). Ao abrir, `EngineManager` sobe o binário `mare-engine` embutido em `Contents/Resources/` via `Process`, ouvindo apenas em `127.0.0.1` em porta escolhida pelo sistema e autenticado por token de sessão.
 - `engine/`: programa em Go que encapsula o cliente `anacrolix/torrent`, expõe a API REST e o stream SSE em `127.0.0.1`, e grava a fila em `state.json` de forma atômica. O contrato completo fica em `SPEC.md`.
-- Ao fechar a janela, o app e o motor continuam vivos para seguir semeando e baixando. O encerramento acontece apenas ao sair pelo menu (`Correnteza > Sair` ou `Cmd-Q`). Clicar no ícone do Dock com a janela fechada reabre a janela principal. Se o app cair de repente, o motor fecha sozinho ao detectar EOF no `stdin` (`--exit-on-stdin-eof`), gravando o estado antes de encerrar.
+- Ao fechar a janela, o app e o motor continuam vivos para seguir semeando e baixando. O encerramento acontece apenas ao sair pelo menu (`Maré > Sair` ou `Cmd-Q`). Clicar no ícone do Dock com a janela fechada reabre a janela principal. Se o app cair de repente, o motor fecha sozinho ao detectar EOF no `stdin` (`--exit-on-stdin-eof`), gravando o estado antes de encerrar.
 
 ## Dois apps, estado e downloads
 
@@ -23,24 +23,24 @@ Do mesmo código saem dois aplicativos que podem rodar ao mesmo tempo sem confli
 
 | Identidade | Configuração | Bundle ID | Pasta de estado (`state.json`) | Pasta padrão de download |
 |---|---|---|---|---|
-| App de uso (`Correnteza`) | Release (`scripts/build.sh uso`) | `com.correnteza.app` | `~/Library/Application Support/Correnteza` | `~/Downloads` |
-| App Debug (`Correnteza Debug`) | Debug (`scripts/build.sh debug`) | `com.correnteza.app.debug` | `~/Library/Application Support/Correnteza Debug` | `~/Downloads/Correnteza Debug` |
+| App de uso (`Maré`) | Release (`scripts/build.sh uso`) | `com.mare.app` | `~/Library/Application Support/Mare` | `~/Downloads` |
+| App Debug (`Maré Debug`) | Debug (`scripts/build.sh debug`) | `com.mare.app.debug` | `~/Library/Application Support/Mare Debug` | `~/Downloads/Mare Debug` |
 
-- Em builds Debug, a variável de ambiente `CORRENTEZA_TEST_DATA_DIR` redireciona estado e downloads para `<pasta>/data` e `<pasta>/downloads` durante experimentos ou benchmarks.
-- O código Debug resolve o caminho real (seguindo links simbólicos), compara sem diferenciar maiúsculas e minúsculas e recusa abrir se houver sobreposição (igual, dentro ou contendo) com a pasta de dados ou de downloads do app de uso. O Release ignora `CORRENTEZA_TEST_DATA_DIR`.
+- Em builds Debug, a variável de ambiente `MARE_TEST_DATA_DIR` redireciona estado e downloads para `<pasta>/data` e `<pasta>/downloads` durante experimentos ou benchmarks.
+- O código Debug resolve o caminho real (seguindo links simbólicos), compara sem diferenciar maiúsculas e minúsculas e recusa abrir se houver sobreposição (igual, dentro ou contendo) com a pasta de dados ou de downloads do app de uso. O Release ignora `MARE_TEST_DATA_DIR`.
 - O app de uso fixa uma porta BitTorrent livre entre `49152` e `65535` em `state.json` (`--persist-listen-port`); o Debug sorteia a porta a cada abertura (`--listen-port 0`).
 - Nunca feche, reinicie nem reconstrua o app de uso que o Gui estiver rodando. Nunca abra, leia ou altere o `state.json` nem as pastas de download dele.
 
 ## Como construir e testar
 
 - Build Debug (padrão na worktree): `./scripts/build.sh debug`
-  Gera o binário do motor em `app/Resources/correnteza-engine`, atualiza o projeto pelo `xcodegen` e compila `app/.build/Build/Products/Debug/Correnteza Debug.app`.
+  Gera o binário do motor em `app/Resources/mare-engine`, atualiza o projeto pelo `xcodegen` e compila `app/.build/Build/Products/Debug/Mare Debug.app`.
 - Build de uso (Release): `./scripts/build.sh uso`
-  Compila `app/.build/Build/Products/Release/Correnteza.app` e desfaz o registro do build de desenvolvimento no LaunchServices para que links `magnet:` e arquivos `.torrent` continuem apontando para `/Applications`. O script nunca substitui ou fecha qualquer app em execução.
+  Compila `app/.build/Build/Products/Release/Mare.app` e desfaz o registro do build de desenvolvimento no LaunchServices para que links `magnet:` e arquivos `.torrent` continuem apontando para `/Applications`. O script nunca substitui ou fecha qualquer app em execução.
 - Instalar o app de uso em `/Applications`:
-  saia do Correnteza se estiver aberto e rode `./scripts/instalar.sh` (compila com `scripts/build.sh uso`, recusa se o `com.correnteza.app` estiver aberto, copia para `/Applications/Correnteza.app` e registra no Launch Services).
+  saia do Maré se estiver aberto e rode `./scripts/instalar.sh` (compila com `scripts/build.sh uso`, recusa se o `com.mare.app` estiver aberto, copia para `/Applications/Mare.app` e registra no Launch Services).
 - Suíte completa (motor e app): `./scripts/test.sh`
-  Roda `go -C engine test -race ./...` e os testes unitários do app (`CorrentezaTests`) via `xcodebuild test` com `CORRENTEZA_TEST_DATA_DIR` em pasta temporária isolada.
+  Roda `go -C engine test -race ./...` e os testes unitários do app (`MareTests`) via `xcodebuild test` com `MARE_TEST_DATA_DIR` em pasta temporária isolada.
 - Testes apenas do motor em Go: `go -C engine test -race -v ./...`
 - Prévia isolada da janela: `./scripts/previa.sh` compila e abre o Debug com um enxame local descartado ao sair. Use `./scripts/previa.sh --vazia` para abrir com a fila vazia.
 
@@ -114,4 +114,4 @@ Termine toda sessão com um relatório curto em português contendo a tabela aba
 
 ## .gitignore
 
-Arquivos gerados não entram no repositório (`engine/bin/`, `app/.build/`, `app/Correnteza.xcodeproj/` e `app/Resources/correnteza-engine`).
+Arquivos gerados não entram no repositório (`engine/bin/`, `app/.build/`, `app/Mare.xcodeproj/` e `app/Resources/mare-engine`).

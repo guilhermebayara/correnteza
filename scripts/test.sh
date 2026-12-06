@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENGINE_DIR="$ROOT_DIR/engine"
 APP_DIR="$ROOT_DIR/app"
 RESOURCES_DIR="$APP_DIR/Resources"
-ENGINE_BIN="$RESOURCES_DIR/correnteza-engine"
+ENGINE_BIN="$RESOURCES_DIR/mare-engine"
 
 GO_BIN="${GO_BIN:-$(command -v go || echo /opt/homebrew/bin/go)}"
 XCODEGEN_BIN="${XCODEGEN_BIN:-$(command -v xcodegen || echo /opt/homebrew/bin/xcodegen)}"
@@ -43,15 +43,15 @@ echo "==> Gerando projeto Xcode via XcodeGen..."
   "$XCODEGEN_BIN" generate >/dev/null
 )
 
-echo "==> Rodando testes do app (CorrentezaTests)..."
+echo "==> Rodando testes do app (MareTests)..."
 mkdir -p "$TMP_TEST_DIR/app-data"
-if ! CORRENTEZA_TEST_DATA_DIR="$TMP_TEST_DIR/app-data" xcodebuild \
-  -project "$APP_DIR/Correnteza.xcodeproj" \
-  -scheme Correnteza \
+if ! MARE_TEST_DATA_DIR="$TMP_TEST_DIR/app-data" xcodebuild \
+  -project "$APP_DIR/Mare.xcodeproj" \
+  -scheme Mare \
   -configuration Debug \
   -arch arm64 \
   -derivedDataPath "$APP_DIR/.build" \
-  -only-testing:CorrentezaTests \
+  -only-testing:MareTests \
   test >"$XCODE_LOG" 2>&1; then
   cat "$XCODE_LOG"
   echo "==> FALHA nos testes do app." >&2
@@ -60,6 +60,6 @@ fi
 
 APP_PASS_LINES="$(grep -E "Test Case '.*' passed|Executed [0-9]+ tests?" "$XCODE_LOG" || true)"
 APP_PASS_COUNT="$(grep -c "Test Case '.*' passed" "$XCODE_LOG" || true)"
-echo "==> App SwiftUI (CorrentezaTests): $APP_PASS_COUNT casos passaram."
+echo "==> App SwiftUI (MareTests): $APP_PASS_COUNT casos passaram."
 echo "$APP_PASS_LINES" | tail -n 5
 echo "==> Tudo verde (Go: $GO_PASS_COUNT, App: $APP_PASS_COUNT)."

@@ -56,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func registerDebugWindowTestHooks() {
         let center = DistributedNotificationCenter.default()
         center.addObserver(
-            forName: Notification.Name("com.correnteza.app.debug.test.closeWindows"),
+            forName: Notification.Name("com.mare.app.debug.test.closeWindows"),
             object: nil,
             queue: .main
         ) { _ in
@@ -67,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         center.addObserver(
-            forName: Notification.Name("com.correnteza.app.debug.test.reopenWindow"),
+            forName: Notification.Name("com.mare.app.debug.test.reopenWindow"),
             object: nil,
             queue: .main
         ) { [weak self] _ in

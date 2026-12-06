@@ -1,7 +1,7 @@
 import Foundation
 import os
 import XCTest
-@testable import Correnteza
+@testable import Mare
 
 final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)

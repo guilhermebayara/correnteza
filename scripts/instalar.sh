@@ -2,14 +2,14 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUNDLE_ID="${CORRENTEZA_BUNDLE_ID:-com.correnteza.app}"
-SRC_APP="$ROOT_DIR/app/.build/Build/Products/Release/Correnteza.app"
-DEST_APP="/Applications/Correnteza.app"
+BUNDLE_ID="${MARE_BUNDLE_ID:-com.mare.app}"
+SRC_APP="$ROOT_DIR/app/.build/Build/Products/Release/Mare.app"
+DEST_APP="/Applications/Mare.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 garantir_app_fechado() {
   if [[ -n "$(lsappinfo find "bundleid=$BUNDLE_ID" 2>/dev/null)" ]]; then
-    echo "Erro: o Correnteza ($BUNDLE_ID) está em execução. Saia do app antes de instalar." >&2
+    echo "Erro: o Maré ($BUNDLE_ID) está em execução. Saia do app antes de instalar." >&2
     exit 1
   fi
 }

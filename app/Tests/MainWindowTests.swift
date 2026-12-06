@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import Correnteza
+@testable import Mare
 
 final class MainWindowTests: XCTestCase {
     func testStateFiltersAreDisjoint() throws {

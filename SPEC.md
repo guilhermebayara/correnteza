@@ -1,6 +1,6 @@
-# Correnteza Engine API & Sidecar Specification (`v0.1.0`)
+# Maré Engine API & Sidecar Specification (`v0.1.0`)
 
-This document defines the exact CLI contract, startup protocol, REST endpoints, SSE real-time stream, JSON payloads, and disk persistence schema for `correnteza-engine` (Go sidecar powered by `github.com/anacrolix/torrent`).
+This document defines the exact CLI contract, startup protocol, REST endpoints, SSE real-time stream, JSON payloads, and disk persistence schema for `mare-engine` (Go sidecar powered by `github.com/anacrolix/torrent`).
 
 ---
 
@@ -9,7 +9,7 @@ This document defines the exact CLI contract, startup protocol, REST endpoints, 
 ### Binary & Flags
 
 ```
-correnteza-engine --port <int> --token <string> --data-dir <string> --default-save-path <string> --listen-port <int> --persist-listen-port --exit-on-stdin-eof
+mare-engine --port <int> --token <string> --data-dir <string> --default-save-path <string> --listen-port <int> --persist-listen-port --exit-on-stdin-eof
 ```
 
 | Flag | Type | Default | Description |
