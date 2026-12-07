@@ -17,7 +17,7 @@ struct CycleSection: Identifiable {
             let remaining = torrents.reduce(Int64(0)) { $0 + $1.remainingToReturnBytes }
             return "\(count) · falta devolver \(Formatters.bytes(remaining))"
         case .returned:
-            let diskBytes = torrents.reduce(Int64(0)) { $0 + $1.totalBytes }
+            let diskBytes = torrents.reduce(Int64(0)) { $0 + $1.diskBytes }
             return "\(count) · \(Formatters.bytes(diskBytes)) no disco"
         }
     }
@@ -84,6 +84,7 @@ final class TorrentStore {
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var lifecycleTask: Task<Void, Never>?
     @ObservationIgnored private var chartAdvanceTask: Task<Void, Never>?
+    @ObservationIgnored private var chartAdvanceGeneration: UInt64 = 0
     @ObservationIgnored private(set) var isChartAdvanceActive = false
     @ObservationIgnored private var pendingURLs: [URL] = []
     @ObservationIgnored private var returnedTransitions: Set<String> = []
@@ -132,8 +133,11 @@ final class TorrentStore {
         sections(sortedBy: sort).flatMap(\.torrents)
     }
 
+    /// Devolvidos que a faxina lista: só os visíveis na busca ativa (decisão do Gui, 07/12).
     func returnedTorrents(sortedBy sort: TorrentSort) -> [Torrent] {
-        torrents.filter { $0.cycleStage == .returned }.sorted(by: sort.orders)
+        let query = searchQuery
+        return torrents.filter { $0.cycleStage == .returned && isVisible($0, matching: query) }
+            .sorted(by: sort.orders)
     }
 
     private func isVisible(_ torrent: Torrent, matching query: String) -> Bool {
@@ -293,14 +297,26 @@ final class TorrentStore {
     }
 
     func removeSelected(_ torrent: Torrent, deleteFiles: Bool) async {
-        guard selectedTorrentIDs.contains(torrent.id) else { return }
-        await remove(torrent, deleteFiles: deleteFiles)
+        await removeSelected([torrent], deleteFiles: deleteFiles)
     }
 
-    func remove(_ torrent: Torrent, deleteFiles: Bool) async {
-        guard let client else { return }
+    /// Remove os selecionados em ordem e junta num só alerta o que deu errado, com o nome de cada um.
+    func removeSelected(_ selection: [Torrent], deleteFiles: Bool) async {
+        var problems: [String] = []
+        for torrent in selection where selectedTorrentIDs.contains(torrent.id) {
+            if let problem = await remove(torrent, deleteFiles: deleteFiles) {
+                problems.append(problem)
+            }
+        }
+        report(problems)
+    }
+
+    /// Devolve a explicação com o nome do torrent quando algo falhou, ou nil quando deu certo.
+    @discardableResult
+    func remove(_ torrent: Torrent, deleteFiles: Bool) async -> String? {
+        guard let client else { return nil }
         do {
-            _ = try await client.remove(infoHash: torrent.infoHash, deleteFiles: deleteFiles)
+            let response = try await client.remove(infoHash: torrent.infoHash, deleteFiles: deleteFiles)
             torrents.removeAll { $0.id == torrent.infoHash }
             knownCompletion.removeValue(forKey: torrent.infoHash)
             returnedTransitions.remove(torrent.infoHash)
@@ -310,15 +326,34 @@ final class TorrentStore {
             if !isWindowVisible {
                 syncStreamsForVisibility()
             }
+            if let filesError = response.filesError, !filesError.isEmpty {
+                return "\(torrent.name): \(filesError)"
+            }
+            return nil
         } catch {
-            lastError = error.localizedDescription
+            return "\(torrent.name): \(error.localizedDescription)"
         }
     }
 
+    /// A folha da faxina é uma foto de quando abriu: confere a etapa de novo antes de cada DELETE.
     func performCleanup(_ actions: [(torrent: Torrent, deleteFiles: Bool)]) async {
+        var problems: [String] = []
         for item in actions {
-            await remove(item.torrent, deleteFiles: item.deleteFiles)
+            guard let current = torrents.first(where: { $0.id == item.torrent.id }) else { continue }
+            guard current.cycleStage == .returned else {
+                problems.append("\(current.name): saiu de Devolvidos enquanto a faxina estava aberta e ficou na lista.")
+                continue
+            }
+            if let problem = await remove(current, deleteFiles: item.deleteFiles) {
+                problems.append(problem)
+            }
         }
+        report(problems)
+    }
+
+    private func report(_ problems: [String]) {
+        guard !problems.isEmpty else { return }
+        lastError = problems.joined(separator: "\n\n")
     }
 
     func updateFiles(_ torrent: Torrent, updates: [FileSelectionUpdate]) async {
@@ -451,8 +486,10 @@ final class TorrentStore {
         isChartAdvanceActive = true
         // Roda sozinho: avança as faixas do gráfico nas viradas de 10 s com a janela aberta
         // enquanto houver alguma amostra nos últimos 10 minutos; para ao esvaziar ou fechar.
+        chartAdvanceGeneration &+= 1
+        let generation = chartAdvanceGeneration
         chartAdvanceTask = Task { [weak self] in
-            await self?.runChartAdvanceLoop()
+            await self?.runChartAdvanceLoop(generation: generation)
         }
     }
 
@@ -462,10 +499,13 @@ final class TorrentStore {
         isChartAdvanceActive = false
     }
 
-    private func runChartAdvanceLoop() async {
+    private func runChartAdvanceLoop(generation: UInt64) async {
         defer {
-            isChartAdvanceActive = false
-            chartAdvanceTask = nil
+            // Um laço cancelado que termina depois de a janela reabrir não apaga o laço novo.
+            if chartAdvanceGeneration == generation {
+                isChartAdvanceActive = false
+                chartAdvanceTask = nil
+            }
         }
         while !Task.isCancelled && isWindowVisible && history.hasSamples {
             let now = clock()

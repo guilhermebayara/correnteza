@@ -172,17 +172,27 @@ struct TorrentSelectionBar: View {
             .buttonStyle(WindowButtonStyle.secondary())
 
             Button("Tirar da lista") {
-                apply(to: store.selectedTorrents) { await store.removeSelected($0, deleteFiles: false) }
+                applyRemoval(deleteFiles: false)
             }
             .buttonStyle(WindowButtonStyle.secondary())
 
             Button("Apagar com os arquivos") {
-                apply(to: store.selectedTorrents) { await store.removeSelected($0, deleteFiles: true) }
+                applyRemoval(deleteFiles: true)
             }
             .buttonStyle(WindowButtonStyle.delete())
         }
         .fixedSize()
         .disabled(isApplying)
+    }
+
+    private func applyRemoval(deleteFiles: Bool) {
+        guard !isApplying else { return }
+        isApplying = true
+        let selection = store.selectedTorrents
+        Task {
+            defer { isApplying = false }
+            await store.removeSelected(selection, deleteFiles: deleteFiles)
+        }
     }
 
     private func apply(to selection: [Torrent], action: @escaping @MainActor (Torrent) async -> Void) {

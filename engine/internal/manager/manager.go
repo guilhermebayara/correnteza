@@ -32,7 +32,19 @@ var (
 	ErrBadRequest     = errors.New("bad request")
 	ErrNoMetadata     = errors.New("torrent metadata not yet available")
 	ErrInvalidIndices = errors.New("invalid file index")
+	// ErrFilesUnreachable recusa apagar com os arquivos quando o disco ou a
+	// pasta de destino não responde: o torrent fica na lista e nada some calado.
+	ErrFilesUnreachable = errors.New("torrent files unreachable")
 )
+
+// FilesUnreachableError carrega a explicação mostrada ao usuário.
+type FilesUnreachableError struct {
+	Message string
+}
+
+func (e *FilesUnreachableError) Error() string { return e.Message }
+
+func (e *FilesUnreachableError) Unwrap() error { return ErrFilesUnreachable }
 
 const (
 	stateSaveDebounce    = 300 * time.Millisecond
@@ -1916,6 +1928,26 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 		return model.DeleteTorrentResponse{}, ErrNotFound
 	}
 
+	if deleteFiles {
+		// Confere o disco antes de tirar da lista. Sem isso, com o disco
+		// desconectado o torrent sumia e os arquivos ficavam sem aviso.
+		savePath := pending.SavePath
+		if active {
+			savePath = e.savePath
+		}
+		m.mu.Unlock()
+		if pathErr := filesReachable(m.volumesRoot, savePath); pathErr != nil {
+			return model.DeleteTorrentResponse{}, &FilesUnreachableError{Message: pathErr.Message}
+		}
+		m.mu.Lock()
+		e, active = m.entries[key]
+		pending, retry = m.pendingRemovals[key]
+		if !active && !retry {
+			m.mu.Unlock()
+			return model.DeleteTorrentResponse{}, ErrNotFound
+		}
+	}
+
 	if active {
 		delete(m.entries, key)
 		pending = persistedTorrent(e)
@@ -1970,20 +2002,42 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 	savePath := pending.SavePath
 
 	deletedFiles := false
+	filesError := ""
 	if deleteFiles && bestName != "" {
-		deletedFiles = safeDeleteTorrentData(savePath, bestName, m.logger)
+		var err error
+		deletedFiles, err = safeDeleteTorrentData(savePath, bestName, m.logger)
+		if err != nil {
+			filesError = "Saiu da lista, mas os arquivos ficaram no disco: " + err.Error()
+		}
 	}
 
 	return model.DeleteTorrentResponse{
 		Deleted:      true,
 		InfoHash:     key,
 		DeletedFiles: deletedFiles,
+		FilesError:   filesError,
 	}, nil
 }
 
-func safeDeleteTorrentData(savePath, name string, logger *log.Logger) bool {
+// filesReachable diz se dá para apagar os arquivos agora. Pasta inexistente
+// num disco presente passa, porque ali não há o que apagar.
+func filesReachable(volumesRoot, savePath string) *model.TorrentError {
+	pathErr := checkSavePath(volumesRoot, savePath)
+	if pathErr == nil || pathErr.Code == model.TorrentErrorMissingFolder {
+		return nil
+	}
+	if pathErr.Code == model.TorrentErrorVolumeOffline {
+		return &model.TorrentError{
+			Code:    pathErr.Code,
+			Message: "Os arquivos estão num disco desconectado. Conecte o disco para apagar com os arquivos, ou tire só da lista.",
+		}
+	}
+	return pathErr
+}
+
+func safeDeleteTorrentData(savePath, name string, logger *log.Logger) (bool, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return false
+		return false, nil
 	}
 	base := filepath.Clean(savePath)
 	candidates := []string{
@@ -1991,20 +2045,33 @@ func safeDeleteTorrentData(savePath, name string, logger *log.Logger) bool {
 		filepath.Clean(filepath.Join(base, name+".part")),
 	}
 	removedAny := false
+	var firstErr error
 	prefix := base + string(filepath.Separator)
 	for _, target := range candidates {
 		if target == base || !strings.HasPrefix(target, prefix) {
 			continue
 		}
-		if _, err := os.Stat(target); err == nil {
-			if err := os.RemoveAll(target); err != nil {
-				logger.Printf("warning: failed removing %s: %v", target, err)
-			} else {
-				removedAny = true
+		_, statErr := os.Lstat(target)
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			logger.Printf("warning: failed checking %s: %v", target, statErr)
+			if firstErr == nil {
+				firstErr = statErr
 			}
+			continue
+		}
+		if err := os.RemoveAll(target); err != nil {
+			logger.Printf("warning: failed removing %s: %v", target, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			removedAny = true
 		}
 	}
-	return removedAny
+	return removedAny, firstErr
 }
 
 func buildTorrentModel(e *entry) model.Torrent {

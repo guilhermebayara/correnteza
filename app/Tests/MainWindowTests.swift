@@ -156,6 +156,52 @@ final class MainWindowTests: XCTestCase {
         XCTAssertEqual(wakeups.withLock { $0 }, countAfterEmpty)
     }
 
+    @MainActor
+    func testChartAdvanceSurvivesFastCloseAndReopen() async throws {
+        let start = Date(timeIntervalSince1970: 1_765_000_005)
+        let sleepers = OSAllocatedUnfairLock<(now: Int, peak: Int)>(initialState: (0, 0))
+
+        let store = TorrentStore(
+            windowVisible: true,
+            clock: { start },
+            sleepDuration: { _ in
+                sleepers.withLock { $0.now += 1; $0.peak = max($0.peak, $0.now) }
+                defer { sleepers.withLock { $0.now -= 1 } }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        )
+        let sample = SpeedSample(timestamp: start.formatted(.iso8601), downloadSpeed: 200_000, uploadSpeed: 50_000)
+        store.seedSpeedHistoryForTesting([sample], now: start)
+        try await Task.sleep(for: .milliseconds(5))
+
+        // Fecha e reabre no mesmo instante; o laço antigo termina depois do novo nascer.
+        store.setWindowVisible(false)
+        store.setWindowVisible(true)
+        try await Task.sleep(for: .milliseconds(40))
+        sleepers.withLock { $0.peak = $0.now }
+        store.seedSpeedHistoryForTesting([sample], now: start)
+        try await Task.sleep(for: .milliseconds(80))
+
+        XCTAssertTrue(store.isChartAdvanceActive)
+        XCTAssertEqual(sleepers.withLock { $0.peak }, 1)
+        store.setWindowVisible(false)
+    }
+
+    func testDiskBytesCountsDownloadedFilesOutsideSelection() throws {
+        let kept = TorrentFile(index: 0, path: "a.mkv", length: 4_000, completedBytes: 4_000,
+                               progress: 1, selected: true, priority: nil)
+        let unselected = TorrentFile(index: 1, path: "b.mkv", length: 3_000, completedBytes: 3_000,
+                                     progress: 1, selected: false, priority: nil)
+        let item = try torrent(.seeding, isCompleted: true, returned: true, files: [kept, unselected])
+        XCTAssertEqual(item.diskBytes, 7_000)
+        let section = CycleSection(stage: .returned, torrents: [item])
+        XCTAssertTrue(section.summaryText.hasSuffix("no disco"))
+        XCTAssertEqual(CleanupPlan(torrents: [item]).entries.count, 1)
+        var plan = CleanupPlan(torrents: [item])
+        plan.entries[0].deleteFiles = true
+        XCTAssertEqual(plan.freedBytes, 7_000)
+    }
+
     func testSpeedLimitInBrazilianNotation() throws {
         for value in ["Sem limite", "  ", "0"] {
             XCTAssertEqual(try SpeedLimit.parse(value), 0)
