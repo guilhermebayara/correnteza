@@ -1,7 +1,7 @@
 import Foundation
 import os
 import XCTest
-@testable import Correnteza
+@testable import Mare
 
 final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
@@ -217,41 +217,146 @@ final class EngineClientTests: XCTestCase {
     }
 
     @MainActor
-    func testPausingInDownloadingExcludesTorrentFromDeletion() async throws {
-        try await assertOnlyVisibleTorrentsAreDeleted(filter: .downloading, status: .downloading,
-                                                      updatedStatus: .paused) { store, hidden in
-            await store.pause(hidden)
+    func testCompletingInArrivingExcludesTorrentFromDeletion() async throws {
+        try await assertOnlyVisibleTorrentsAreDeleted(
+            filter: .arriving,
+            status: .downloading,
+            isCompleted: false,
+            updatedStatus: .seeding,
+            updatedCompleted: true
+        ) { store, hidden in
+            await store.resume(hidden)
         }
     }
 
     @MainActor
-    func testResumingInPausedExcludesTorrentFromDeletion() async throws {
-        try await assertOnlyVisibleTorrentsAreDeleted(filter: .paused, status: .paused,
-                                                      updatedStatus: .downloading) { store, hidden in
+    func testReturningInReadyExcludesTorrentFromDeletion() async throws {
+        try await assertOnlyVisibleTorrentsAreDeleted(
+            filter: .ready,
+            status: .seeding,
+            isCompleted: true,
+            updatedStatus: .seeding,
+            updatedCompleted: true,
+            updatedReturned: true
+        ) { store, hidden in
             await store.resume(hidden)
         }
     }
 
     @MainActor
     func testSearchingExcludesHiddenTorrentFromDeletion() async throws {
-        try await assertOnlyVisibleTorrentsAreDeleted(filter: .all, status: .downloading,
-                                                      updatedStatus: .downloading) { store, _ in
+        try await assertOnlyVisibleTorrentsAreDeleted(
+            filter: .all,
+            status: .downloading,
+            isCompleted: false,
+            updatedStatus: .downloading,
+            updatedCompleted: false
+        ) { store, _ in
             store.searchText = "visivel"
         }
     }
 
     @MainActor
+    func testCleanupSendsExpectedDeleteRequests() async throws {
+        let keepID = String(repeating: "1", count: 40)
+        let listOnlyID = String(repeating: "2", count: 40)
+        let withFilesID = String(repeating: "3", count: 40)
+
+        func returnedTorrent(id: String, name: String, bytes: Int64) -> [String: Any] {
+            var dict = sampleTorrentJSON(infoHash: id, status: "seeding")
+            dict["name"] = name
+            dict["isCompleted"] = true
+            dict["progress"] = 1.0
+            dict["totalBytes"] = bytes
+            dict["downloadedBytes"] = bytes
+            dict["returned"] = true
+            dict["ratio"] = 2.4
+            return dict
+        }
+
+        let initialData = try JSONSerialization.data(withJSONObject: [
+            "torrents": [
+                returnedTorrent(id: keepID, name: "Fica.flac", bytes: 1_000_000),
+                returnedTorrent(id: listOnlyID, name: "Lista.flac", bytes: 2_000_000),
+                returnedTorrent(id: withFilesID, name: "Disco.flac", bytes: 5_900_000_000),
+            ],
+        ])
+        let deletions = OSAllocatedUnfairLock<[(String, String)]>(initialState: [])
+
+        StubURLProtocol.setHandler { request in
+            let url = try XCTUnwrap(request.url)
+            let data: Data
+            if request.httpMethod == "DELETE" {
+                deletions.withLock { $0.append((url.lastPathComponent, url.query ?? "")) }
+                let deleteFiles = url.query == "deleteFiles=true"
+                data = try JSONEncoder().encode(DeleteTorrentResponse(
+                    deleted: true, infoHash: url.lastPathComponent, deletedFiles: deleteFiles
+                ))
+            } else {
+                switch url.lastPathComponent {
+                case "torrents": data = initialData
+                case "settings": data = Data(#"{"defaultSavePath":"/tmp"}"#.utf8)
+                case "speed-history": data = Data(#"{"samples":[]}"#.utf8)
+                default: data = Data()
+                }
+            }
+            return (try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                  headerFields: ["Content-Type": "application/json"])), data)
+        }
+
+        let store = TorrentStore(session: StubURLProtocol.makeSession())
+        store.connect(baseURL: baseURL, token: token)
+        defer { store.disconnect() }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while store.torrents.count < 3, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.torrents.count, 3)
+
+        var plan = CleanupPlan(torrents: store.torrents)
+        plan.entries[0].included = false
+        plan.entries[1].included = true
+        plan.entries[1].deleteFiles = false
+        plan.entries[2].included = true
+        plan.entries[2].deleteFiles = true
+
+        XCTAssertEqual(plan.selectedCount, 2)
+        XCTAssertEqual(plan.freedBytes, 5_900_000_000)
+        XCTAssertEqual(plan.footerSummary, "Sai da lista: 2 · Libera 5,9 GB no disco")
+
+        await store.performCleanup(plan.actions)
+
+        let requests = deletions.withLock { $0 }
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests[0].0, listOnlyID)
+        XCTAssertEqual(requests[0].1, "deleteFiles=false")
+        XCTAssertEqual(requests[1].0, withFilesID)
+        XCTAssertEqual(requests[1].1, "deleteFiles=true")
+        XCTAssertEqual(store.torrents.map(\.id), [keepID])
+    }
+
+    @MainActor
     private func assertOnlyVisibleTorrentsAreDeleted(
-        filter: SidebarFilter, status: TorrentStatus, updatedStatus: TorrentStatus,
+        filter: SidebarFilter,
+        status: TorrentStatus,
+        isCompleted: Bool,
+        updatedStatus: TorrentStatus,
+        updatedCompleted: Bool,
+        updatedReturned: Bool = false,
         changeVisibility: (TorrentStore, Torrent) async -> Void
     ) async throws {
         let hiddenID = String(repeating: "a", count: 40)
         let visibleID = String(repeating: "b", count: 40)
-        let hidden = sampleTorrentJSON(infoHash: hiddenID, status: status.rawValue)
+        var hidden = sampleTorrentJSON(infoHash: hiddenID, status: status.rawValue)
+        hidden["isCompleted"] = isCompleted
         var visible = sampleTorrentJSON(infoHash: visibleID, status: status.rawValue)
         visible["name"] = "Visível.iso"
+        visible["isCompleted"] = isCompleted
         var updated = hidden
         updated["status"] = updatedStatus.rawValue
+        updated["isCompleted"] = updatedCompleted
+        updated["returned"] = updatedReturned
         let initialData = try JSONSerialization.data(withJSONObject: ["torrents": [hidden, visible]])
         let updatedData = try JSONSerialization.data(withJSONObject: updated)
         let deletions = OSAllocatedUnfairLock<[URL]>(initialState: [])

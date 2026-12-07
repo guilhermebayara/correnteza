@@ -33,6 +33,10 @@ Decisão de 07/12/2026 em docs/decisoes.md. Montar `Mare.icon` com as camadas de
 - Se “Mostrar no Finder” ficar sem alvo e sem pasta de destino, tratar o caso junto com “Localizar pasta” na sessão que vai definir a escolha da pasta ao adicionar um torrent (GUI-299).
 - Nas medições da COR-14, a janela do Debug reapareceu sozinha tanto na main quanto na branch. O macOS registrou a ativação sem passar pelo gancho de reabertura. A causa ficou indeterminada. Investigar se ocorrer em uso real.
 
+## 7. Velocidade no ícone do Dock (GUI-315)
+
+Antes de construir a velocidade no ícone do Dock (issue 315 do Linear), conferir se desenhar sobre o ícone substitui o vidro Liquid Glass por uma imagem comum do app.
+
 ## Em espera: eventos de uso do Maré para o Analise
 
 Esperando o cliente Swift comum do Analise, construído pelo coordenador do Analise (brief no PR 14 do repositório analise). Quando ele existir, listar com o Gui os eventos que o Maré deve mandar, só nomes de tela e de ação, e ligar o cliente. Até lá, nada de telemetria própria (docs/decisoes.md, 07/12/2026).

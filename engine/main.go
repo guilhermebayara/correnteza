@@ -33,7 +33,7 @@ func main() {
 
 	// Send all diagnostic logs to stderr so stdout stays strictly reserved
 	// for the single-line JSON readiness event.
-	logger := log.New(os.Stderr, "[correnteza-engine] ", log.LstdFlags)
+	logger := log.New(os.Stderr, "[mare-engine] ", log.LstdFlags)
 
 	if *token == "" {
 		logger.Println("error: --token is required and cannot be empty")

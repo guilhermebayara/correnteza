@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct CorrentezaApp: App {
+struct MareApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     @AppStorage("torrentSort") private var sort: TorrentSort = .recent

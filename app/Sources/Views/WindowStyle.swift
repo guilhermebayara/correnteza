@@ -91,33 +91,39 @@ final class WindowTrafficLights {
 }
 
 enum WindowColor {
-    static let content = rgb(0x151413)
-    static let sidebar = rgb(0x1a1917)
-    static let edge = rgb(0x2a2825)
-    static let divider = rgb(0x24221f)
-    static let text = rgb(0xece9e4)
-    static let secondary = rgb(0xa39e96)
-    static let tertiary = rgb(0x8f8a83)
-    static let buttonText = rgb(0xd4d0c9)
-    static let receive = rgb(0x8fb2ee)
-    static let send = rgb(0xe7b56e)
-    static let paused = rgb(0x6f6a63)
-    static let error = rgb(0xe0796a)
-    static let errorText = rgb(0xe0a196)
-    static let field = rgb(0x1f1e1b)
-    static let fieldEdge = rgb(0x2e2c28)
-    static let primaryButton = rgb(0x2c4a80)
-    static let primaryButtonText = rgb(0xeef3fc)
-    static let activeFilter = rgb(0x22324f)
-    static let activeFilterText = rgb(0xdbe6fa)
-    static let selection = rgb(0x1d2534)
-    static let hover = rgb(0x1d1c1a)
-    static let check = rgb(0x4a73b8)
-    static let secondaryEdge = rgb(0x34322e)
-    static let delete = rgb(0x3a201c)
-    static let deleteEdge = rgb(0x6b3a33)
-    static let deleteText = rgb(0xf3c9c2)
-    static let baseline = rgb(0x3a3833)
+    static let content = rgb(0x141414)
+    static let sidebar = rgb(0x18181A)
+    static let divider = rgb(0x232326)
+    static let text = rgb(0xECE9E4)
+    static let secondary = rgb(0xA39F9A)
+    static let tertiary = rgb(0x8F8B86)
+    static let buttonText = rgb(0xD4D0C9)
+    static let receive = rgb(0x86A8F5)
+    static let send = rgb(0xEADCBC)
+    static let paused = rgb(0x6F6C68)
+    static let error = rgb(0xE0796A)
+    static let errorText = rgb(0xE0A196)
+    static let waterline = rgb(0x4A4A50)
+    static let field = rgb(0x1E1E20)
+    static let fieldEdge = rgb(0x2D2D30)
+    static let primaryButton = rgb(0xEADCBC)
+    static let primaryButtonText = rgb(0x1B1914)
+    static let activeFilter = rgb(0x1F2433)
+    static let activeFilterText = rgb(0xDFE5F5)
+    static let activeFilterCount = rgb(0xAAB5D0)
+    static let selection = rgb(0x1B2030)
+    static let hover = rgb(0x1D1D1F)
+    static let check = rgb(0x4F73C9)
+    static let secondaryEdge = rgb(0x333336)
+    static let delete = rgb(0x3A201C)
+    static let deleteEdge = rgb(0x6B3A33)
+    static let deleteText = rgb(0xF3C9C2)
+    static let glyphTrack = rgb(0x2A2D36)
+    static let glyphCenterRing = rgb(0x3A3A3D)
+    static let glyphMoonStroke = rgb(0x4A4740)
+    static let cleanupButton = rgb(0x2A2722)
+    static let card = rgb(0x161618)
+    static let cardEdge = rgb(0x29292B)
 
     static func rgb(_ value: UInt32) -> Color {
         Color(red: Double((value >> 16) & 255) / 255,
@@ -128,20 +134,56 @@ enum WindowColor {
 
 struct WindowButtonStyle: ButtonStyle {
     var height: CGFloat = 30
+    var fontSize: CGFloat = 13
+    var weight: Font.Weight = .medium
+    var horizontalPadding: CGFloat = 14
     var fill: Color = .clear
     var ink: Color = WindowColor.buttonText
     var border: Color = .clear
 
+    static func primary(height: CGFloat = 30, horizontalPadding: CGFloat = 14) -> WindowButtonStyle {
+        WindowButtonStyle(
+            height: height,
+            fontSize: 13,
+            weight: .semibold,
+            horizontalPadding: horizontalPadding,
+            fill: WindowColor.primaryButton,
+            ink: WindowColor.primaryButtonText
+        )
+    }
+
+    static func secondary(height: CGFloat = 30, fontSize: CGFloat = 13, horizontalPadding: CGFloat = 12) -> WindowButtonStyle {
+        WindowButtonStyle(
+            height: height,
+            fontSize: fontSize,
+            weight: .medium,
+            horizontalPadding: horizontalPadding,
+            border: WindowColor.secondaryEdge
+        )
+    }
+
+    static func delete(height: CGFloat = 30, horizontalPadding: CGFloat = 12) -> WindowButtonStyle {
+        WindowButtonStyle(
+            height: height,
+            fontSize: 13,
+            weight: .medium,
+            horizontalPadding: horizontalPadding,
+            fill: WindowColor.delete,
+            ink: WindowColor.deleteText,
+            border: WindowColor.deleteEdge
+        )
+    }
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .medium))
+            .font(.system(size: fontSize, weight: weight))
             .lineLimit(1)
             .foregroundStyle(ink)
-            .padding(.horizontal, 10)
-            .frame(height: height)
-            .background(fill, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, horizontalPadding)
+            .frame(minWidth: height, minHeight: height, maxHeight: height)
+            .background(fill, in: Capsule())
             .overlay {
-                RoundedRectangle(cornerRadius: 7).strokeBorder(border, lineWidth: 1)
+                Capsule().strokeBorder(border, lineWidth: 1)
             }
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
@@ -155,14 +197,14 @@ struct WindowCheckbox: View {
 
     var body: some View {
         Button(action: action) {
-            RoundedRectangle(cornerRadius: 4)
+            RoundedRectangle(cornerRadius: 5)
                 .fill(checked || mixed ? WindowColor.check : WindowColor.field)
                 .strokeBorder(checked || mixed ? WindowColor.check : WindowColor.secondaryEdge)
                 .overlay {
                     if checked || mixed {
                         Image(systemName: mixed ? "minus" : "checkmark")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(WindowColor.primaryButtonText)
+                            .foregroundStyle(WindowColor.text)
                     }
                 }
                 .frame(width: 16, height: 16)

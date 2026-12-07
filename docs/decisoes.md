@@ -96,6 +96,30 @@ Devolvidos inclui apenas torrents em `seeding` com `returned` verdadeiro. Um dev
 
 Na janela normal e na estreita, o centro do vermelho fica a 24 pt da borda esquerda e a 21 pt do topo. O passo entre centros é de 23 pt. O botão da barra lateral começa a 84 pt da esquerda e fica no mesmo eixo. O topo do conteúdo mantém 52 pt e a divisória na borda inferior.
 
+## 06/12/2026, Gui: nome Maré e forma interna sem acento
+
+O aplicativo passa a se chamar Maré (app de uso) e Maré Debug (Debug). Identificadores, arquivos, pastas e variáveis usam a forma interna sem acento (`mare`): bundles `com.mare.app`, `com.mare.app.debug` e `com.mare.app.tests`, módulo `Mare`, testes `MareTests`, binário `mare-engine`, pastas `~/Library/Application Support/Mare`, `~/Library/Application Support/Mare Debug` e `~/Downloads/Mare Debug`, e variável `MARE_TEST_DATA_DIR`. Repositório, worktrees e caminhos de pacote Go permanecem com `correnteza`, sem migração das pastas antigas.
+
+## 06/12/2026, Gui: ícone em Liquid Glass
+
+O ícone do app é um arquivo `.icon` do Icon Composer (`app/Resources/Mare.icon`) com fundo sólido `#111B30` e dois grupos de formas chapadas em tela de 1024: a maré atrás (`agua.svg`, `#86A8F5`) e a lua na frente (`lua.svg`, `#EADCBC`). O sistema aplica o vidro, a máscara e os modos escuro, transparente e de um tom. A marca da barra lateral usa as mesmas formas em 24 pt.
+
+## 06/12/2026, Gui: janela organizada pelo ciclo do torrent
+
+A lista passa a seguir o ciclo dos arquivos selecionados em três etapas disjuntas (Chegando, Prontos e Devolvidos), no filtro Tudo e nos filtros individuais. Sai o filtro Pausados; cada pausado entra na etapa correspondente ao que já completou. A barra lateral permanece visível com espaço reservado abaixo dos filtros para futuras áreas. O luar (`#EADCBC`) substitui o âmbar em todo o app, o glifo de 28 pt assume o papel da barra de progresso, e a borda da janela volta a ser apenas a nativa.
+
+## 06/12/2026, Gui: folha de faxina para devolvidos
+
+O cabeçalho da seção Devolvidos oferece o botão "Fazer faxina", que abre uma folha de 560 pt para escolher por item entre manter semeando, tirar só da lista ou remover com os arquivos. Ao confirmar, o app chama `DELETE` para cada item marcado com `deleteFiles` conforme a escolha, sem confirmação extra.
+
+## 06/12/2026, Gui: gráfico da linha d'água em Shape e avanço com a janela parada
+
+O gráfico de 10 minutos troca `Canvas` por `Shape` e `Path` do SwiftUI, evitando despertares extras com a janela aberta vistos na COR-16, e fica numa subview isolada que lê só as faixas. Com a janela aberta e tudo parado, um timer avança a curva nas viradas de 10 s somente enquanto houver alguma amostra nos últimos 10 minutos, parando assim que o histórico esvazia ou a janela fecha.
+
+## 06/12/2026, Gui: cabeçalho alinhado ao eixo do semáforo sem barra lateral
+
+O semáforo mantém o recuo do Uai e do BFO (24 pt da esquerda, 21 pt do topo). Na janela estreita e na janela larga com a barra lateral escondida, os controles do cabeçalho se alinham ao eixo de 21 pt do semáforo mantendo a divisória do topo em 52 pt.
+
 ## 07/12/2026, Gui: o Maré não cria telemetria própria
 
 O uso do Maré será medido pelo cliente Swift comum do Analise, uma base pequena compartilhada pelos apps de Mac, com fila local offline e só nomes de tela e de ação (nada pessoal, nada de dinheiro). Quem constrói o cliente é o coordenador do Analise; o brief está em docs/briefs/uso-apps-mac.md do repositório analise (PR 14) e a regra, no painel-gestao.md do gestao, em "Apps nativos e o Mac". Nenhuma sessão do Maré cria contador, log de uso ou envio de eventos por conta própria. Quando o cliente existir, o coordenador lista com o Gui os eventos que o Maré deve mandar e liga o cliente.

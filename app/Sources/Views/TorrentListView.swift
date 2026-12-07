@@ -6,17 +6,20 @@ struct TorrentListView: View {
     let compact: Bool
     let sort: TorrentSort
     let onSelect: (String, Bool, [String]) -> Void
+    let onCleanup: () -> Void
 
     var body: some View {
-        let torrents = store.filteredTorrents.sorted(by: sort.orders)
-        let ids = torrents.map(\.id)
+        let sections = store.sections(sortedBy: sort)
+        let visibleTorrents = sections.flatMap(\.torrents)
+        let ids = visibleTorrents.map(\.id)
         let allIDs = Set(store.torrents.map(\.id))
         let selection = store.selectedTorrentIDs
+        let hasAnySelection = !selection.isEmpty
 
         Group {
             if allIDs.isEmpty {
                 emptyQueue
-            } else if torrents.isEmpty {
+            } else if visibleTorrents.isEmpty {
                 let query = store.searchQuery
                 Text(query.isEmpty
                      ? "Nenhum torrent em \(store.selectedFilter.rawValue)."
@@ -26,8 +29,8 @@ struct TorrentListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(torrents.filter { $0.status == .error }) { torrent in
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(visibleTorrents.filter { $0.status == .error }) { torrent in
                             if let error = store.errorText[torrent.id] {
                                 TorrentErrorBox(torrent: torrent, error: error)
                                     .padding(.horizontal, 4)
@@ -35,20 +38,27 @@ struct TorrentListView: View {
                             }
                         }
 
-                        ForEach(torrents) { torrent in
-                            TorrentRowView(
-                                torrent: torrent,
-                                error: store.errorText[torrent.id],
-                                compact: compact,
-                                selected: selection.contains(torrent.id),
-                                expanded: expanded.contains(torrent.id),
-                                onSelect: { onSelect(torrent.id, $0, ids) },
-                                onExpand: {
-                                    if expanded.remove(torrent.id) == nil { expanded.insert(torrent.id) }
+                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                            sectionHeader(section)
+                                .padding(.top, index == 0 ? 4 : 16)
+                                .padding(.bottom, 4)
+
+                            ForEach(section.torrents) { torrent in
+                                TorrentRowView(
+                                    torrent: torrent,
+                                    error: store.errorText[torrent.id],
+                                    compact: compact,
+                                    selected: selection.contains(torrent.id),
+                                    hasAnySelection: hasAnySelection,
+                                    expanded: expanded.contains(torrent.id),
+                                    onSelect: { onSelect(torrent.id, $0, ids) },
+                                    onExpand: {
+                                        if expanded.remove(torrent.id) == nil { expanded.insert(torrent.id) }
+                                    }
+                                )
+                                if expanded.contains(torrent.id), !torrent.files.isEmpty {
+                                    TorrentFilesView(torrent: torrent, compact: compact)
                                 }
-                            )
-                            if expanded.contains(torrent.id), !torrent.files.isEmpty {
-                                TorrentFilesView(torrent: torrent, compact: compact)
                             }
                         }
                     }
@@ -61,6 +71,32 @@ struct TorrentListView: View {
         .onChange(of: allIDs) { _, current in
             expanded.formIntersection(current)
         }
+    }
+
+    private func sectionHeader(_ section: CycleSection) -> some View {
+        HStack(spacing: 8) {
+            Text(section.stage.rawValue)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(WindowColor.text)
+            Text(section.summaryText)
+                .font(.system(size: 13))
+                .monospacedDigit()
+                .foregroundStyle(WindowColor.tertiary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if section.stage == .returned {
+                Button("Fazer faxina", action: onCleanup)
+                    .buttonStyle(WindowButtonStyle(
+                        height: 26,
+                        fontSize: 12,
+                        weight: .semibold,
+                        horizontalPadding: 12,
+                        fill: WindowColor.cleanupButton,
+                        ink: WindowColor.send
+                    ))
+            }
+        }
+        .padding(.horizontal, 12)
     }
 
     private var emptyQueue: some View {
@@ -133,18 +169,17 @@ struct TorrentSelectionBar: View {
                     else if torrent.status != .paused { await store.pause(torrent) }
                 }
             }
-            .buttonStyle(WindowButtonStyle(border: WindowColor.secondaryEdge))
+            .buttonStyle(WindowButtonStyle.secondary())
 
             Button("Tirar da lista") {
                 apply(to: store.selectedTorrents) { await store.removeSelected($0, deleteFiles: false) }
             }
-            .buttonStyle(WindowButtonStyle(border: WindowColor.secondaryEdge))
+            .buttonStyle(WindowButtonStyle.secondary())
 
             Button("Apagar com os arquivos") {
                 apply(to: store.selectedTorrents) { await store.removeSelected($0, deleteFiles: true) }
             }
-            .buttonStyle(WindowButtonStyle(fill: WindowColor.delete, ink: WindowColor.deleteText,
-                                           border: WindowColor.deleteEdge))
+            .buttonStyle(WindowButtonStyle.delete())
         }
         .fixedSize()
         .disabled(isApplying)

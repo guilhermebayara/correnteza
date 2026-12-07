@@ -24,15 +24,15 @@ struct AppIdentity: Sendable {
                 downloads: downloads
             )
         } catch {
-            preconditionFailure("Correnteza Debug recusou abrir com caminho que conflita com o app de uso: \(error)")
+            preconditionFailure("Maré Debug recusou abrir com caminho que conflita com o app de uso: \(error)")
         }
         #else
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return AppIdentity(
-            appName: "Correnteza",
-            bundleIdentifier: "com.correnteza.app",
+            appName: "Maré",
+            bundleIdentifier: "com.mare.app",
             isDebug: false,
-            dataDirectory: appSupport.appendingPathComponent("Correnteza", isDirectory: true),
+            dataDirectory: appSupport.appendingPathComponent("Mare", isDirectory: true),
             defaultSavePath: nil
         )
         #endif
@@ -43,10 +43,10 @@ struct AppIdentity: Sendable {
         applicationSupport: URL,
         downloads: URL
     ) throws -> AppIdentity {
-        let prodDataDir = applicationSupport.appendingPathComponent("Correnteza", isDirectory: true)
+        let prodDataDir = applicationSupport.appendingPathComponent("Mare", isDirectory: true)
         let prodDownloadsDir = downloads
 
-        let envDir = environment["CORRENTEZA_TEST_DATA_DIR"]?
+        let envDir = environment["MARE_TEST_DATA_DIR"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let dataDir: URL
@@ -65,8 +65,8 @@ struct AppIdentity: Sendable {
                 }
             }
         } else {
-            dataDir = applicationSupport.appendingPathComponent("Correnteza Debug", isDirectory: true)
-            saveDir = downloads.appendingPathComponent("Correnteza Debug", isDirectory: true)
+            dataDir = applicationSupport.appendingPathComponent("Mare Debug", isDirectory: true)
+            saveDir = downloads.appendingPathComponent("Mare Debug", isDirectory: true)
 
             if pathsOverlap(dataDir, prodDataDir) || pathsOverlap(saveDir, prodDataDir) {
                 throw AppIdentityValidationError.overlapsProductionDataDirectory
@@ -77,8 +77,8 @@ struct AppIdentity: Sendable {
         }
 
         return AppIdentity(
-            appName: "Correnteza Debug",
-            bundleIdentifier: "com.correnteza.app.debug",
+            appName: "Maré Debug",
+            bundleIdentifier: "com.mare.app.debug",
             isDebug: true,
             dataDirectory: dataDir,
             defaultSavePath: saveDir

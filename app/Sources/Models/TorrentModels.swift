@@ -162,32 +162,76 @@ struct APIErrorPayload: Codable, Sendable {
     let message: String
 }
 
-enum SidebarFilter: String, CaseIterable, Identifiable, Sendable {
-    case all = "Todos"
-    case downloading = "Baixando"
-    case seeding = "Semeando"
+enum CycleStage: String, CaseIterable, Identifiable, Sendable {
+    case arriving = "Chegando"
+    case ready = "Prontos"
     case returned = "Devolvidos"
-    case paused = "Pausados"
 
     var id: String { rawValue }
 
-    func matches(_ torrent: Torrent) -> Bool {
-        self == .all || self == Self.stateFilter(for: torrent)
+    static func stage(for torrent: Torrent) -> CycleStage {
+        if torrent.status == .metadata
+            || torrent.status == .downloading
+            || torrent.status == .verifying
+            || !torrent.isCompleted {
+            return .arriving
+        }
+        return torrent.returned == true ? .returned : .ready
+    }
+}
+
+extension Torrent {
+    var cycleStage: CycleStage { CycleStage.stage(for: self) }
+
+    var isReturnedDownloading: Bool {
+        cycleStage == .arriving && returned == true
     }
 
-    private static func stateFilter(for torrent: Torrent) -> SidebarFilter? {
-        switch torrent.status {
-        case .metadata, .downloading: return .downloading
-        case .seeding: return torrent.returned == true ? .returned : .seeding
-        case .paused: return .paused
-        case .verifying, .error: return nil
+    var remainingBytes: Int64 {
+        max(0, totalBytes - downloadedBytes)
+    }
+
+    var remainingToReturnBytes: Int64 {
+        let base = max(receivedBytes ?? 0, downloadedBytes)
+        let sent = sentBytes ?? 0
+        return max(0, base - sent)
+    }
+
+    var canOpen: Bool {
+        files.contains(where: { $0.selected && $0.completedBytes >= $0.length })
+    }
+}
+
+enum SidebarFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "Tudo"
+    case arriving = "Chegando"
+    case ready = "Prontos"
+    case returned = "Devolvidos"
+
+    var id: String { rawValue }
+
+    var stage: CycleStage? {
+        switch self {
+        case .all: return nil
+        case .arriving: return .arriving
+        case .ready: return .ready
+        case .returned: return .returned
         }
     }
 
+    func matches(_ torrent: Torrent) -> Bool {
+        guard let stage else { return true }
+        return torrent.cycleStage == stage
+    }
+
     static func counts(in torrents: [Torrent]) -> [SidebarFilter: Int] {
-        var result: [SidebarFilter: Int] = [.all: torrents.count]
+        var result: [SidebarFilter: Int] = [.all: torrents.count, .arriving: 0, .ready: 0, .returned: 0]
         for torrent in torrents {
-            if let filter = stateFilter(for: torrent) { result[filter, default: 0] += 1 }
+            switch torrent.cycleStage {
+            case .arriving: result[.arriving, default: 0] += 1
+            case .ready: result[.ready, default: 0] += 1
+            case .returned: result[.returned, default: 0] += 1
+            }
         }
         return result
     }
@@ -406,9 +450,105 @@ struct SpeedHistory {
         (try? dateParser.parse(timestamp)) ?? (try? fractionalDateParser.parse(timestamp))
     }
 
+    var hasSamples: Bool {
+        !accumulated.isEmpty
+    }
+
+    static func nextBandBoundary(after date: Date) -> Date {
+        let second = Int64(date.timeIntervalSince1970.rounded(.down))
+        let nextSecond = ((second / Self.interval) + 1) * Self.interval
+        return Date(timeIntervalSince1970: TimeInterval(nextSecond))
+    }
+
     var bands: [Band?] {
         guard let referenceBand else { return Array(repeating: nil, count: Self.count) }
         return (Self.firstBand(endingAt: referenceBand)...referenceBand).map { accumulated[$0]?.average }
+    }
+}
+
+struct WaterlineCurve: Equatable, Sendable {
+    static let bandCount = 60
+    static let scaleFloor: Double = 64_000
+
+    let uploadNormalized: [Double]
+    let downloadNormalized: [Double]
+
+    init(bands: [SpeedHistory.Band?]) {
+        let padded: [SpeedHistory.Band?]
+        if bands.count == Self.bandCount {
+            padded = bands
+        } else if bands.count > Self.bandCount {
+            padded = Array(bands.suffix(Self.bandCount))
+        } else {
+            padded = Array(repeating: nil, count: Self.bandCount - bands.count) + bands
+        }
+
+        let uploadScale = max(Self.scaleFloor, padded.lazy.compactMap { $0?.uploadSpeed }.max() ?? 0)
+        let downloadScale = max(Self.scaleFloor, padded.lazy.compactMap { $0?.downloadSpeed }.max() ?? 0)
+
+        uploadNormalized = padded.map { band in
+            guard let value = band?.uploadSpeed, value > 0 else { return 0 }
+            return min(1, value / uploadScale)
+        }
+        downloadNormalized = padded.map { band in
+            guard let value = band?.downloadSpeed, value > 0 else { return 0 }
+            return min(1, value / downloadScale)
+        }
+    }
+
+    func points(values: [Double], width: CGFloat, baseline: CGFloat, amplitude: CGFloat, upward: Bool) -> [CGPoint] {
+        guard !values.isEmpty, width > 0 else { return [] }
+        let step = width / CGFloat(values.count)
+        let sign: CGFloat = upward ? -1 : 1
+        return values.enumerated().map { index, value in
+            CGPoint(
+                x: (CGFloat(index) + 0.5) * step,
+                y: baseline + sign * amplitude * CGFloat(min(max(value, 0), 1))
+            )
+        }
+    }
+
+    // Tangentes cúbicas monótonas de Fritsch-Carlson: curva suave que passa por todos os
+    // pontos e nunca atravessa a linha d'água em faixas sem dado.
+    static func monotoneTangents(for points: [CGPoint]) -> [CGFloat] {
+        let n = points.count
+        guard n > 1 else { return Array(repeating: 0, count: n) }
+
+        var slopes = [CGFloat](repeating: 0, count: n - 1)
+        for i in 0..<(n - 1) {
+            let dx = points[i + 1].x - points[i].x
+            slopes[i] = dx > 0 ? (points[i + 1].y - points[i].y) / dx : 0
+        }
+
+        var tangents = [CGFloat](repeating: 0, count: n)
+        tangents[0] = slopes[0]
+        tangents[n - 1] = slopes[n - 2]
+
+        for i in 1..<(n - 1) {
+            if slopes[i - 1] * slopes[i] <= 0 {
+                tangents[i] = 0
+            } else {
+                tangents[i] = (slopes[i - 1] + slopes[i]) * 0.5
+            }
+        }
+
+        for i in 0..<(n - 1) {
+            let slope = slopes[i]
+            if slope == 0 {
+                tangents[i] = 0
+                tangents[i + 1] = 0
+            } else {
+                let a = tangents[i] / slope
+                let b = tangents[i + 1] / slope
+                let sumSq = a * a + b * b
+                if sumSq > 9 {
+                    let tau = 3 / sqrt(sumSq)
+                    tangents[i] = tau * a * slope
+                    tangents[i + 1] = tau * b * slope
+                }
+            }
+        }
+        return tangents
     }
 }
 

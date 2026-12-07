@@ -11,6 +11,7 @@ struct ContentView: View {
     @AppStorage("torrentSort") private var sort: TorrentSort = .recent
     @State private var sidebarHidden = false
     @State private var isAddMagnetPresented = false
+    @State private var isCleanupPresented = false
     @State private var isDropTargeted = false
     @State private var selectionAnchor: String?
     @FocusState private var searchFocused: Bool
@@ -27,7 +28,9 @@ struct ContentView: View {
                     WindowDivider()
                     TransferSummaryView(compact: compact)
                     WindowDivider()
-                    TorrentListView(compact: compact, sort: sort, onSelect: select)
+                    TorrentListView(compact: compact, sort: sort, onSelect: select, onCleanup: {
+                        isCleanupPresented = true
+                    })
                     TorrentSelectionBar()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -58,17 +61,16 @@ struct ContentView: View {
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 420, minHeight: 480)
         .background(WindowColor.content)
-        .overlay {
-            Rectangle()
-                .strokeBorder(WindowColor.edge, lineWidth: 1)
-                .ignoresSafeArea(.container, edges: .top)
-                .allowsHitTesting(false)
-        }
         .foregroundStyle(WindowColor.text)
         .preferredColorScheme(.dark)
         .sheet(isPresented: $isAddMagnetPresented) {
             AddMagnetSheet(defaultSavePath: store.defaultSavePath) { uri, savePath in
                 Task { await store.addMagnet(uri: uri, savePath: savePath) }
+            }
+        }
+        .sheet(isPresented: $isCleanupPresented) {
+            CleanupSheet(torrents: store.returnedTorrents(sortedBy: sort)) { actions in
+                await store.performCleanup(actions)
             }
         }
         .alert("Erro", isPresented: Binding(
@@ -94,7 +96,8 @@ struct ContentView: View {
     }
 
     private func header(compact: Bool, showsSidebar: Bool) -> some View {
-        HStack(spacing: 12) {
+        let alignedToTrafficLights = compact || !showsSidebar
+        return HStack(spacing: 12) {
             if compact {
                 Spacer(minLength: WindowTrafficLights.sidebarButtonLeading)
                 filterMenu
@@ -120,12 +123,13 @@ struct ContentView: View {
                     Text("Adicionar")
                 }
             }
-            .buttonStyle(WindowButtonStyle(fill: WindowColor.primaryButton, ink: WindowColor.primaryButtonText))
+            .buttonStyle(WindowButtonStyle.primary(horizontalPadding: compact ? 0 : 14))
             .disabled(!engineManager.state.isRunning)
             .help("Adicionar")
         }
         .padding(.horizontal, compact ? 16 : 24)
-        .frame(height: 52)
+        .frame(height: alignedToTrafficLights ? WindowTrafficLights.stripHeight : 52)
+        .frame(height: 52, alignment: alignedToTrafficLights ? .top : .center)
     }
 
     private var filterMenu: some View {
@@ -156,10 +160,10 @@ struct ContentView: View {
                 .focused($searchFocused)
         }
         .font(.system(size: 13))
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 12)
         .frame(width: 200, height: 30)
-        .background(WindowColor.field, in: RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(WindowColor.fieldEdge) }
+        .background(WindowColor.field, in: RoundedRectangle(cornerRadius: 15))
+        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(WindowColor.fieldEdge) }
     }
 
     private func select(_ id: String, checkbox: Bool, in visible: [String]) {
@@ -180,7 +184,7 @@ struct ContentView: View {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard !isAddMagnetPresented else { return false }
+        guard !isAddMagnetPresented, !isCleanupPresented else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers == .command, event.charactersIgnoringModifiers == "f", store.isSearchAvailable {
             searchFocused = true
@@ -193,8 +197,9 @@ struct ContentView: View {
         }
         if modifiers == .command, event.charactersIgnoringModifiers == "a",
            !(event.window?.firstResponder is NSTextView) {
-            store.selectedTorrentIDs = Set(store.filteredTorrents.map(\.id))
-            selectionAnchor = store.filteredTorrents.sorted(by: sort.orders).first?.id
+            let visible = store.visibleTorrents(sortedBy: sort)
+            store.selectedTorrentIDs = Set(visible.map(\.id))
+            selectionAnchor = visible.first?.id
             return true
         }
         return false
@@ -263,7 +268,7 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
             window.appearance = NSAppearance(named: .darkAqua)
             window.titlebarAppearsTransparent = true
             window.titlebarSeparatorStyle = .none
-            window.backgroundColor = NSColor(srgbRed: 21 / 255, green: 20 / 255, blue: 19 / 255, alpha: 1)
+            window.backgroundColor = NSColor(srgbRed: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
             window.isMovableByWindowBackground = true
             reportVisible()
 

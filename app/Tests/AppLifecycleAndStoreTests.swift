@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import os
 import XCTest
-@testable import Correnteza
+@testable import Mare
 
 @MainActor
 final class AppLifecycleAndStoreTests: XCTestCase {
@@ -11,7 +11,7 @@ final class AppLifecycleAndStoreTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("correnteza-store-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("mare-store-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
     }
 

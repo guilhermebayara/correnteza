@@ -1,0 +1,46 @@
+{
+  "fill" : {
+    "solid" : "extended-srgb:0.06667,0.10588,0.18824,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "image-name" : "lua.svg",
+          "name" : "lua"
+        }
+      ],
+      "name" : "lua",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.5
+      }
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "agua.svg",
+          "name" : "agua"
+        }
+      ],
+      "name" : "mare",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.5
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS"
+    ]
+  }
+}

@@ -16,7 +16,7 @@ import (
 )
 
 func TestStdinEOFWithClosedStderrSavesState(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "correnteza-engine")
+	binPath := filepath.Join(t.TempDir(), "mare-engine")
 	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build failed: %v\n%s", err, string(out))
