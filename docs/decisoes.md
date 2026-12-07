@@ -1,6 +1,6 @@
 # Decisões do Correnteza
 
-Registro cronológico de decisões tomadas pelo dono e pelas sessões de trabalho. Nenhuma sessão reabre uma decisão fechada aqui sem perguntar antes no chat.
+Registro cronológico de decisões tomadas pelo dono e pelas sessões de trabalho. Nenhuma sessão reabre uma decisão fechada aqui sem perguntar antes ao Gui.
 
 ## 04/12/2026, Gui: iterar sobre o MVP sem refazer a arquitetura
 
@@ -68,7 +68,7 @@ O motor usa a `anacrolix/torrent v1.64.0` original, sem cópia nem remendo. O li
 
 Cada peer pode pedir um bloco de até 256 KiB de uma vez. Esse tamanho é também o teto dos dados de pedidos alocados por conexão. Assim a troca de limite pode levar até cerca de 5 s para valer também no envio.
 
-## 05/12/2026, Gui: ferramentas do Correnteza
+## 05/12/2026, Gui: ferramentas do Correnteza (substituída em 07/12)
 
 Substitui a decisão de 04/12 sobre Antigravity e Cursor. O Correnteza passa a ser feito no Antigravity, no Cursor e no Codex. O Claude fica fora por enquanto, inclusive na revisão. O teste começa com apps mais simples, planejados no chat. O Claude entra depois no que for para frente.
 
@@ -95,3 +95,22 @@ Devolvidos inclui apenas torrents em `seeding` com `returned` verdadeiro. Um dev
 ## 05/12/2026, Gui: recuo do semáforo como no Uai e no BFO
 
 Na janela normal e na estreita, o centro do vermelho fica a 24 pt da borda esquerda e a 21 pt do topo. O passo entre centros é de 23 pt. O botão da barra lateral começa a 84 pt da esquerda e fica no mesmo eixo. O topo do conteúdo mantém 52 pt e a divisória na borda inferior.
+
+## 06/12/2026, chat do Correnteza: lacunas da COR-17
+
+Decididas depois do PR 5, para a COR-19:
+
+- A marca da barra lateral mostra "Maré Debug" no app Debug.
+- A marca fica só com as duas formas, sem quadrado de fundo.
+- Na janela estreita, nome e velocidade ficam na primeira linha e o estado na segunda; ao passar o mouse, as ações aparecem no lugar da velocidade.
+- O devolvido pausado mantém o texto "Pausado · razão 2,4 · 5,9 GB".
+- O Finder mostra "Maré" com nome de exibição localizado, e o arquivo continua sem acento.
+
+## 07/12/2026, Gui: o Maré no Claude Code pelo coordenador
+
+Substitui a decisão de 05/12 sobre ferramentas. Desde o reset de 07/12, o Maré é feito no Claude Code pelo coordenador do projeto "Maré": ele planeja com o Gui e registra neste repositório o que as threads executam. A fila mora em docs/a-construir.md e no painel; o Linear fica só para leitura.
+
+- Cada thread nasce de `origin/main` em `tst-<assunto>`, abre PR com squash para a `main` e para. O merge é do Gui.
+- Para compilar, rodar e testar no Xcode, o coordenador usa uma sessão do Claude Code no Mac pelo Remote Control, que o Gui inicia com `claude rc` na pasta do repositório. O coordenador avisa antes, de preferência para rodar à noite ou com o Gui fora.
+- Revisão de outra família: onde o erro é caro e não aparece na tela, o coordenador escreve o prompt em `docs/revisoes/<assunto>.md`, com lista fechada, o Gui cola no Codex e a revisão comenta no PR.
+- Conceito visual e exploração grande continuam no projeto de chats, que entrega o link do artefato escolhido e a decisão. Decisão de interface que o conceito não cobre volta ao Gui como pergunta antes de construir.
