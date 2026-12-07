@@ -47,5 +47,4 @@ Decidir se o luar (#EADCBC) e o azul (#86A8F5) da interface passam a acompanhar 
 
 ## Pendências da revisão COR-18
 
-- Com busca ativa, a faxina abre com todos os devolvidos marcados, inclusive os escondidos pela busca. Esperando o Gui escolher entre listar só os visíveis na busca ou manter todos.
 - Sem nenhum arquivo selecionado, a linha de Chegando diz "0% de 0 B". Falta o texto do conceito para esse caso; sem dado errado.

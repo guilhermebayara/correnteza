@@ -12,7 +12,7 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 - Na main: fundação (PR 1), motor (PR 2), ajustes do motor (PR 3), janela principal (PR 4) e Maré com a janela no conceito Ciclo (PR 5, merge em 07/12, `967a560`): nome Maré, `Mare.icon`, paleta, glifo, faxina e gráfico em `Shape`.
 - COR-18: revisão do PR 5 sem achado de ação imediata (comentário no PR 5). `./scripts/test.sh` passou no Mac na branch e na main; o `childPID > 0` não repetiu. Medição sem sinal de regressão; a (d) teve só uma rodada válida.
 - COR-19 (tst-cor19, PR aberto): apagar com os arquivos agora recusa com o disco desconectado e mantém o torrent na lista; a faxina confere a etapa ao confirmar, junta as falhas com o nome de cada um, trava o Cancelar enquanto roda e soma o que está no disco; o gráfico não duplica o laço ao fechar e reabrir. Falta rodar a suíte do app no Mac.
-- Esperando o Gui: com busca ativa, a faxina lista A) só os devolvidos visíveis na busca ou B) todos, como hoje. As lacunas de interface decididas abaixo seguem para depois da COR-19.
+- Faxina com busca ativa lista só os devolvidos visíveis na busca (Gui, 07/12), no mesmo PR. As lacunas de interface decididas abaixo seguem para depois da COR-19.
 - Plano do core (Gui, 05/12): cinco etapas de construção, cada uma seguida de revisão, salvo decisão do Gui caso a caso:
   1. Motor: na main.
   2. Janela principal: na main; Maré e conceito Ciclo no PR 5.

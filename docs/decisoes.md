@@ -120,6 +120,10 @@ O gráfico de 10 minutos troca `Canvas` por `Shape` e `Path` do SwiftUI, evitand
 
 O semáforo mantém o recuo do Uai e do BFO (24 pt da esquerda, 21 pt do topo). Na janela estreita e na janela larga com a barra lateral escondida, os controles do cabeçalho se alinham ao eixo de 21 pt do semáforo mantendo a divisória do topo em 52 pt.
 
+## 07/12/2026, Gui: faxina segue a busca
+
+Com uma busca ativa, a folha de faxina lista só os devolvidos que aparecem na busca. Sem busca, lista todos os devolvidos, como antes.
+
 ## 07/12/2026, Gui: o Maré não cria telemetria própria
 
 O uso do Maré será medido pelo cliente Swift comum do Analise, uma base pequena compartilhada pelos apps de Mac, com fila local offline e só nomes de tela e de ação (nada pessoal, nada de dinheiro). Quem constrói o cliente é o coordenador do Analise; o brief está em docs/briefs/uso-apps-mac.md do repositório analise (PR 14) e a regra, no painel-gestao.md do gestao, em "Apps nativos e o Mac". Nenhuma sessão do Maré cria contador, log de uso ou envio de eventos por conta própria. Quando o cliente existir, o coordenador lista com o Gui os eventos que o Maré deve mandar e liga o cliente.

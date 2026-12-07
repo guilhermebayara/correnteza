@@ -318,6 +318,12 @@ final class EngineClientTests: XCTestCase {
         }
         XCTAssertEqual(store.torrents.count, 3)
 
+        store.searchText = "flac"
+        XCTAssertEqual(store.returnedTorrents(sortedBy: .name).count, 3)
+        store.searchText = "disco"
+        XCTAssertEqual(store.returnedTorrents(sortedBy: .name).map(\.id), [withFilesID])
+        store.searchText = ""
+
         var plan = CleanupPlan(torrents: store.torrents)
         plan.entries[0].included = false
         plan.entries[1].included = true

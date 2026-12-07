@@ -133,8 +133,11 @@ final class TorrentStore {
         sections(sortedBy: sort).flatMap(\.torrents)
     }
 
+    /// Devolvidos que a faxina lista: só os visíveis na busca ativa (decisão do Gui, 07/12).
     func returnedTorrents(sortedBy sort: TorrentSort) -> [Torrent] {
-        torrents.filter { $0.cycleStage == .returned }.sorted(by: sort.orders)
+        let query = searchQuery
+        return torrents.filter { $0.cycleStage == .returned && isVisible($0, matching: query) }
+            .sorted(by: sort.orders)
     }
 
     private func isVisible(_ torrent: Torrent, matching query: String) -> Bool {
