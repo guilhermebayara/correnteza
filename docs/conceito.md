@@ -10,7 +10,9 @@ Visão simples, focada no ciclo de cada torrent. Uma linha por torrent, sem cart
 
 O ícone do app é montado em Liquid Glass (`app/Resources/Mare.icon`) com fundo sólido `#111B30` e dois grupos de formas chapadas em tela de 1024: atrás a maré (`agua.svg`, preenchimento `#86A8F5`) e na frente a lua em anel (`lua.svg`, preenchimento `#EADCBC`). O sistema aplica o vidro, a máscara e os modos escuro, transparente e de um tom nos padrões do formato.
 
-A marca na barra lateral usa as mesmas formas em 24 pt ao lado do nome em 21 pt bold arredondada.
+A marca na barra lateral usa só as duas formas em 24 pt, sem quadrado de fundo, ao lado do nome em 21 pt bold arredondada. No app Debug o nome é "Maré Debug".
+
+O pacote continua sem acento (`Mare.app` e `Mare Debug.app`); o Finder mostra "Maré" e "Maré Debug" pelo nome de exibição localizado.
 
 ## Cores e tipografia
 
@@ -83,7 +85,7 @@ Arquivos de um torrent, barra de seleção e painel de velocidade mantêm o comp
 
 - A barra lateral recolhe. No topo, alinhados ao eixo do semáforo (21 pt do topo): menu "Tudo ▾" com os filtros e as contagens e botão Adicionar só com "+" (30 pt).
 - Resumo compacto: velocidades em 18 pt arredondada, gráfico da linha d'água com 36 pt (13 pt acima, 1 pt de linha, 22 pt abaixo) e "Recebeu X, devolveu Y" em 12 pt secundário.
-- Linhas em três níveis (nome, estado e velocidade com ações), com glifo de 22 pt e sem caixa de marcar.
+- Linhas em dois níveis, com glifo de 22 pt e sem caixa de marcar: nome e velocidade na primeira linha, estado na segunda. Ao passar o mouse, as ações ("Abrir" e "Mostrar no Finder") aparecem no lugar da velocidade.
 - A busca some no modo estreito.
 
 ## Estados e comportamento
