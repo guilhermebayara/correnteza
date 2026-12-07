@@ -11,7 +11,7 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 - O Gui ainda não usa o app no dia a dia; hoje usa o Folx. Vai instalar o app de uso em /Applications com `./scripts/instalar.sh` quando o core estiver bom.
 - Na main: fundação (PR 1), motor (PR 2), ajustes do motor (PR 3), janela principal (PR 4), Maré com a janela no conceito Ciclo (PR 5, `967a560`), painel no repositório (PR 6), medição de uso pelo Analise (PR 8), registro do ícone Nácar (PR 9) e a COR-19 (PR 10, `e7b4189`).
 - COR-18, revisão do PR 5, sem achado de ação imediata. A COR-19 corrigiu os achados: apagar com os arquivos recusa com o disco desconectado, a faxina confere a etapa e junta as falhas, e lista só os devolvidos visíveis na busca (Gui, 07/12). Testado no Mac: Go 38/38, app 34/34.
-- Próximos trabalhos (detalhe em docs/a-construir.md): lacunas de interface da COR-17 decididas em 06/12 (docs/decisoes.md), montagem do ícone Nácar no Mac e a etapa 3.
+- Próximos trabalhos (detalhe em docs/a-construir.md): montagem do ícone Nácar no Mac e a etapa 3.
 - Plano do core (Gui, 05/12): cinco etapas de construção, cada uma seguida de revisão, salvo decisão do Gui caso a caso:
   1. Motor: na main.
   2. Janela principal: na main; Maré e conceito Ciclo no PR 5.

@@ -26,6 +26,22 @@ targets:
         buildPhase: resources
     entitlements:
       path: Mare.entitlements
+    postCompileScripts:
+      # O pacote continua sem acento (Mare.app, Mare Debug.app); o Finder mostra o nome
+      # de exibição localizado (decisão de 06/12). O texto vem de MARE_DISPLAY_NAME, que
+      # muda por configuração, por isso o arquivo é gerado aqui e não fica no repositório.
+      # Só a região de desenvolvimento ganha .lproj, para não trocar o idioma do app.
+      - name: Nome de exibição localizado
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/$(DEVELOPMENT_LANGUAGE).lproj/InfoPlist.strings
+        script: |
+          set -euo pipefail
+          dir="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/${DEVELOPMENT_LANGUAGE}.lproj"
+          mkdir -p "$dir"
+          printf '"CFBundleDisplayName" = "%s";\n"CFBundleName" = "%s";\n' \
+            "$MARE_DISPLAY_NAME" "$MARE_DISPLAY_NAME" > "$dir/InfoPlist.strings"
+          plutil -convert binary1 "$dir/InfoPlist.strings"
     settings:
       base:
         PRODUCT_MODULE_NAME: Mare

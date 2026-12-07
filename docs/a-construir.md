@@ -4,8 +4,7 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. **Lacunas de interface da COR-17**, decididas em 06/12 (docs/decisoes.md): "Maré Debug" na marca do Debug, marca só com as duas formas, linha estreita com nome e velocidade em cima, devolvido pausado com "Pausado · razão 2,4 · 5,9 GB" e nome de exibição localizado no Finder. Interface já decidida, vai direto para uma thread.
-2. **Ícone Nácar no Icon Composer**, abaixo em "Montar o ícone Nácar"; exige o Mac.
+1. **Ícone Nácar no Icon Composer**, abaixo em "Montar o ícone Nácar"; exige o Mac.
 
 ## Etapa 3: Adicionar
 

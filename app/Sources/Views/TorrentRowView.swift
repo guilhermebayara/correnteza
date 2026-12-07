@@ -21,11 +21,6 @@ struct TorrentRowView: View {
         torrent.canOpen && (torrent.cycleStage == .ready || hovered)
     }
 
-    private var showsSpeed: Bool {
-        torrent.status != .paused && torrent.status != .error
-            && (torrent.downloadSpeed > 0 || torrent.uploadSpeed > 0)
-    }
-
     var body: some View {
         HStack(spacing: compact ? 8 : 10) {
             if !compact {
@@ -50,16 +45,20 @@ struct TorrentRowView: View {
             TorrentGlyphView(torrent: torrent, size: compact ? 22 : 28).equatable()
 
             if compact {
+                // Estreita (decisão de 06/12): nome e velocidade em cima, estado embaixo;
+                // ao passar o mouse, as ações tomam o lugar da velocidade.
                 VStack(alignment: .leading, spacing: 3) {
-                    name
-                    status.font(.system(size: 11))
-                    if showsSpeed || showsOpenButton || hovered {
-                        HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        name
+                        Spacer(minLength: 4)
+                        if hovered {
+                            HStack(spacing: 6) { rowActions }
+                                .frame(height: 18)
+                        } else {
                             speed(fontSize: 12)
-                            Spacer(minLength: 4)
-                            rowActions
                         }
                     }
+                    status.font(.system(size: 11))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
