@@ -169,7 +169,10 @@ final class AppIdentityTests: XCTestCase {
         let bundle = Bundle.main
         XCTAssertEqual(bundle.bundleURL.lastPathComponent, "Mare Debug.app")
         XCTAssertEqual(bundle.object(forInfoDictionaryKey: "LSHasLocalizedDisplayName") as? Bool, true)
+        XCTAssertEqual(bundle.infoDictionary?["CFBundleDisplayName"] as? String, "Mare Debug")
+        XCTAssertEqual(bundle.infoDictionary?["CFBundleName"] as? String, "Mare Debug")
         XCTAssertEqual(bundle.localizedInfoDictionary?["CFBundleDisplayName"] as? String, "Maré Debug")
+        XCTAssertEqual(FileManager.default.displayName(atPath: bundle.bundlePath), "Maré Debug")
         XCTAssertEqual(AppIdentity.current.appName, "Maré Debug")
     }
 }

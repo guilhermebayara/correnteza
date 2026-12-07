@@ -11,9 +11,9 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleDisplayName</key>
-	<string>$(MARE_DISPLAY_NAME)</string>
+	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundleName</key>
-	<string>$(MARE_DISPLAY_NAME)</string>
+	<string>$(PRODUCT_NAME)</string>
 	<key>LSHasLocalizedDisplayName</key>
 	<true/>
 	<key>CFBundlePackageType</key>

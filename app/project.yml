@@ -31,6 +31,8 @@ targets:
       # de exibição localizado (decisão de 06/12). O texto vem de MARE_DISPLAY_NAME, que
       # muda por configuração, por isso o arquivo é gerado aqui e não fica no repositório.
       # Só a região de desenvolvimento ganha .lproj, para não trocar o idioma do app.
+      # O macOS só aplica o nome localizado quando o Info.plist traz o nome do arquivo
+      # (PRODUCT_NAME, sem acento) em CFBundleDisplayName e CFBundleName.
       - name: Nome de exibição localizado
         basedOnDependencyAnalysis: false
         outputFiles:
