@@ -22,7 +22,7 @@ struct CleanupPlan: Equatable {
     var freedBytes: Int64 {
         entries.reduce(Int64(0)) { partial, entry in
             guard entry.included, entry.deleteFiles else { return partial }
-            return partial + entry.torrent.totalBytes
+            return partial + entry.torrent.diskBytes
         }
     }
 
@@ -84,6 +84,7 @@ struct CleanupSheet: View {
                 }
                 .buttonStyle(WindowButtonStyle.secondary())
                 .keyboardShortcut(.cancelAction)
+                .disabled(isApplying)
 
                 Button("Fazer faxina") {
                     guard !isApplying, !plan.actions.isEmpty else { return }
@@ -105,6 +106,7 @@ struct CleanupSheet: View {
         .background(WindowColor.content)
         .foregroundStyle(WindowColor.text)
         .preferredColorScheme(.dark)
+        .interactiveDismissDisabled(isApplying)
     }
 }
 

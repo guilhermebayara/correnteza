@@ -363,7 +363,11 @@ Removes a torrent from the engine and persistent queue.
   "deletedFiles": false
 }
 ```
-- **Errors**: `404 not_found` if `infoHash` is unknown.
+- `deletedFiles` is `true` only when something was actually removed from disk. When the torrent left the queue but removing its data failed, the response also carries `"filesError": "<mensagem para o usuário>"`.
+- With `deleteFiles=true`, the engine checks the destination before touching the queue. A missing folder on a present disk passes (there is nothing to delete). A disconnected volume or an unreadable destination refuses the call and keeps the torrent in the queue.
+- **Errors**:
+  - `404 not_found` if `infoHash` is unknown.
+  - `409 files_unreachable` with `deleteFiles=true` when the destination disk is disconnected or unreadable. The torrent stays in the queue; the message is ready to show to the user.
 
 ---
 

@@ -155,6 +155,14 @@ struct DeleteTorrentResponse: Codable, Sendable {
     let deleted: Bool
     let infoHash: String
     let deletedFiles: Bool
+    let filesError: String?
+
+    init(deleted: Bool, infoHash: String, deletedFiles: Bool, filesError: String? = nil) {
+        self.deleted = deleted
+        self.infoHash = infoHash
+        self.deletedFiles = deletedFiles
+        self.filesError = filesError
+    }
 }
 
 struct APIErrorPayload: Codable, Sendable {
@@ -187,7 +195,14 @@ extension Torrent {
         cycleStage == .arriving && returned == true
     }
 
-    var remainingBytes: Int64 {
+    /// O que está no disco, inclusive arquivos já baixados e depois desmarcados.
+    /// Apagar com os arquivos leva a pasta inteira, então a faxina soma por aqui.
+    var diskBytes: Int64 {
+        guard !files.isEmpty else { return downloadedBytes }
+        return files.reduce(Int64(0)) { $0 + $1.completedBytes }
+    }
+
+        var remainingBytes: Int64 {
         max(0, totalBytes - downloadedBytes)
     }
 

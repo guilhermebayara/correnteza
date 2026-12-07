@@ -271,6 +271,10 @@ final class EngineClientTests: XCTestCase {
             dict["downloadedBytes"] = bytes
             dict["returned"] = true
             dict["ratio"] = 2.4
+            dict["files"] = [[
+                "index": 0, "path": name, "length": bytes, "completedBytes": bytes,
+                "progress": 1.0, "selected": true,
+            ]]
             return dict
         }
 
@@ -334,6 +338,98 @@ final class EngineClientTests: XCTestCase {
         XCTAssertEqual(requests[1].0, withFilesID)
         XCTAssertEqual(requests[1].1, "deleteFiles=true")
         XCTAssertEqual(store.torrents.map(\.id), [keepID])
+    }
+
+    @MainActor
+    func testCleanupReportsEveryFailureByNameAndRechecksStage() async throws {
+        let offlineID = String(repeating: "4", count: 40)
+        let brokenID = String(repeating: "5", count: 40)
+        let movedID = String(repeating: "6", count: 40)
+        let okID = String(repeating: "7", count: 40)
+
+        func returnedTorrent(id: String, name: String) -> [String: Any] {
+            var dict = sampleTorrentJSON(infoHash: id, status: "seeding")
+            dict["name"] = name
+            dict["returned"] = true
+            dict["ratio"] = 1.2
+            return dict
+        }
+
+        let initialData = try JSONSerialization.data(withJSONObject: [
+            "torrents": [
+                returnedTorrent(id: movedID, name: "Voltou.mkv"),
+                returnedTorrent(id: offlineID, name: "Externo.mkv"),
+                returnedTorrent(id: brokenID, name: "Travado.mkv"),
+                returnedTorrent(id: okID, name: "Certo.mkv"),
+            ],
+        ])
+        let deletions = OSAllocatedUnfairLock<[String]>(initialState: [])
+
+        StubURLProtocol.setHandler { request in
+            let url = try XCTUnwrap(request.url)
+            var status = 200
+            let data: Data
+            if request.httpMethod == "DELETE" {
+                let id = url.lastPathComponent
+                deletions.withLock { $0.append(id) }
+                switch id {
+                case offlineID:
+                    status = 409
+                    data = try JSONEncoder().encode(APIErrorPayload(
+                        error: "files_unreachable", message: "Os arquivos estão num disco desconectado."
+                    ))
+                case brokenID:
+                    data = try JSONEncoder().encode(DeleteTorrentResponse(
+                        deleted: true, infoHash: id, deletedFiles: false,
+                        filesError: "Saiu da lista, mas os arquivos ficaram no disco: permissão negada"
+                    ))
+                default:
+                    data = try JSONEncoder().encode(DeleteTorrentResponse(deleted: true, infoHash: id, deletedFiles: true))
+                }
+            } else {
+                switch url.lastPathComponent {
+                case "torrents": data = initialData
+                case "settings": data = Data(#"{"defaultSavePath":"/tmp"}"#.utf8)
+                case "speed-history": data = Data(#"{"samples":[]}"#.utf8)
+                default: data = Data()
+                }
+            }
+            return (try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                                  headerFields: ["Content-Type": "application/json"])), data)
+        }
+
+        let store = TorrentStore(session: StubURLProtocol.makeSession())
+        store.connect(baseURL: baseURL, token: token)
+        defer { store.disconnect() }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while store.torrents.count < 4, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.torrents.count, 4)
+
+        var plan = CleanupPlan(torrents: store.torrents)
+        for index in plan.entries.indices { plan.entries[index].deleteFiles = true }
+
+        // Com a folha aberta, um deles volta a baixar e sai de Devolvidos.
+        let movedIndex = try XCTUnwrap(store.torrents.firstIndex { $0.id == movedID })
+        let movedData = try JSONSerialization.data(withJSONObject: {
+            var dict = returnedTorrent(id: movedID, name: "Voltou.mkv")
+            dict["status"] = "downloading"
+            dict["isCompleted"] = false
+            return dict
+        }())
+        store.torrents[movedIndex] = try JSONDecoder().decode(Torrent.self, from: movedData)
+
+        await store.performCleanup(plan.actions)
+
+        XCTAssertEqual(Set(deletions.withLock { $0 }), [offlineID, brokenID, okID])
+        XCTAssertEqual(Set(store.torrents.map(\.id)), [offlineID, movedID])
+        let message = try XCTUnwrap(store.lastError)
+        XCTAssertTrue(message.contains("Externo.mkv: Os arquivos estão num disco desconectado."))
+        XCTAssertTrue(message.contains("Travado.mkv: Saiu da lista"))
+        XCTAssertTrue(message.contains("Voltou.mkv"))
+        XCTAssertFalse(message.contains("Certo.mkv"))
     }
 
     @MainActor

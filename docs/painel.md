@@ -1,7 +1,7 @@
 # Painel: Correnteza (app Maré)
 
 Situação, decisões que pesam agora, regras do chat e onde. A fila, as sessões e o que só o Gui faz estão no Linear, projeto Correnteza (https://linear.app/gui-bayara, time GUI). Regras comuns em https://github.com/guilhermebayara/gestao. Quem escreve aqui é o chat do Correnteza.
-Atualizado: 06/12, 19h30 (chat 6: painel sai do projeto do Claude para o repositório; Correnteza ganha projeto com coordenador).
+Atualizado: 07/12, noite (merge do PR 5; COR-19 corrige os achados da COR-18 no PR da tst-cor19).
 
 Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em definição se vira produto (Gui, 05/12).
 
@@ -9,9 +9,10 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 
 - Cliente de torrent nativo para Mac: app em SwiftUI (macOS 14+) que sobe um motor em Go (anacrolix/torrent v1.64.0 original) como processo separado em 127.0.0.1 com token. Estado em state.json; API e eventos em SPEC.md.
 - O Gui ainda não usa o app no dia a dia; hoje usa o Folx. Vai instalar o app de uso em /Applications com `./scripts/instalar.sh` quando o core estiver bom.
-- Na main: fundação (PR 1), motor (PR 2), ajustes do motor (PR 3) e janela principal (PR 4, `a97f389`).
-- COR-17 (GUI-348, In Review): rodou no Antigravity Neon high. PR 5 da tst-mare, `d863c36`: nome Maré, `Mare.icon` em Liquid Glass, paleta, janela no conceito Ciclo, glifo, faxina, gráfico em `Shape`, documentos. Medição: (c) e rusage abaixo da main; (d) do app mista. O Xcode passou a falhar no `./scripts/test.sh` com `childPID > 0`, inclusive na main intocada (ambiente do Mac).
-- COR-18 (GUI-356, Backlog): revisão da COR-17 no coordenador, depois do reset de segunda (07/12, meio-dia); lista fechada na issue. Depois, a COR-19 junta os achados da revisão com as lacunas de interface decididas abaixo.
+- Na main: fundação (PR 1), motor (PR 2), ajustes do motor (PR 3), janela principal (PR 4) e Maré com a janela no conceito Ciclo (PR 5, merge em 07/12, `967a560`): nome Maré, `Mare.icon`, paleta, glifo, faxina e gráfico em `Shape`.
+- COR-18: revisão do PR 5 sem achado de ação imediata (comentário no PR 5). `./scripts/test.sh` passou no Mac na branch e na main; o `childPID > 0` não repetiu. Medição sem sinal de regressão; a (d) teve só uma rodada válida.
+- COR-19 (tst-cor19, PR aberto): apagar com os arquivos agora recusa com o disco desconectado e mantém o torrent na lista; a faxina confere a etapa ao confirmar, junta as falhas com o nome de cada um, trava o Cancelar enquanto roda e soma o que está no disco; o gráfico não duplica o laço ao fechar e reabrir. Falta rodar a suíte do app no Mac.
+- Esperando o Gui: com busca ativa, a faxina lista A) só os devolvidos visíveis na busca ou B) todos, como hoje. As lacunas de interface decididas abaixo seguem para depois da COR-19.
 - Plano do core (Gui, 05/12): cinco etapas de construção, cada uma seguida de revisão, salvo decisão do Gui caso a caso:
   1. Motor: na main.
   2. Janela principal: na main; Maré e conceito Ciclo no PR 5.
@@ -55,7 +56,7 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 - Revisões não fazem commit: o resultado vai num comentário no PR com "Refs GUI-n".
 - Construção e correção: sem cópia, remendo ou `replace` de dependência.
 - Features fecham quando a tela as mostra: PRs só do motor usam "Refs" para elas.
-- Código das sessões: COR. Próxima a criar: COR-19.
+- Código das sessões: COR. Próxima a criar: COR-20.
 
 ## Onde
 
