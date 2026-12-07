@@ -22,6 +22,10 @@ Adicionar “Localizar pasta” à caixa de erro. A ação precisa de um endpoin
 
 Mostrar “Porta aberta no roteador” no pé da barra lateral quando a sessão de rede disponibilizar essa informação.
 
+## 6. Montar o ícone Nácar no Icon Composer (trabalho no Mac)
+
+Decisão de 07/12/2026 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app/Resources/icone-nacar/`: `mare-nacar-1_agua.svg` (água, cobalto) e `mare-nacar-2_lua.svg` (lua, nácar), em um grupo só, modo Combined, sem translucidez, com fundo em gradiente linear de #12161E a #05070A. Depois conferir os modos escuro, claro, tingido e transparente e ajustar o que sumir ou perder o brilho. Exige o Mac (Remote Control, de preferência à noite) e depende do PR 5, que traz `app/Resources/Mare.icon`; as camadas novas entram em `Mare.icon/Assets` no lugar de `agua.svg` e `lua.svg`.
+
 ## Pendências das revisões COR-13 e COR-14
 
 - Com a janela fechada, o stream SSE `lifecycle` fica aberto após a resposta da última pausa ou com um torrent com metadados e zero bytes selecionados que o motor informa como `downloading`. Reavaliar o trabalho pendente ao aplicar a resposta e se seleção vazia merece outro status. Hoje o custo é um socket parado, sem envios periódicos.
@@ -32,3 +36,7 @@ Mostrar “Porta aberta no roteador” no pé da barra lateral quando a sessão 
 ## Em espera: eventos de uso do Maré para o Analise
 
 Esperando o cliente Swift comum do Analise, construído pelo coordenador do Analise (brief no PR 14 do repositório analise). Quando ele existir, listar com o Gui os eventos que o Maré deve mandar, só nomes de tela e de ação, e ligar o cliente. Até lá, nada de telemetria própria (docs/decisoes.md, 07/12/2026).
+
+## Em espera: paleta da interface e o ícone Nácar
+
+Decidir se o luar (#EADCBC) e o azul (#86A8F5) da interface passam a acompanhar o nácar e o cobalto do ícone. Por decisão do Gui em 07/12/2026, ficam como estão até ele ver o ícone montado no app (item 6). Só então reabrir.
