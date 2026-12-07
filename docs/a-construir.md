@@ -24,7 +24,7 @@ Mostrar “Porta aberta no roteador” no pé da barra lateral quando a sessão 
 
 ## 6. Montar o ícone Nácar no Icon Composer (trabalho no Mac)
 
-Decisão de 07/12/2026 em docs/decisoes.md. Montar `Mare.icon` com as camadas `mare-nacar-1_agua.svg` (água, cobalto) e `mare-nacar-2_lua.svg` (lua, nácar), em um grupo só, modo Combined, sem translucidez, com fundo em gradiente linear de #12161E a #05070A. Depois conferir os modos escuro, claro, tingido e transparente e ajustar o que sumir ou perder o brilho. Exige o Mac (Remote Control, de preferência à noite) e depende do PR 5, que traz `app/Resources/Mare.icon`; as camadas novas entram em `Mare.icon/Assets` no lugar de `agua.svg` e `lua.svg`.
+Decisão de 07/12/2026 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app/Resources/icone-nacar/`: `mare-nacar-1_agua.svg` (água, cobalto) e `mare-nacar-2_lua.svg` (lua, nácar), em um grupo só, modo Combined, sem translucidez, com fundo em gradiente linear de #12161E a #05070A. Depois conferir os modos escuro, claro, tingido e transparente e ajustar o que sumir ou perder o brilho. Exige o Mac (Remote Control, de preferência à noite) e depende do PR 5, que traz `app/Resources/Mare.icon`; as camadas novas entram em `Mare.icon/Assets` no lugar de `agua.svg` e `lua.svg`.
 
 ## Pendências das revisões COR-13 e COR-14
 
