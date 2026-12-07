@@ -119,3 +119,15 @@ O gráfico de 10 minutos troca `Canvas` por `Shape` e `Path` do SwiftUI, evitand
 ## 06/12/2026, Gui: cabeçalho alinhado ao eixo do semáforo sem barra lateral
 
 O semáforo mantém o recuo do Uai e do BFO (24 pt da esquerda, 21 pt do topo). Na janela estreita e na janela larga com a barra lateral escondida, os controles do cabeçalho se alinham ao eixo de 21 pt do semáforo mantendo a divisória do topo em 52 pt.
+
+## 07/12/2026, Gui: o Maré não cria telemetria própria
+
+O uso do Maré será medido pelo cliente Swift comum do Analise, uma base pequena compartilhada pelos apps de Mac, com fila local offline e só nomes de tela e de ação (nada pessoal, nada de dinheiro). Quem constrói o cliente é o coordenador do Analise; o brief está em docs/briefs/uso-apps-mac.md do repositório analise (PR 14) e a regra, no painel-gestao.md do gestao, em "Apps nativos e o Mac". Nenhuma sessão do Maré cria contador, log de uso ou envio de eventos por conta própria. Quando o cliente existir, o coordenador lista com o Gui os eventos que o Maré deve mandar e liga o cliente.
+
+## 07/12/2026, Gui: ícone do Maré, A · Nácar
+
+Link do artefato escolhido: https://claude.ai/artifact/UiEaDmznh1JmobFHFQHMi3
+
+O ícone é a lua cheia de madrepérola cortada por uma linha d'água exata. A metade de cima é nácar perolado e a de baixo é cobalto escovado. O brilho circular, que lembra um LP, foi aprovado e fica. A lógica de cor do app se mantém: azul para o que se recebe, luar para o que se devolve. As camadas são `mare-nacar-1_agua.svg` e `mare-nacar-2_lua.svg`, com o brilho desenhado em fatias de tom no vetor. O fundo é um gradiente de #12161E a #05070A. A montagem no Icon Composer usa o modo Combined, sem translucidez.
+
+Paleta da interface: por ora o luar e o azul atuais ficam como estão. O Gui decide se eles passam a acompanhar o nácar e o cobalto depois de ver o ícone montado no app (docs/a-construir.md, "Em espera").
