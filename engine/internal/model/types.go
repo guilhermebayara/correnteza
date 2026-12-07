@@ -188,6 +188,8 @@ type DeleteTorrentResponse struct {
 	Deleted      bool   `json:"deleted"`
 	InfoHash     string `json:"infoHash"`
 	DeletedFiles bool   `json:"deletedFiles"`
+	// FilesError explica quando o torrent saiu da lista mas apagar os arquivos falhou.
+	FilesError string `json:"filesError,omitempty"`
 }
 
 // ErrorResponse is the standard error payload defined in SPEC.md.

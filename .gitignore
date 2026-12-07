@@ -1,5 +1,5 @@
 engine/bin/
 app/.build/
-app/Correnteza.xcodeproj/
-app/Resources/correnteza-engine
+app/Mare.xcodeproj/
+app/Resources/mare-engine
 .DS_Store

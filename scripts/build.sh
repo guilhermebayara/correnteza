@@ -5,11 +5,11 @@ MODE="${1:-debug}"
 case "$MODE" in
   debug)
     CONFIG="Debug"
-    APP_NAME="Correnteza Debug.app"
+    APP_NAME="Mare Debug.app"
     ;;
   uso)
     CONFIG="Release"
-    APP_NAME="Correnteza.app"
+    APP_NAME="Mare.app"
     ;;
   *)
     echo "Uso: $0 [debug|uso]" >&2
@@ -21,7 +21,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENGINE_DIR="$ROOT_DIR/engine"
 APP_DIR="$ROOT_DIR/app"
 RESOURCES_DIR="$APP_DIR/Resources"
-ENGINE_BIN="$RESOURCES_DIR/correnteza-engine"
+ENGINE_BIN="$RESOURCES_DIR/mare-engine"
 
 GO_BIN="${GO_BIN:-$(command -v go || echo /opt/homebrew/bin/go)}"
 XCODEGEN_BIN="${XCODEGEN_BIN:-$(command -v xcodegen || echo /opt/homebrew/bin/xcodegen)}"
@@ -42,8 +42,8 @@ echo "==> Gerando projeto Xcode via XcodeGen..."
 
 echo "==> Compilando $APP_NAME ($CONFIG, arm64)..."
 xcodebuild \
-  -project "$APP_DIR/Correnteza.xcodeproj" \
-  -scheme Correnteza \
+  -project "$APP_DIR/Mare.xcodeproj" \
+  -scheme Mare \
   -configuration "$CONFIG" \
   -arch arm64 \
   -derivedDataPath "$APP_DIR/.build" \

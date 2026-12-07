@@ -291,6 +291,8 @@ func writeManagerError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, manager.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, manager.ErrFilesUnreachable):
+		writeError(w, http.StatusConflict, "files_unreachable", err.Error())
 	case errors.Is(err, manager.ErrBadRequest),
 		errors.Is(err, manager.ErrNoMetadata),
 		errors.Is(err, manager.ErrInvalidIndices):

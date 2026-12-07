@@ -4,8 +4,8 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. **COR-18, revisão do PR 5** (COR-17, tst-mare, `d863c36`): revisão de outra família, já que a COR-17 rodou no Antigravity. Lista fechada de 10 itens na issue: etapas do ciclo, contagens e resumos, seleção com seções, fase da lua, faxina, gráfico, ícone, renome, medição e `./scripts/test.sh`. O resultado vai num comentário no PR 5, sem commit. Os itens 7 a 10 pedem o Mac pelo Remote Control. https://linear.app/gui-bayara/issue/GUI-356/cor-18-revisao-da-cor-17-mare
-2. **COR-19, correção do PR 5**: junta os achados da COR-18, pesados pela regra do AGENTS.md, com as lacunas da COR-17 decididas em 06/12 (docs/decisoes.md) e o merge da `main` no PR 5, que nasceu antes do PR 6 e conflita em docs. Sem issue no Linear.
+1. **Lacunas de interface da COR-17**, decididas em 06/12 (docs/decisoes.md): "Maré Debug" na marca do Debug, marca só com as duas formas, linha estreita com nome e velocidade em cima, devolvido pausado com "Pausado · razão 2,4 · 5,9 GB" e nome de exibição localizado no Finder. Interface já decidida, vai direto para uma thread.
+2. **Ícone Nácar no Icon Composer**, abaixo em "Montar o ícone Nácar"; exige o Mac.
 
 ## Etapa 3: Adicionar
 
@@ -33,8 +33,18 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 - Busca de mídia dentro do app. https://linear.app/gui-bayara/issue/GUI-312/busca-de-midia-dentro-do-app-expansao-depois-do-core
 - Baixar link direto (HTTP) e tirar o Folx do Mac. O momento e o jeito ainda são decisão do Gui. https://linear.app/gui-bayara/issue/GUI-334/correnteza-baixa-link-direto-e-substitui-o-folx
 
+## Montar o ícone Nácar no Icon Composer (trabalho no Mac)
+
+Decisão de 07/12 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app/Resources/icone-nacar/`: `mare-nacar-1_agua.svg` (água, cobalto) e `mare-nacar-2_lua.svg` (lua, nácar), em um grupo só, modo Combined, sem translucidez, com fundo em gradiente linear de #12161E a #05070A. Depois conferir os modos escuro, claro, tingido e transparente e ajustar o que sumir ou perder o brilho. As camadas novas entram em `Mare.icon/Assets` no lugar de `agua.svg` e `lua.svg`. Exige o Mac (Remote Control, de preferência à noite).
+
+## Em espera
+
+- Eventos de uso do Maré para o Analise: esperando o cliente Swift comum do Analise (brief no PR 14 do repositório analise). Quando existir, listar com o Gui os eventos, só nomes de tela e de ação, e ligar o cliente. Até lá, nada de telemetria própria (docs/decisoes.md, 07/12).
+- Paleta da interface e o ícone Nácar: decidir se o luar (#EADCBC) e o azul (#86A8F5) passam a acompanhar o nácar e o cobalto. Ficam como estão até o Gui ver o ícone montado no app.
+
 ## Pendências técnicas
 
+- Sem nenhum arquivo selecionado, a linha de Chegando diz "0% de 0 B". Falta o texto do conceito para esse caso; sem dado errado (revisão COR-18).
 - Token do motor fora dos argumentos de linha de comando. Hoje `EngineManager` passa `--token <token>`, visível pelo `ps` para outros processos do próprio Mac. Passar por `stdin` antes do laço de `exit-on-stdin-eof` (ou por variável de ambiente, ou arquivo temporário `0600` apagado logo após a leitura) e ajustar o `SPEC.md`.
 - Trava de pre-push em `.githooks/`: bloquear push direto para `main` e exigir aprovação explícita para avançar `producao` por fast-forward a partir de um commit já presente em `origin/main`. Registrar no `AGENTS.md` a conferência de `core.hooksPath`.
 - Marca visual no ícone do Debug. O PR 5 traz o `Mare.icon`, o mesmo nos dois apps; falta uma variante discreta para o Debug no Dock e no Seletor de Aplicativos.

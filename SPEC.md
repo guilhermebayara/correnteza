@@ -1,6 +1,6 @@
-# Correnteza Engine API & Sidecar Specification (`v0.1.0`)
+# Maré Engine API & Sidecar Specification (`v0.1.0`)
 
-This document defines the exact CLI contract, startup protocol, REST endpoints, SSE real-time stream, JSON payloads, and disk persistence schema for `correnteza-engine` (Go sidecar powered by `github.com/anacrolix/torrent`).
+This document defines the exact CLI contract, startup protocol, REST endpoints, SSE real-time stream, JSON payloads, and disk persistence schema for `mare-engine` (Go sidecar powered by `github.com/anacrolix/torrent`).
 
 ---
 
@@ -9,7 +9,7 @@ This document defines the exact CLI contract, startup protocol, REST endpoints, 
 ### Binary & Flags
 
 ```
-correnteza-engine --port <int> --token <string> --data-dir <string> --default-save-path <string> --listen-port <int> --persist-listen-port --exit-on-stdin-eof
+mare-engine --port <int> --token <string> --data-dir <string> --default-save-path <string> --listen-port <int> --persist-listen-port --exit-on-stdin-eof
 ```
 
 | Flag | Type | Default | Description |
@@ -363,7 +363,11 @@ Removes a torrent from the engine and persistent queue.
   "deletedFiles": false
 }
 ```
-- **Errors**: `404 not_found` if `infoHash` is unknown.
+- `deletedFiles` is `true` only when something was actually removed from disk. When the torrent left the queue but removing its data failed, the response also carries `"filesError": "<mensagem para o usuário>"`.
+- With `deleteFiles=true`, the engine checks the destination before touching the queue. A missing folder on a present disk passes (there is nothing to delete). A disconnected volume or an unreadable destination refuses the call and keeps the torrent in the queue.
+- **Errors**:
+  - `404 not_found` if `infoHash` is unknown.
+  - `409 files_unreachable` with `deleteFiles=true` when the destination disk is disconnected or unreadable. The torrent stays in the queue; the message is ready to show to the user.
 
 ---
 

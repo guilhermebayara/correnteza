@@ -1,4 +1,4 @@
-# Correnteza
+# Maré
 
 Cliente BitTorrent nativo para macOS (Apple Silicon), de uso pessoal do Gui. Interface em Swift e SwiftUI para macOS 14 ou superior, acoplada a um motor em Go baseado na biblioteca `github.com/anacrolix/torrent`.
 
@@ -14,9 +14,9 @@ Este arquivo vale para qualquer agente e sessão. O `CLAUDE.md` aponta para cá.
 
 ## Arquitetura em poucas linhas
 
-- `app/`: aplicativo nativo em SwiftUI (`XcodeGen` a partir de `app/project.yml`, nunca edite o `.xcodeproj` na mão). Ao abrir, `EngineManager` sobe o binário `correnteza-engine` embutido em `Contents/Resources/` via `Process`, ouvindo apenas em `127.0.0.1` em porta escolhida pelo sistema e autenticado por token de sessão.
+- `app/`: aplicativo nativo em SwiftUI (`XcodeGen` a partir de `app/project.yml`, nunca edite o `.xcodeproj` na mão). Ao abrir, `EngineManager` sobe o binário `mare-engine` embutido em `Contents/Resources/` via `Process`, ouvindo apenas em `127.0.0.1` em porta escolhida pelo sistema e autenticado por token de sessão.
 - `engine/`: programa em Go que encapsula o cliente `anacrolix/torrent`, expõe a API REST e o stream SSE em `127.0.0.1`, e grava a fila em `state.json` de forma atômica. O contrato completo fica em `SPEC.md`.
-- Ao fechar a janela, o app e o motor continuam vivos para seguir semeando e baixando. O encerramento acontece apenas ao sair pelo menu (`Correnteza > Sair` ou `Cmd-Q`). Clicar no ícone do Dock com a janela fechada reabre a janela principal. Se o app cair de repente, o motor fecha sozinho ao detectar EOF no `stdin` (`--exit-on-stdin-eof`), gravando o estado antes de encerrar.
+- Ao fechar a janela, o app e o motor continuam vivos para seguir semeando e baixando. O encerramento acontece apenas ao sair pelo menu (`Maré > Sair` ou `Cmd-Q`). Clicar no ícone do Dock com a janela fechada reabre a janela principal. Se o app cair de repente, o motor fecha sozinho ao detectar EOF no `stdin` (`--exit-on-stdin-eof`), gravando o estado antes de encerrar.
 
 ## Dois apps, estado e downloads
 
@@ -24,24 +24,24 @@ Do mesmo código saem dois aplicativos que podem rodar ao mesmo tempo sem confli
 
 | Identidade | Configuração | Bundle ID | Pasta de estado (`state.json`) | Pasta padrão de download |
 |---|---|---|---|---|
-| App de uso (`Correnteza`) | Release (`scripts/build.sh uso`) | `com.correnteza.app` | `~/Library/Application Support/Correnteza` | `~/Downloads` |
-| App Debug (`Correnteza Debug`) | Debug (`scripts/build.sh debug`) | `com.correnteza.app.debug` | `~/Library/Application Support/Correnteza Debug` | `~/Downloads/Correnteza Debug` |
+| App de uso (`Maré`) | Release (`scripts/build.sh uso`) | `com.mare.app` | `~/Library/Application Support/Mare` | `~/Downloads` |
+| App Debug (`Maré Debug`) | Debug (`scripts/build.sh debug`) | `com.mare.app.debug` | `~/Library/Application Support/Mare Debug` | `~/Downloads/Mare Debug` |
 
-- Em builds Debug, a variável de ambiente `CORRENTEZA_TEST_DATA_DIR` redireciona estado e downloads para `<pasta>/data` e `<pasta>/downloads` durante experimentos ou benchmarks.
-- O código Debug resolve o caminho real (seguindo links simbólicos), compara sem diferenciar maiúsculas e minúsculas e recusa abrir se houver sobreposição (igual, dentro ou contendo) com a pasta de dados ou de downloads do app de uso. O Release ignora `CORRENTEZA_TEST_DATA_DIR`.
+- Em builds Debug, a variável de ambiente `MARE_TEST_DATA_DIR` redireciona estado e downloads para `<pasta>/data` e `<pasta>/downloads` durante experimentos ou benchmarks.
+- O código Debug resolve o caminho real (seguindo links simbólicos), compara sem diferenciar maiúsculas e minúsculas e recusa abrir se houver sobreposição (igual, dentro ou contendo) com a pasta de dados ou de downloads do app de uso. O Release ignora `MARE_TEST_DATA_DIR`.
 - O app de uso fixa uma porta BitTorrent livre entre `49152` e `65535` em `state.json` (`--persist-listen-port`); o Debug sorteia a porta a cada abertura (`--listen-port 0`).
 - Nunca feche, reinicie nem reconstrua o app de uso que o Gui estiver rodando. Nunca abra, leia ou altere o `state.json` nem as pastas de download dele.
 
 ## Como construir e testar
 
 - Build Debug (padrão na worktree): `./scripts/build.sh debug`
-  Gera o binário do motor em `app/Resources/correnteza-engine`, atualiza o projeto pelo `xcodegen` e compila `app/.build/Build/Products/Debug/Correnteza Debug.app`.
+  Gera o binário do motor em `app/Resources/mare-engine`, atualiza o projeto pelo `xcodegen` e compila `app/.build/Build/Products/Debug/Mare Debug.app`.
 - Build de uso (Release): `./scripts/build.sh uso`
-  Compila `app/.build/Build/Products/Release/Correnteza.app` e desfaz o registro do build de desenvolvimento no LaunchServices para que links `magnet:` e arquivos `.torrent` continuem apontando para `/Applications`. O script nunca substitui ou fecha qualquer app em execução.
+  Compila `app/.build/Build/Products/Release/Mare.app` e desfaz o registro do build de desenvolvimento no LaunchServices para que links `magnet:` e arquivos `.torrent` continuem apontando para `/Applications`. O script nunca substitui ou fecha qualquer app em execução.
 - Instalar o app de uso em `/Applications`:
-  saia do Correnteza se estiver aberto e rode `./scripts/instalar.sh` (compila com `scripts/build.sh uso`, recusa se o `com.correnteza.app` estiver aberto, copia para `/Applications/Correnteza.app` e registra no Launch Services).
+  saia do Maré se estiver aberto e rode `./scripts/instalar.sh` (compila com `scripts/build.sh uso`, recusa se o `com.mare.app` estiver aberto, copia para `/Applications/Mare.app` e registra no Launch Services).
 - Suíte completa (motor e app): `./scripts/test.sh`
-  Roda `go -C engine test -race ./...` e os testes unitários do app (`CorrentezaTests`) via `xcodebuild test` com `CORRENTEZA_TEST_DATA_DIR` em pasta temporária isolada.
+  Roda `go -C engine test -race ./...` e os testes unitários do app (`MareTests`) via `xcodebuild test` com `MARE_TEST_DATA_DIR` em pasta temporária isolada.
 - Testes apenas do motor em Go: `go -C engine test -race -v ./...`
 - Prévia isolada da janela: `./scripts/previa.sh` compila e abre o Debug com um enxame local descartado ao sair. Use `./scripts/previa.sh --vazia` para abrir com a fila vazia.
 
@@ -74,6 +74,7 @@ Todo timer ou laço em segundo plano tem um comentário `// Roda sozinho:` junto
 | `engine/internal/manager/manager.go` (`scheduleSaveLocked` e `scheduleFinalCounterSaveLocked`) | Grava `state.json` de forma atômica | Ações agrupadas em 300 ms e contadores em até uma gravação periódica a cada 5 min | A última gravação pendente espera o próximo prazo mesmo com o amostrador parado. A remoção confirmada e o encerramento gravam de forma síncrona. |
 | `engine/internal/manager/sse.go` (`deliver`) | Entrega eventos enquanto a inscrição SSE existir | Ao chegar um evento | Guarda as transições em ordem quando o cliente demora a ler. Conserva apenas o snapshot periódico mais recente da fila. |
 | `app/Sources/State/TorrentStore.swift` (`streamTask`) | Lê stream SSE `mode=full` | Reagindo a eventos do motor (reconexão em 1 s se cair) | Cancelado assim que a janela fecha (`setWindowVisible(false)`) ou quando o `EngineManager` entra em `.failed` ou `.stopped`. |
+| `app/Sources/State/TorrentStore.swift` (`chartAdvanceTask`) | Avança as faixas do gráfico da linha d'água nas viradas de 10 s | A cada virada de 10 s enquanto houver amostra nos últimos 10 min | Só roda com a janela visível e amostras recentes; para assim que a última amostra expira ou a janela fecha. |
 | `app/Sources/State/TorrentStore.swift` (`lifecycleTask`) | Lê stream SSE `mode=lifecycle` | Zero envio periódico (reconexão em 2 s se cair) | Aberto com janela fechada apenas enquanto houver download pendente para disparar notificação nativa ao concluir. Para automaticamente quando `EngineManager` entra em `.failed` ou `.stopped`, ou quando não há download pendente. |
 | `app/Sources/Services/EngineManager.swift` (`stopSync` e `handleTermination`) | Espera saída limpa ou backoff de reinício | Passos de 50 ms até 3 s no encerramento; 1 a 4 s até 5 vezes em queda | Executados somente em encerramento pelo menu ou recuperação de falha inesperada do processo filho. |
 
@@ -115,4 +116,4 @@ Termine toda sessão com um relatório curto em português contendo a tabela aba
 
 ## .gitignore
 
-Arquivos gerados não entram no repositório (`engine/bin/`, `app/.build/`, `app/Correnteza.xcodeproj/` e `app/Resources/correnteza-engine`).
+Arquivos gerados não entram no repositório (`engine/bin/`, `app/.build/`, `app/Mare.xcodeproj/` e `app/Resources/mare-engine`).

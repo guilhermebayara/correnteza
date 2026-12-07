@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import Correnteza
+@testable import Mare
 
 final class AppIdentityTests: XCTestCase {
     private var tempRoot: URL!
@@ -11,10 +11,10 @@ final class AppIdentityTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("correnteza-identity-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("mare-identity-tests-\(UUID().uuidString)", isDirectory: true)
         appSupport = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
         downloads = tempRoot.appendingPathComponent("Downloads", isDirectory: true)
-        prodDataDir = appSupport.appendingPathComponent("Correnteza", isDirectory: true)
+        prodDataDir = appSupport.appendingPathComponent("Mare", isDirectory: true)
         try FileManager.default.createDirectory(at: prodDataDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
     }
@@ -33,21 +33,22 @@ final class AppIdentityTests: XCTestCase {
             downloads: downloads
         )
         XCTAssertTrue(identity.isDebug)
-        XCTAssertEqual(identity.bundleIdentifier, "com.correnteza.app.debug")
+        XCTAssertEqual(identity.appName, "Maré Debug")
+        XCTAssertEqual(identity.bundleIdentifier, "com.mare.app.debug")
         XCTAssertEqual(
             AppIdentity.canonicalPath(for: identity.dataDirectory),
-            AppIdentity.canonicalPath(for: appSupport.appendingPathComponent("Correnteza Debug", isDirectory: true))
+            AppIdentity.canonicalPath(for: appSupport.appendingPathComponent("Mare Debug", isDirectory: true))
         )
         XCTAssertEqual(
             AppIdentity.canonicalPath(for: identity.defaultSavePath!),
-            AppIdentity.canonicalPath(for: downloads.appendingPathComponent("Correnteza Debug", isDirectory: true))
+            AppIdentity.canonicalPath(for: downloads.appendingPathComponent("Mare Debug", isDirectory: true))
         )
     }
 
     func testIsolatedTestDataDirAllowed() throws {
         let isolated = tempRoot.appendingPathComponent("isolated", isDirectory: true)
         let identity = try AppIdentity.resolveDebug(
-            environment: ["CORRENTEZA_TEST_DATA_DIR": isolated.path],
+            environment: ["MARE_TEST_DATA_DIR": isolated.path],
             applicationSupport: appSupport,
             downloads: downloads
         )
@@ -67,7 +68,7 @@ final class AppIdentityTests: XCTestCase {
 
         XCTAssertThrowsError(
             try AppIdentity.resolveDebug(
-                environment: ["CORRENTEZA_TEST_DATA_DIR": symlinkToData.path],
+                environment: ["MARE_TEST_DATA_DIR": symlinkToData.path],
                 applicationSupport: appSupport,
                 downloads: downloads
             )
@@ -80,7 +81,7 @@ final class AppIdentityTests: XCTestCase {
 
         XCTAssertThrowsError(
             try AppIdentity.resolveDebug(
-                environment: ["CORRENTEZA_TEST_DATA_DIR": symlinkToDownloads.path],
+                environment: ["MARE_TEST_DATA_DIR": symlinkToDownloads.path],
                 applicationSupport: appSupport,
                 downloads: downloads
             )
@@ -94,10 +95,10 @@ final class AppIdentityTests: XCTestCase {
             fileURLWithPath: appSupport.path.uppercased(),
             isDirectory: true
         )
-        let upperProdData = upperAppSupport.appendingPathComponent("CORRENTEZA", isDirectory: true)
+        let upperProdData = upperAppSupport.appendingPathComponent("MARE", isDirectory: true)
         XCTAssertThrowsError(
             try AppIdentity.resolveDebug(
-                environment: ["CORRENTEZA_TEST_DATA_DIR": upperProdData.path],
+                environment: ["MARE_TEST_DATA_DIR": upperProdData.path],
                 applicationSupport: appSupport,
                 downloads: downloads
             )
@@ -108,7 +109,7 @@ final class AppIdentityTests: XCTestCase {
         let upperDownloads = URL(fileURLWithPath: downloads.path.uppercased(), isDirectory: true)
         XCTAssertThrowsError(
             try AppIdentity.resolveDebug(
-                environment: ["CORRENTEZA_TEST_DATA_DIR": upperDownloads.path],
+                environment: ["MARE_TEST_DATA_DIR": upperDownloads.path],
                 applicationSupport: appSupport,
                 downloads: downloads
             )
@@ -121,7 +122,7 @@ final class AppIdentityTests: XCTestCase {
         let insideData = prodDataDir.appendingPathComponent("sub/test", isDirectory: true)
         XCTAssertThrowsError(
             try AppIdentity.resolveDebug(
-                environment: ["CORRENTEZA_TEST_DATA_DIR": insideData.path],
+                environment: ["MARE_TEST_DATA_DIR": insideData.path],
                 applicationSupport: appSupport,
                 downloads: downloads
             )
@@ -132,7 +133,7 @@ final class AppIdentityTests: XCTestCase {
         let insideDownloads = downloads.appendingPathComponent("temp-bench", isDirectory: true)
         XCTAssertThrowsError(
             try AppIdentity.resolveDebug(
-                environment: ["CORRENTEZA_TEST_DATA_DIR": insideDownloads.path],
+                environment: ["MARE_TEST_DATA_DIR": insideDownloads.path],
                 applicationSupport: appSupport,
                 downloads: downloads
             )
@@ -144,7 +145,7 @@ final class AppIdentityTests: XCTestCase {
     func testRejectsPathContainingProductionFolders() throws {
         XCTAssertThrowsError(
             try AppIdentity.resolveDebug(
-                environment: ["CORRENTEZA_TEST_DATA_DIR": appSupport.path],
+                environment: ["MARE_TEST_DATA_DIR": appSupport.path],
                 applicationSupport: appSupport,
                 downloads: downloads
             )
@@ -154,7 +155,7 @@ final class AppIdentityTests: XCTestCase {
 
         XCTAssertThrowsError(
             try AppIdentity.resolveDebug(
-                environment: ["CORRENTEZA_TEST_DATA_DIR": tempRoot.path],
+                environment: ["MARE_TEST_DATA_DIR": tempRoot.path],
                 applicationSupport: appSupport,
                 downloads: downloads
             )

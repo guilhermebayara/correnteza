@@ -1,6 +1,28 @@
 import Foundation
 import Observation
 
+struct CycleSection: Identifiable {
+    let stage: CycleStage
+    let torrents: [Torrent]
+
+    var id: CycleStage { stage }
+
+    var summaryText: String {
+        let count = torrents.count.formatted(.number.locale(Formatters.brazil))
+        switch stage {
+        case .arriving:
+            let remaining = torrents.reduce(Int64(0)) { $0 + $1.remainingBytes }
+            return remaining > 0 ? "\(count) · faltam \(Formatters.bytes(remaining))" : count
+        case .ready:
+            let remaining = torrents.reduce(Int64(0)) { $0 + $1.remainingToReturnBytes }
+            return "\(count) · falta devolver \(Formatters.bytes(remaining))"
+        case .returned:
+            let diskBytes = torrents.reduce(Int64(0)) { $0 + $1.diskBytes }
+            return "\(count) · \(Formatters.bytes(diskBytes)) no disco"
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class TorrentStore {
@@ -9,13 +31,14 @@ final class TorrentStore {
             let updated = SidebarFilter.counts(in: torrents)
             if counts != updated { counts = updated }
             if !selectedTorrentIDs.isEmpty, !oldValue.elementsEqual(torrents, by: {
-                $0.id == $1.id && $0.name == $1.name && $0.status == $1.status && $0.returned == $1.returned
+                $0.id == $1.id && $0.name == $1.name && $0.status == $1.status
+                    && $0.isCompleted == $1.isCompleted && $0.returned == $1.returned
             }) {
                 reconcileSelection()
             }
         }
     }
-    private(set) var counts: [SidebarFilter: Int] = [.all: 0]
+    private(set) var counts: [SidebarFilter: Int] = [.all: 0, .arriving: 0, .ready: 0, .returned: 0]
     var selectedFilter: SidebarFilter = .all {
         didSet { if selectedFilter != oldValue { reconcileSelection() } }
     }
@@ -56,27 +79,36 @@ final class TorrentStore {
     private var client: EngineClient?
     @ObservationIgnored private var history = SpeedHistory()
     @ObservationIgnored private var lastSpeedSample: SpeedSample?
-    private var bootstrapTask: Task<Void, Never>?
-    private var historyTask: Task<Void, Never>?
-    private var streamTask: Task<Void, Never>?
-    private var lifecycleTask: Task<Void, Never>?
-    private var pendingURLs: [URL] = []
-    private var returnedTransitions: Set<String> = []
-    private var knownCompletion: [String: Bool] = [:]
-    private var hasSeededInitialState = false
-    private let session: URLSession
-    private let completionNotifier: @MainActor (String, String) -> Void
+    @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
+    @ObservationIgnored private var historyTask: Task<Void, Never>?
+    @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var lifecycleTask: Task<Void, Never>?
+    @ObservationIgnored private var chartAdvanceTask: Task<Void, Never>?
+    @ObservationIgnored private var chartAdvanceGeneration: UInt64 = 0
+    @ObservationIgnored private(set) var isChartAdvanceActive = false
+    @ObservationIgnored private var pendingURLs: [URL] = []
+    @ObservationIgnored private var returnedTransitions: Set<String> = []
+    @ObservationIgnored private var knownCompletion: [String: Bool] = [:]
+    @ObservationIgnored private var hasSeededInitialState = false
+    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let completionNotifier: @MainActor (String, String) -> Void
+    @ObservationIgnored private let clock: @Sendable () -> Date
+    @ObservationIgnored private let sleepDuration: @Sendable (Duration) async throws -> Void
 
     init(
         session: URLSession = .shared,
         windowVisible: Bool = true,
         completionNotifier: @escaping @MainActor (String, String) -> Void = { name, infoHash in
             NotificationManager.shared.notifyDownloadCompleted(torrentName: name, infoHash: infoHash)
-        }
+        },
+        clock: @escaping @Sendable () -> Date = Date.init,
+        sleepDuration: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.session = session
         self.isWindowVisible = windowVisible
         self.completionNotifier = completionNotifier
+        self.clock = clock
+        self.sleepDuration = sleepDuration
     }
 
     var searchQuery: String {
@@ -86,6 +118,26 @@ final class TorrentStore {
     var filteredTorrents: [Torrent] {
         let query = searchQuery
         return torrents.filter { isVisible($0, matching: query) }
+    }
+
+    func sections(sortedBy sort: TorrentSort) -> [CycleSection] {
+        let visible = filteredTorrents
+        let stages: [CycleStage] = selectedFilter.stage.map { [$0] } ?? CycleStage.allCases
+        return stages.compactMap { stage in
+            let items = visible.filter { $0.cycleStage == stage }.sorted(by: sort.orders)
+            return items.isEmpty ? nil : CycleSection(stage: stage, torrents: items)
+        }
+    }
+
+    func visibleTorrents(sortedBy sort: TorrentSort) -> [Torrent] {
+        sections(sortedBy: sort).flatMap(\.torrents)
+    }
+
+    /// Devolvidos que a faxina lista: só os visíveis na busca ativa (decisão do Gui, 07/12).
+    func returnedTorrents(sortedBy sort: TorrentSort) -> [Torrent] {
+        let query = searchQuery
+        return torrents.filter { $0.cycleStage == .returned && isVisible($0, matching: query) }
+            .sorted(by: sort.orders)
     }
 
     private func isVisible(_ torrent: Torrent, matching query: String) -> Bool {
@@ -120,7 +172,7 @@ final class TorrentStore {
         cancelStreams()
         returnedTransitions.removeAll()
         history = SpeedHistory()
-        chartBands = history.bands
+        refreshChartBands()
         lastSpeedSample = nil
         // Roda sozinho: busca estado inicial e mantem stream SSE adequado a visibilidade da janela.
         // Com janela fechada, fecha mode=full e usa mode=lifecycle apenas se houver download ativo.
@@ -150,6 +202,7 @@ final class TorrentStore {
         guard isWindowVisible != visible else { return }
         isWindowVisible = visible
         syncStreamsForVisibility()
+        syncChartAdvanceTimer()
     }
 
     func handleIncomingURLs(_ urls: [URL]) {
@@ -244,14 +297,26 @@ final class TorrentStore {
     }
 
     func removeSelected(_ torrent: Torrent, deleteFiles: Bool) async {
-        guard selectedTorrentIDs.contains(torrent.id) else { return }
-        await remove(torrent, deleteFiles: deleteFiles)
+        await removeSelected([torrent], deleteFiles: deleteFiles)
     }
 
-    func remove(_ torrent: Torrent, deleteFiles: Bool) async {
-        guard let client else { return }
+    /// Remove os selecionados em ordem e junta num só alerta o que deu errado, com o nome de cada um.
+    func removeSelected(_ selection: [Torrent], deleteFiles: Bool) async {
+        var problems: [String] = []
+        for torrent in selection where selectedTorrentIDs.contains(torrent.id) {
+            if let problem = await remove(torrent, deleteFiles: deleteFiles) {
+                problems.append(problem)
+            }
+        }
+        report(problems)
+    }
+
+    /// Devolve a explicação com o nome do torrent quando algo falhou, ou nil quando deu certo.
+    @discardableResult
+    func remove(_ torrent: Torrent, deleteFiles: Bool) async -> String? {
+        guard let client else { return nil }
         do {
-            _ = try await client.remove(infoHash: torrent.infoHash, deleteFiles: deleteFiles)
+            let response = try await client.remove(infoHash: torrent.infoHash, deleteFiles: deleteFiles)
             torrents.removeAll { $0.id == torrent.infoHash }
             knownCompletion.removeValue(forKey: torrent.infoHash)
             returnedTransitions.remove(torrent.infoHash)
@@ -261,9 +326,34 @@ final class TorrentStore {
             if !isWindowVisible {
                 syncStreamsForVisibility()
             }
+            if let filesError = response.filesError, !filesError.isEmpty {
+                return "\(torrent.name): \(filesError)"
+            }
+            return nil
         } catch {
-            lastError = error.localizedDescription
+            return "\(torrent.name): \(error.localizedDescription)"
         }
+    }
+
+    /// A folha da faxina é uma foto de quando abriu: confere a etapa de novo antes de cada DELETE.
+    func performCleanup(_ actions: [(torrent: Torrent, deleteFiles: Bool)]) async {
+        var problems: [String] = []
+        for item in actions {
+            guard let current = torrents.first(where: { $0.id == item.torrent.id }) else { continue }
+            guard current.cycleStage == .returned else {
+                problems.append("\(current.name): saiu de Devolvidos enquanto a faxina estava aberta e ficou na lista.")
+                continue
+            }
+            if let problem = await remove(current, deleteFiles: item.deleteFiles) {
+                problems.append(problem)
+            }
+        }
+        report(problems)
+    }
+
+    private func report(_ problems: [String]) {
+        guard !problems.isEmpty else { return }
+        lastError = problems.joined(separator: "\n\n")
     }
 
     func updateFiles(_ torrent: Torrent, updates: [FileSelectionUpdate]) async {
@@ -342,8 +432,9 @@ final class TorrentStore {
             historyTask = nil
             streamTask?.cancel()
             streamTask = nil
-            totalDownloadSpeed = 0
-            totalUploadSpeed = 0
+            stopChartAdvanceTimer()
+            if totalDownloadSpeed != 0 { totalDownloadSpeed = 0 }
+            if totalUploadSpeed != 0 { totalUploadSpeed = 0 }
             if hasDownloadingTorrent {
                 if lifecycleTask == nil || activeStreamMode != .lifecycle {
                     activeStreamMode = .lifecycle
@@ -366,15 +457,70 @@ final class TorrentStore {
         historyTask = Task { [weak self] in
             guard let samples = try? await client.getSpeedHistory(), !Task.isCancelled,
                   let self, isWindowVisible else { return }
-            history.advance(to: Date())
+            history.advance(to: clock())
             for sample in samples { _ = history.append(sample) }
             refreshChartBands()
+            syncChartAdvanceTimer()
         }
+    }
+
+    func seedSpeedHistoryForTesting(_ samples: [SpeedSample], now: Date) {
+        history = SpeedHistory()
+        history.advance(to: now)
+        for sample in samples { _ = history.append(sample) }
+        refreshChartBands()
+        syncChartAdvanceTimer()
     }
 
     private func refreshChartBands() {
         let updated = history.bands
         if chartBands != updated { chartBands = updated }
+    }
+
+    private func syncChartAdvanceTimer() {
+        guard isWindowVisible, history.hasSamples else {
+            stopChartAdvanceTimer()
+            return
+        }
+        guard chartAdvanceTask == nil else { return }
+        isChartAdvanceActive = true
+        // Roda sozinho: avança as faixas do gráfico nas viradas de 10 s com a janela aberta
+        // enquanto houver alguma amostra nos últimos 10 minutos; para ao esvaziar ou fechar.
+        chartAdvanceGeneration &+= 1
+        let generation = chartAdvanceGeneration
+        chartAdvanceTask = Task { [weak self] in
+            await self?.runChartAdvanceLoop(generation: generation)
+        }
+    }
+
+    private func stopChartAdvanceTimer() {
+        chartAdvanceTask?.cancel()
+        chartAdvanceTask = nil
+        isChartAdvanceActive = false
+    }
+
+    private func runChartAdvanceLoop(generation: UInt64) async {
+        defer {
+            // Um laço cancelado que termina depois de a janela reabrir não apaga o laço novo.
+            if chartAdvanceGeneration == generation {
+                isChartAdvanceActive = false
+                chartAdvanceTask = nil
+            }
+        }
+        while !Task.isCancelled && isWindowVisible && history.hasSamples {
+            let now = clock()
+            let next = SpeedHistory.nextBandBoundary(after: now)
+            let waitSeconds = max(0.05, next.timeIntervalSince(now))
+            do {
+                try await sleepDuration(.seconds(waitSeconds))
+            } catch {
+                break
+            }
+            guard !Task.isCancelled, isWindowVisible else { break }
+            if history.advance(to: clock()) {
+                refreshChartBands()
+            }
+        }
     }
 
     private func runFullStream(client: EngineClient) async {
@@ -384,16 +530,27 @@ final class TorrentStore {
                     if Task.isCancelled || !isEngineAvailable { break }
                     switch event {
                     case .snapshot(let snapshot):
-                        totalDownloadSpeed = snapshot.totalDownloadSpeed
-                        totalUploadSpeed = snapshot.totalUploadSpeed
-                        lifetimeReceivedBytes = snapshot.lifetimeReceivedBytes ?? lifetimeReceivedBytes
-                        lifetimeSentBytes = snapshot.lifetimeSentBytes ?? lifetimeSentBytes
+                        if totalDownloadSpeed != snapshot.totalDownloadSpeed {
+                            totalDownloadSpeed = snapshot.totalDownloadSpeed
+                        }
+                        if totalUploadSpeed != snapshot.totalUploadSpeed {
+                            totalUploadSpeed = snapshot.totalUploadSpeed
+                        }
+                        if let received = snapshot.lifetimeReceivedBytes, lifetimeReceivedBytes != received {
+                            lifetimeReceivedBytes = received
+                        }
+                        if let sent = snapshot.lifetimeSentBytes, lifetimeSentBytes != sent {
+                            lifetimeSentBytes = sent
+                        }
                         var historyChanged = history.advance(to: snapshot.timestamp)
                         if let sample = snapshot.latestSpeedSample, sample != lastSpeedSample {
                             lastSpeedSample = sample
                             if history.append(sample) { historyChanged = true }
                         }
-                        if historyChanged { refreshChartBands() }
+                        if historyChanged {
+                            refreshChartBands()
+                            syncChartAdvanceTimer()
+                        }
                         applyTorrents(snapshot.torrents, allowNotifications: hasSeededInitialState)
                         hasSeededInitialState = true
                     case .returned(let returned):
@@ -451,7 +608,8 @@ final class TorrentStore {
         streamTask = nil
         lifecycleTask?.cancel()
         lifecycleTask = nil
-        activeStreamMode = .none
+        stopChartAdvanceTimer()
+        if activeStreamMode != .none { activeStreamMode = .none }
     }
 
     private func processURLs(_ urls: [URL]) async {
@@ -497,8 +655,9 @@ final class TorrentStore {
             }
             knownCompletion[t.infoHash] = t.isCompleted
         }
-        torrents = returnedTransitions.isEmpty ? incoming : incoming.map(preservingReturned)
-        if isWindowVisible { refreshErrors(incoming) }
+        let updated = returnedTransitions.isEmpty ? incoming : incoming.map(preservingReturned)
+        if torrents != updated { torrents = updated }
+        if isWindowVisible { refreshErrors(updated) }
     }
 
     private func refreshErrors(_ incoming: [Torrent]) {
@@ -528,7 +687,8 @@ final class TorrentStore {
            let free = (space[.systemFreeSize] as? NSNumber)?.int64Value {
             missingBytes = max(0, torrent.totalBytes - torrent.downloadedBytes - free)
         }
-        errorText[torrent.id] = TorrentErrorText(error: error, savePath: torrent.savePath, missingBytes: missingBytes)
+        let nextText = TorrentErrorText(error: error, savePath: torrent.savePath, missingBytes: missingBytes)
+        if errorText[torrent.id] != nextText { errorText[torrent.id] = nextText }
     }
 
     private func upsert(_ torrent: Torrent) {

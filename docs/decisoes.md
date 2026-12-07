@@ -96,6 +96,46 @@ Devolvidos inclui apenas torrents em `seeding` com `returned` verdadeiro. Um dev
 
 Na janela normal e na estreita, o centro do vermelho fica a 24 pt da borda esquerda e a 21 pt do topo. O passo entre centros é de 23 pt. O botão da barra lateral começa a 84 pt da esquerda e fica no mesmo eixo. O topo do conteúdo mantém 52 pt e a divisória na borda inferior.
 
+## 06/12/2026, Gui: nome Maré e forma interna sem acento
+
+O aplicativo passa a se chamar Maré (app de uso) e Maré Debug (Debug). Identificadores, arquivos, pastas e variáveis usam a forma interna sem acento (`mare`): bundles `com.mare.app`, `com.mare.app.debug` e `com.mare.app.tests`, módulo `Mare`, testes `MareTests`, binário `mare-engine`, pastas `~/Library/Application Support/Mare`, `~/Library/Application Support/Mare Debug` e `~/Downloads/Mare Debug`, e variável `MARE_TEST_DATA_DIR`. Repositório, worktrees e caminhos de pacote Go permanecem com `correnteza`, sem migração das pastas antigas.
+
+## 06/12/2026, Gui: ícone em Liquid Glass
+
+O ícone do app é um arquivo `.icon` do Icon Composer (`app/Resources/Mare.icon`) com fundo sólido `#111B30` e dois grupos de formas chapadas em tela de 1024: a maré atrás (`agua.svg`, `#86A8F5`) e a lua na frente (`lua.svg`, `#EADCBC`). O sistema aplica o vidro, a máscara e os modos escuro, transparente e de um tom. A marca da barra lateral usa as mesmas formas em 24 pt.
+
+## 06/12/2026, Gui: janela organizada pelo ciclo do torrent
+
+A lista passa a seguir o ciclo dos arquivos selecionados em três etapas disjuntas (Chegando, Prontos e Devolvidos), no filtro Tudo e nos filtros individuais. Sai o filtro Pausados; cada pausado entra na etapa correspondente ao que já completou. A barra lateral permanece visível com espaço reservado abaixo dos filtros para futuras áreas. O luar (`#EADCBC`) substitui o âmbar em todo o app, o glifo de 28 pt assume o papel da barra de progresso, e a borda da janela volta a ser apenas a nativa.
+
+## 06/12/2026, Gui: folha de faxina para devolvidos
+
+O cabeçalho da seção Devolvidos oferece o botão "Fazer faxina", que abre uma folha de 560 pt para escolher por item entre manter semeando, tirar só da lista ou remover com os arquivos. Ao confirmar, o app chama `DELETE` para cada item marcado com `deleteFiles` conforme a escolha, sem confirmação extra.
+
+## 06/12/2026, Gui: gráfico da linha d'água em Shape e avanço com a janela parada
+
+O gráfico de 10 minutos troca `Canvas` por `Shape` e `Path` do SwiftUI, evitando despertares extras com a janela aberta vistos na COR-16, e fica numa subview isolada que lê só as faixas. Com a janela aberta e tudo parado, um timer avança a curva nas viradas de 10 s somente enquanto houver alguma amostra nos últimos 10 minutos, parando assim que o histórico esvazia ou a janela fecha.
+
+## 06/12/2026, Gui: cabeçalho alinhado ao eixo do semáforo sem barra lateral
+
+O semáforo mantém o recuo do Uai e do BFO (24 pt da esquerda, 21 pt do topo). Na janela estreita e na janela larga com a barra lateral escondida, os controles do cabeçalho se alinham ao eixo de 21 pt do semáforo mantendo a divisória do topo em 52 pt.
+
+## 07/12/2026, Gui: faxina segue a busca
+
+Com uma busca ativa, a folha de faxina lista só os devolvidos que aparecem na busca. Sem busca, lista todos os devolvidos, como antes.
+
+## 07/12/2026, Gui: o Maré não cria telemetria própria
+
+O uso do Maré será medido pelo cliente Swift comum do Analise, uma base pequena compartilhada pelos apps de Mac, com fila local offline e só nomes de tela e de ação (nada pessoal, nada de dinheiro). Quem constrói o cliente é o coordenador do Analise; o brief está em docs/briefs/uso-apps-mac.md do repositório analise (PR 14) e a regra, no painel-gestao.md do gestao, em "Apps nativos e o Mac". Nenhuma sessão do Maré cria contador, log de uso ou envio de eventos por conta própria. Quando o cliente existir, o coordenador lista com o Gui os eventos que o Maré deve mandar e liga o cliente.
+
+## 07/12/2026, Gui: ícone do Maré, A · Nácar
+
+Link do artefato escolhido: https://claude.ai/artifact/UiEaDmznh1JmobFHFQHMi3
+
+O ícone é a lua cheia de madrepérola cortada por uma linha d'água exata. A metade de cima é nácar perolado e a de baixo é cobalto escovado. O brilho circular, que lembra um LP, foi aprovado e fica. A lógica de cor do app se mantém: azul para o que se recebe, luar para o que se devolve. As camadas são `mare-nacar-1_agua.svg` e `mare-nacar-2_lua.svg`, com o brilho desenhado em fatias de tom no vetor. O fundo é um gradiente de #12161E a #05070A. A montagem no Icon Composer usa o modo Combined, sem translucidez.
+
+Paleta da interface: por ora o luar e o azul atuais ficam como estão. O Gui decide se eles passam a acompanhar o nácar e o cobalto depois de ver o ícone montado no app (docs/a-construir.md, "Em espera").
+
 ## 06/12/2026, chat do Correnteza: lacunas da COR-17
 
 Decididas depois do PR 5, para a COR-19:
@@ -110,7 +150,7 @@ Decididas depois do PR 5, para a COR-19:
 
 Substitui a decisão de 05/12 sobre ferramentas. Desde o reset de 07/12, o Maré é feito no Claude Code pelo coordenador do projeto "Maré": ele planeja com o Gui e registra neste repositório o que as threads executam. A fila mora em docs/a-construir.md e no painel; o Linear fica só para leitura.
 
-- Cada thread nasce de `origin/main` em `tst-<assunto>`, abre PR com squash para a `main` e para. O merge é do Gui.
+- Cada thread nasce de `origin/main` em `tst-<assunto>`, abre PR com squash para a `main`. O coordenador faz pela linha de comando todo merge liberado (testes passando, revisão sem achado que segure, nenhuma escolha do Gui pendente), sem force push, e avisa o Gui; se achar que ele deve olhar antes, espera (Gui, 07/12).
 - Para compilar, rodar e testar no Xcode, o coordenador usa uma sessão do Claude Code no Mac pelo Remote Control, que o Gui inicia com `claude rc` na pasta do repositório. O coordenador avisa antes, de preferência para rodar à noite ou com o Gui fora.
 - Revisão de outra família: onde o erro é caro e não aparece na tela, o coordenador escreve o prompt em `docs/revisoes/<assunto>.md`, com lista fechada, o Gui cola no Codex e a revisão comenta no PR.
 - Conceito visual e exploração grande continuam no projeto de chats, que entrega o link do artefato escolhido e a decisão. Decisão de interface que o conceito não cobre volta ao Gui como pergunta antes de construir.

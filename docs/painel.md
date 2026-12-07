@@ -1,7 +1,7 @@
 # Painel: Correnteza (app Maré)
 
 Situação, decisões que pesam agora, regras do projeto e onde. A fila está em docs/a-construir.md. Regras comuns em https://github.com/guilhermebayara/gestao (painel-gestao.md). Quem escreve aqui é o coordenador do Maré, no Claude Code, a cada merge ou decisão.
-Atualizado: 07/12, 10h30 (formato novo: o coordenador planeja com o Gui e registra aqui o trabalho das threads; o Linear fica só para leitura).
+Atualizado: 07/12, noite (formato novo: o coordenador planeja com o Gui e registra aqui o trabalho das threads; o Linear fica só para leitura. Merges liberados pelo coordenador).
 
 Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em definição se vira produto (Gui, 05/12).
 
@@ -9,9 +9,9 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 
 - Cliente de torrent nativo para Mac: app em SwiftUI (macOS 14+) que sobe um motor em Go (anacrolix/torrent v1.64.0 original) como processo separado em 127.0.0.1 com token. Estado em state.json; API e eventos em SPEC.md.
 - O Gui ainda não usa o app no dia a dia; hoje usa o Folx. Vai instalar o app de uso em /Applications com `./scripts/instalar.sh` quando o core estiver bom.
-- Na main: fundação (PR 1), motor (PR 2), ajustes do motor (PR 3), janela principal (PR 4) e painel no repositório (PR 6).
-- PR 5 (tst-mare, COR-17, `d863c36`), construído no Antigravity Neon high: nome Maré, `Mare.icon` em Liquid Glass, paleta, janela no conceito Ciclo, glifo, faxina, gráfico em `Shape`, documentos. Medição: (c) e rusage abaixo da main; (d) do app mista. O `./scripts/test.sh` falha com `childPID > 0` também na main intocada (ambiente do Mac). O PR 5 nasceu antes do PR 6 e vai pedir um merge da main para resolver os conflitos em docs.
-- Próximos trabalhos, nesta ordem (detalhe em docs/a-construir.md): COR-18, a revisão do PR 5, e depois a COR-19, que junta os achados da revisão com as lacunas de 06/12 e a correção do PR 5.
+- Na main: fundação (PR 1), motor (PR 2), ajustes do motor (PR 3), janela principal (PR 4), Maré com a janela no conceito Ciclo (PR 5, `967a560`), painel no repositório (PR 6), medição de uso pelo Analise (PR 8), registro do ícone Nácar (PR 9) e a COR-19 (PR 10, `e7b4189`).
+- COR-18, revisão do PR 5, sem achado de ação imediata. A COR-19 corrigiu os achados: apagar com os arquivos recusa com o disco desconectado, a faxina confere a etapa e junta as falhas, e lista só os devolvidos visíveis na busca (Gui, 07/12). Testado no Mac: Go 38/38, app 34/34.
+- Próximos trabalhos (detalhe em docs/a-construir.md): lacunas de interface da COR-17 decididas em 06/12 (docs/decisoes.md), montagem do ícone Nácar no Mac e a etapa 3.
 - Plano do core (Gui, 05/12): cinco etapas de construção, cada uma seguida de revisão, salvo decisão do Gui caso a caso:
   1. Motor: na main.
   2. Janela principal: na main; Maré e conceito Ciclo no PR 5.
@@ -33,6 +33,7 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 
 - Ferramentas (Gui, 07/12): o Maré está no Claude Code pelo coordenador desde o reset de 07/12. Compilar e testar no Xcode usa o Remote Control no Mac, com aviso antes. Revisão de outra família pelo prompt em docs/revisoes/. Registro em docs/decisoes.md.
 - Lacunas da COR-17 (chat, 06/12), para a COR-19: registradas em docs/decisoes.md.
+- Uso (Gui, 07/12): o Maré não cria telemetria própria. O Analise mede por um cliente Swift comum; quando existir, listamos os eventos (em espera no "a construir").
 - Nome (Gui, 05/12): **Maré**. Forma interna sem acento ("mare") em bundle, binário e arquivos; Correnteza fica como codinome do repositório e das pastas.
 - Repaginação (Gui, 05/12 e 06/12): Lua cheia com o gráfico da Linha d'água; conceito com carta branca pelo ciclo (Chegando, Prontos, Devolvidos), faxina como folha, glifo de anel e lua, barra lateral mantida para expansão, ícone Maré cheia. Adicionar, Dock e barra de menus do canvas de 04/12 guiam as etapas 3 e 4.
 - Semáforo e topo da janela (06/12): recuo do Uai e do BFO; no estreito e sem barra lateral, os controles alinham ao eixo do semáforo. Borda só nativa.
@@ -53,7 +54,7 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 - Revisões não fazem commit: o resultado vai num comentário no PR.
 - Construção e correção: sem cópia, remendo ou `replace` de dependência.
 - Uma feature só sai do "a construir" quando a tela a mostra; PR só do motor deixa a linha aberta.
-- Código dos trabalhos: COR, para nomear thread e branch. Próximo: COR-20 (COR-18 e COR-19 já têm nome).
+- Código dos trabalhos: COR, para nomear thread e branch. Próximo: COR-20.
 
 ## Onde
 

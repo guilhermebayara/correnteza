@@ -9,7 +9,7 @@ if [[ -n "$MODE" && "$MODE" != "--vazia" ]]; then
   exit 2
 fi
 
-PREVIEW_DIR="$(mktemp -d -t correnteza-previa)"
+PREVIEW_DIR="$(mktemp -d -t mare-previa)"
 APP_PID=""
 SWARM_PID=""
 
@@ -42,9 +42,9 @@ if [[ "$MODE" != "--vazia" ]]; then
   fi
 fi
 
-DEBUG_APP="$ROOT_DIR/app/.build/Build/Products/Debug/Correnteza Debug.app"
-CORRENTEZA_TEST_DATA_DIR="$PREVIEW_DIR/isolado" "$DEBUG_APP/Contents/MacOS/Correnteza Debug" &
+DEBUG_APP="$ROOT_DIR/app/.build/Build/Products/Debug/Mare Debug.app"
+MARE_TEST_DATA_DIR="$PREVIEW_DIR/isolado" "$DEBUG_APP/Contents/MacOS/Mare Debug" &
 APP_PID=$!
-echo "Correnteza Debug aberto (PID $APP_PID). Saia pelo app para encerrar a prévia."
+echo "Maré Debug aberto (PID $APP_PID). Saia pelo app para encerrar a prévia."
 wait "$APP_PID"
 APP_PID=""

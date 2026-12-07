@@ -64,10 +64,10 @@ final class EngineManager {
 
     init(
         binaryURLProvider: @escaping @Sendable () -> URL? = {
-            if let bundled = Bundle.main.url(forResource: "correnteza-engine", withExtension: nil) {
+            if let bundled = Bundle.main.url(forResource: "mare-engine", withExtension: nil) {
                 return bundled
             }
-            if let resURL = Bundle.main.resourceURL?.appendingPathComponent("correnteza-engine"),
+            if let resURL = Bundle.main.resourceURL?.appendingPathComponent("mare-engine"),
                FileManager.default.fileExists(atPath: resURL.path) {
                 return resURL
             }
@@ -146,7 +146,7 @@ final class EngineManager {
 
     private func launchProcess() {
         guard let binaryURL = locateEngineBinary() else {
-            state = .failed("Binário correnteza-engine não encontrado no bundle.")
+            state = .failed("Binário mare-engine não encontrado no bundle.")
             return
         }
 
