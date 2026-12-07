@@ -28,3 +28,7 @@ Mostrar “Porta aberta no roteador” no pé da barra lateral quando a sessão 
 - A fila SSE acumula transições enquanto o cliente não lê, desde antes do PR 3. Na COR-13, 4.096 ficaram pendentes e chegaram em ordem quando a leitura voltou. Definir um teto por cliente quando houver outro consumidor além do app.
 - Se “Mostrar no Finder” ficar sem alvo e sem pasta de destino, tratar o caso junto com “Localizar pasta” na sessão que vai definir a escolha da pasta ao adicionar um torrent (GUI-299).
 - Nas medições da COR-14, a janela do Debug reapareceu sozinha tanto na main quanto na branch. O macOS registrou a ativação sem passar pelo gancho de reabertura. A causa ficou indeterminada. Investigar se ocorrer em uso real.
+
+## Em espera: eventos de uso do Maré para o Analise
+
+Esperando o cliente Swift comum do Analise, construído pelo coordenador do Analise (brief no PR 14 do repositório analise). Quando ele existir, listar com o Gui os eventos que o Maré deve mandar, só nomes de tela e de ação, e ligar o cliente. Até lá, nada de telemetria própria (docs/decisoes.md, 07/12/2026).
