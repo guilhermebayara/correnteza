@@ -9,7 +9,8 @@ Este arquivo vale para qualquer agente e sessão. O `CLAUDE.md` aponta para cá.
 1. Leia `docs/decisoes.md`. O que está registrado lá foi decidido pelo Gui e segue valendo. Se algo parecer errado, traga como pergunta no relatório sem reabrir a decisão por conta própria.
 2. Leia `SPEC.md` quando tocar na API HTTP, nos eventos SSE ou no esquema do `state.json`.
 3. Faça apenas o escopo pedido na sessão.
-4. O Maré é feito no Antigravity, no Cursor e no Codex (decisão do Gui em 05/12). O conceito visual sai do chat em docs/conceito.md, e a sessão aplica o que está decidido. Decisão de interface ou layout que o conceito não cobre interrompe a mudança naquele ponto e volta ao chat como pergunta.
+4. Desde o reset de 07/12, o Correnteza é feito no Claude Code pelo coordenador do projeto, que planeja com o Gui e registra aqui o trabalho das threads (decisão do Gui em 07/12, em `docs/decisoes.md`). A fila está em `docs/a-construir.md` e a situação em `docs/painel.md`. O conceito visual vem do projeto de chats e fica em `docs/conceito.md`; a sessão aplica o que está decidido. Decisão de interface ou layout que o conceito não cobre interrompe a mudança naquele ponto e volta ao Gui como pergunta.
+5. Compilar, rodar e testar no Xcode acontece no Mac do Gui, por uma sessão do Claude Code pelo Remote Control que ele inicia com `claude rc` na pasta do repositório. Avise antes.
 
 ## Arquitetura em poucas linhas
 
@@ -97,13 +98,13 @@ Descarte a primeira amostra do `top`. Use a média de CPU nas 36 amostras seguin
 
 ## Peso de cada achado
 
-Antes de decidir a próxima etapa, o chat do projeto pesa cada achado (defeito de revisão, caso de borda, pergunta de relatório, ideia de melhoria). A meta é cobrir com precisão os usos recorrentes e seguir construindo, sem ficar preso em caso raro.
+Regra do Gui (05/12) para todos os projetos. Antes de decidir a próxima etapa, o coordenador pesa cada achado (defeito de revisão, caso de borda, pergunta de relatório, ideia de melhoria). A meta é cobrir com precisão os usos recorrentes e seguir construindo, sem ficar preso em caso raro.
 
-- Ação imediata: o que grava dado errado, faz um texto afirmar algo falso ou quebra um uso que acontece de verdade. Segura o merge e vai para a sessão de correção.
+- Ação imediata: o que grava dado errado, faz um texto afirmar algo falso ou quebra um uso que acontece de verdade. Segura o merge e vai para a correção.
 - Trava o que vem depois: o que a próxima feature vai precisar ou piorar se ficar. Entra antes dela.
-- Espera: o resto. Vai com uma linha para docs/a-construir.md e entra quando a tela ou a regra for mexida de novo.
+- Espera: o resto. Vai com uma linha para `docs/a-construir.md` e entra quando a tela ou a regra for mexida de novo.
 
-Quanto mais de borda e menos crítico, mais dá para esperar e ver se o problema existe de fato. Deixar um caso sem solução só vale se isso não gera dado inconsistente, regra espalhada ou conserto mais caro depois; se gera, sobe para ação imediata. A revisão continua procurando tudo, e o peso decide o que vira trabalho agora. A sessão de correção segue a lista que o chat escreve e traz como pergunta, no relatório, o achado que ela acha que está no grupo errado.
+Quanto mais de borda e menos crítico, mais dá para esperar e ver se o problema existe de fato. Deixar um caso sem solução só vale se isso não gera dado inconsistente, regra espalhada ou conserto mais caro depois; se gera, sobe para ação imediata. A revisão continua procurando tudo, e o peso decide o que vira trabalho agora. O coordenador diz ao Gui o porquê de cada achado em uma linha. A correção segue a lista do coordenador e traz como pergunta, no relatório, o achado que ela acha que está no grupo errado. Revisão nova depois de correção só quando a correção mexe além dos itens apontados.
 
 ## Fim de toda sessão
 
