@@ -95,3 +95,7 @@ Devolvidos inclui apenas torrents em `seeding` com `returned` verdadeiro. Um dev
 ## 05/12/2026, Gui: recuo do semáforo como no Uai e no BFO
 
 Na janela normal e na estreita, o centro do vermelho fica a 24 pt da borda esquerda e a 21 pt do topo. O passo entre centros é de 23 pt. O botão da barra lateral começa a 84 pt da esquerda e fica no mesmo eixo. O topo do conteúdo mantém 52 pt e a divisória na borda inferior.
+
+## 07/12/2026, Gui: o Maré não cria telemetria própria
+
+O uso do Maré será medido pelo cliente Swift comum do Analise, uma base pequena compartilhada pelos apps de Mac, com fila local offline e só nomes de tela e de ação (nada pessoal, nada de dinheiro). Quem constrói o cliente é o coordenador do Analise; o brief está em docs/briefs/uso-apps-mac.md do repositório analise (PR 14) e a regra, no painel-gestao.md do gestao, em "Apps nativos e o Mac". Nenhuma sessão do Maré cria contador, log de uso ou envio de eventos por conta própria. Quando o cliente existir, o coordenador lista com o Gui os eventos que o Maré deve mandar e liga o cliente.
