@@ -163,3 +163,7 @@ Segue a regra comum de versões do gestao (painel-gestao.md, seção "Versões",
 - Enquanto o Gui não usa o Maré no dia a dia, a versão fica em 0.x. Cada rodada de produção com funcionalidade nova sobe a MENOR (a primeira vira 0.2.0); rodada só com conserto sobe a CORREÇÃO.
 - A 1.0 chega quando o Maré entrar no uso diário do Gui, e é a primeira versão com nome.
 - Série de nomes da MAIOR: **praias do Brasil** (por exemplo Jericoacoara, Trancoso, Itacaré). O nome de cada MAIOR o coordenador escolhe com o Gui quando ela chegar.
+
+## 08/12/2026, Gui: changelog do Maré
+
+O Maré mantém um `CHANGELOG.md` na raiz, em português. Cada merge na `main` com mudança visível ao usuário acrescenta uma linha na seção "Ainda não lançado"; conserto sem efeito na tela e documentação ficam de fora. Na rodada de produção, essa seção ganha o número da versão e a data.
