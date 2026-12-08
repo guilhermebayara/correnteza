@@ -154,3 +154,12 @@ Substitui a decisão de 05/12 sobre ferramentas. Desde o reset de 07/12, o Maré
 - Para compilar, rodar e testar no Xcode, o coordenador usa uma sessão do Claude Code no Mac pelo Remote Control, que o Gui inicia com `claude rc` na pasta do repositório. O coordenador avisa antes, de preferência para rodar à noite ou com o Gui fora.
 - Revisão de outra família: onde o erro é caro e não aparece na tela, o coordenador escreve o prompt em `docs/revisoes/<assunto>.md`, com lista fechada, o Gui cola no Codex e a revisão comenta no PR.
 - Conceito visual e exploração grande continuam no projeto de chats, que entrega o link do artefato escolhido e a decisão. Decisão de interface que o conceito não cobre volta ao Gui como pergunta antes de construir.
+
+## 08/12/2026, Gui: versão 0.1.0 e série de nomes com praias do Brasil
+
+Segue a regra comum de versões do gestao (painel-gestao.md, seção "Versões", 08/12): MAIOR.MENOR.CORREÇÃO, e só a MAIOR ganha nome.
+
+- Versão atual: **0.1.0**, a que já está no `app/Info.plist`. Vale para o que existe na `main` (motor e janela principal).
+- Enquanto o Gui não usa o Maré no dia a dia, a versão fica em 0.x. Cada rodada de produção com funcionalidade nova sobe a MENOR (a primeira vira 0.2.0); rodada só com conserto sobe a CORREÇÃO.
+- A 1.0 chega quando o Maré entrar no uso diário do Gui, e é a primeira versão com nome.
+- Série de nomes da MAIOR: **praias do Brasil** (por exemplo Jericoacoara, Trancoso, Itacaré). O nome de cada MAIOR o coordenador escolhe com o Gui quando ela chegar.
