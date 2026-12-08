@@ -1,7 +1,7 @@
 # Painel: Correnteza (app Maré)
 
 Situação, decisões que pesam agora, regras do projeto e onde. A fila está em docs/a-construir.md. Regras comuns em https://github.com/guilhermebayara/gestao (painel-gestao.md). Quem escreve aqui é o coordenador do Maré, no Claude Code, a cada merge ou decisão.
-Atualizado: 07/12, noite (formato novo: o coordenador planeja com o Gui e registra aqui o trabalho das threads; o Linear fica só para leitura. Merges liberados pelo coordenador).
+Atualizado: 08/12 (versão e série de nomes).
 
 Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em definição se vira produto (Gui, 05/12).
 
@@ -34,6 +34,7 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 - Ferramentas (Gui, 07/12): o Maré está no Claude Code pelo coordenador desde o reset de 07/12. Compilar e testar no Xcode usa o Remote Control no Mac, com aviso antes. Revisão de outra família pelo prompt em docs/revisoes/. Registro em docs/decisoes.md.
 - Lacunas da COR-17 (chat, 06/12), para a COR-19: registradas em docs/decisoes.md.
 - Uso (Gui, 07/12): o Maré não cria telemetria própria. O Analise mede por um cliente Swift comum; quando existir, listamos os eventos (em espera no "a construir").
+- Versão (Gui, 08/12): **0.1.0**, em 0.x até o uso diário; cada rodada de produção com funcionalidade nova sobe a MENOR, e a 1.0 é a primeira com nome. Série de nomes da MAIOR: praias do Brasil. Regra comum na seção "Versões" do painel-gestao.md.
 - Nome (Gui, 05/12): **Maré**. Forma interna sem acento ("mare") em bundle, binário e arquivos; Correnteza fica como codinome do repositório e das pastas.
 - Repaginação (Gui, 05/12 e 06/12): Lua cheia com o gráfico da Linha d'água; conceito com carta branca pelo ciclo (Chegando, Prontos, Devolvidos), faxina como folha, glifo de anel e lua, barra lateral mantida para expansão, ícone Maré cheia. Adicionar, Dock e barra de menus do canvas de 04/12 guiam as etapas 3 e 4.
 - Semáforo e topo da janela (06/12): recuo do Uai e do BFO; no estreito e sem barra lateral, os controles alinham ao eixo do semáforo. Borda só nativa.
