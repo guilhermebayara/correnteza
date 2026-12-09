@@ -45,7 +45,6 @@ Decisão de 07/12 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app
 
 - Sem nenhum arquivo selecionado, a linha de Chegando diz "0% de 0 B". Falta o texto do conceito para esse caso; sem dado errado (revisão COR-18).
 - Token do motor fora dos argumentos de linha de comando. Hoje `EngineManager` passa `--token <token>`, visível pelo `ps` para outros processos do próprio Mac. Passar por `stdin` antes do laço de `exit-on-stdin-eof` (ou por variável de ambiente, ou arquivo temporário `0600` apagado logo após a leitura) e ajustar o `SPEC.md`.
-- Trava de pre-push em `.githooks/`: bloquear push direto para `main` e exigir aprovação explícita para avançar `producao` por fast-forward a partir de um commit já presente em `origin/main`. Registrar no `AGENTS.md` a conferência de `core.hooksPath`.
 - Marca visual no ícone do Debug. O PR 5 traz o `Mare.icon`, o mesmo nos dois apps; falta uma variante discreta para o Debug no Dock e no Seletor de Aplicativos.
 - Com a janela fechada, o stream SSE `lifecycle` fica aberto após a resposta da última pausa, ou com um torrent com metadados e zero bytes selecionados que o motor informa como `downloading`. Reavaliar o trabalho pendente ao aplicar a resposta e se seleção vazia merece outro status. Hoje o custo é um socket parado, sem envios periódicos (COR-13 e COR-14).
 - A fila SSE acumula transições enquanto o cliente não lê. Na COR-13, 4.096 ficaram pendentes e chegaram em ordem quando a leitura voltou. Definir um teto por cliente quando houver outro consumidor além do app.

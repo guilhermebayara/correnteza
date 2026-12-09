@@ -52,6 +52,7 @@ Do mesmo código saem dois aplicativos que podem rodar ao mesmo tempo sem confli
 - Toda tarefa nasce numa branch `tst-<assunto>` criada a partir de `origin/main` (preferencialmente em uma git worktree separada quando o Gui estiver usando o app).
 - Ao concluir, envie a branch `tst-<assunto>` e abra PR com squash para a `main` depois da revisão do Gui.
 - Nunca faça force push. Nunca faça commit direto na `main` ou na `producao`.
+- Depois de clonar, rode `git config core.hooksPath .githooks` e confira com `git config core.hooksPath`.
 
 ## Segredos e escrita
 
