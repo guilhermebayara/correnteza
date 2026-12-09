@@ -1985,30 +1985,28 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 		m.mu.Unlock()
 		return model.DeleteTorrentResponse{}, fmt.Errorf("save torrent removal: %w", err)
 	}
-	bestName := ""
+	var info *metainfo.Info
 	if e != nil {
-		if info := e.t.Info(); info != nil {
-			bestName = info.BestName()
-		}
+		info = e.t.Info()
 	} else if mi, err := metainfo.LoadFromFile(m.torrentCachePath(key)); err == nil {
-		if info, err := mi.UnmarshalInfo(); err == nil {
-			bestName = info.BestName()
+		if loaded, err := mi.UnmarshalInfo(); err == nil {
+			info = &loaded
 		}
+	}
+	var others []torrentFiles
+	if deleteFiles && info != nil {
+		others = m.otherTorrentFilesLocked(key)
 	}
 	_ = os.Remove(m.torrentCachePath(key))
 	m.emitSnapshotIfSubscribedLocked()
 	m.mu.Unlock()
 
-	savePath := pending.SavePath
-
 	deletedFiles := false
 	filesError := ""
-	if deleteFiles && bestName != "" {
-		var err error
-		deletedFiles, err = safeDeleteTorrentData(savePath, bestName, m.logger)
-		if err != nil {
-			filesError = "Saiu da lista, mas os arquivos ficaram no disco: " + err.Error()
-		}
+	if deleteFiles && info != nil {
+		result := deleteTorrentData(torrentFiles{savePath: pending.SavePath, info: info, infoHash: key}, others, m.logger)
+		deletedFiles = result.removed > 0
+		filesError = result.userMessage()
 	}
 
 	return model.DeleteTorrentResponse{
@@ -2017,61 +2015,6 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 		DeletedFiles: deletedFiles,
 		FilesError:   filesError,
 	}, nil
-}
-
-// filesReachable diz se dá para apagar os arquivos agora. Pasta inexistente
-// num disco presente passa, porque ali não há o que apagar.
-func filesReachable(volumesRoot, savePath string) *model.TorrentError {
-	pathErr := checkSavePath(volumesRoot, savePath)
-	if pathErr == nil || pathErr.Code == model.TorrentErrorMissingFolder {
-		return nil
-	}
-	if pathErr.Code == model.TorrentErrorVolumeOffline {
-		return &model.TorrentError{
-			Code:    pathErr.Code,
-			Message: "Os arquivos estão num disco desconectado. Conecte o disco para apagar com os arquivos, ou tire só da lista.",
-		}
-	}
-	return pathErr
-}
-
-func safeDeleteTorrentData(savePath, name string, logger *log.Logger) (bool, error) {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return false, nil
-	}
-	base := filepath.Clean(savePath)
-	candidates := []string{
-		filepath.Clean(filepath.Join(base, name)),
-		filepath.Clean(filepath.Join(base, name+".part")),
-	}
-	removedAny := false
-	var firstErr error
-	prefix := base + string(filepath.Separator)
-	for _, target := range candidates {
-		if target == base || !strings.HasPrefix(target, prefix) {
-			continue
-		}
-		_, statErr := os.Lstat(target)
-		if errors.Is(statErr, os.ErrNotExist) {
-			continue
-		}
-		if statErr != nil {
-			logger.Printf("warning: failed checking %s: %v", target, statErr)
-			if firstErr == nil {
-				firstErr = statErr
-			}
-			continue
-		}
-		if err := os.RemoveAll(target); err != nil {
-			logger.Printf("warning: failed removing %s: %v", target, err)
-			if firstErr == nil {
-				firstErr = err
-			}
-		} else {
-			removedAny = true
-		}
-	}
-	return removedAny, firstErr
 }
 
 func buildTorrentModel(e *entry) model.Torrent {

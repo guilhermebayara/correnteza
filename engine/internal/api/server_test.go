@@ -465,12 +465,13 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 		t.Fatalf("expected 404 for unknown verify, got %d", respVerifyMissing.StatusCode)
 	}
 
-	// Create dummy downloaded folder and delete with deleteFiles=true
+	// Cria o arquivo baixado com o tamanho do torrent e apaga com deleteFiles=true.
+	// O motor só apaga arquivo cujo tamanho bate com o da lista do torrent.
 	dummyDir := filepath.Join(saveDir, "test-bundle")
 	if err := os.MkdirAll(dummyDir, 0o755); err != nil {
 		t.Fatalf("mkdir dummyDir: %v", err)
 	}
-	_ = os.WriteFile(filepath.Join(dummyDir, "alpha.bin"), []byte("hello"), 0o644)
+	_ = os.WriteFile(filepath.Join(dummyDir, "alpha.bin"), bytes.Repeat([]byte("h"), 1024), 0o644)
 
 	respDel := authedRequest(t, http.MethodDelete, ts2.URL+"/api/v1/torrents/"+added.InfoHash+"?deleteFiles=true", nil, "")
 	if respDel.StatusCode != http.StatusOK {

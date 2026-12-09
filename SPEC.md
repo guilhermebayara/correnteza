@@ -354,7 +354,7 @@ Updates file selection and/or priority inside a torrent (`selected` and `priorit
 Removes a torrent from the engine and persistent queue.
 
 - **Query Parameters**:
-  - `deleteFiles` (`bool`, optional, default `false`): When `true`, deletes the torrent's downloaded data inside `savePath` (never deleting `savePath` itself; validated to be strictly inside `savePath`).
+  - `deleteFiles` (`bool`, optional, default `false`): When `true`, deletes the torrent's own files inside `savePath`, never `savePath` itself. The engine walks the torrent's file list with the same path rule as the storage (name as first part when present, infohash for a single file without a usable name) and removes, for each file, the final file and its `.part`. A candidate is removed only when it is a regular file, its size matches the torrent (exactly for the final file, at most the file length for `.part`), no other torrent in the queue uses it, and no folder between `savePath` and the file is a symbolic link. Anything else in the torrent folder stays. Folders left empty (or holding only `.DS_Store`) are removed afterwards.
 - **Response `200 OK`**:
 ```json
 {
@@ -363,8 +363,8 @@ Removes a torrent from the engine and persistent queue.
   "deletedFiles": false
 }
 ```
-- `deletedFiles` is `true` only when something was actually removed from disk. When the torrent left the queue but removing its data failed, the response also carries `"filesError": "<mensagem para o usuário>"`.
-- With `deleteFiles=true`, the engine checks the destination before touching the queue. A missing folder on a present disk passes (there is nothing to delete). A disconnected volume or an unreadable destination refuses the call and keeps the torrent in the queue.
+- `deletedFiles` is `true` when at least one file was actually removed by this call. A file that vanished before the engine removed it does not count. When the torrent left the queue but some file could not be removed, the response also carries `"filesError": "<mensagem para o usuário>"`, which says whether part of the files was removed or none was.
+- With `deleteFiles=true`, the engine checks the destination before touching the queue, including an actual read of the folder. A missing folder on a present disk passes (there is nothing to delete), after a second check that the volume is still mounted. A disconnected volume or an unreadable destination refuses the call and keeps the torrent in the queue and in `state.json`.
 - **Errors**:
   - `404 not_found` if `infoHash` is unknown.
   - `409 files_unreachable` with `deleteFiles=true` when the destination disk is disconnected or unreadable. The torrent stays in the queue; the message is ready to show to the user.
