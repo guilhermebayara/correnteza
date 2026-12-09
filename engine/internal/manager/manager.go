@@ -1986,12 +1986,13 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 		return model.DeleteTorrentResponse{}, fmt.Errorf("save torrent removal: %w", err)
 	}
 	var info *metainfo.Info
+	var infoErr error
+	opened := false
 	if e != nil {
 		info = e.t.Info()
-	} else if mi, err := metainfo.LoadFromFile(m.torrentCachePath(key)); err == nil {
-		if loaded, err := mi.UnmarshalInfo(); err == nil {
-			info = &loaded
-		}
+		opened = e.storageRef != nil && e.storageRef.wasOpened()
+	} else {
+		info, infoErr = m.cachedInfo(key)
 	}
 	var others []torrentFiles
 	if deleteFiles && info != nil {
@@ -2003,8 +2004,23 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 
 	deletedFiles := false
 	filesError := ""
+	if deleteFiles && infoErr != nil {
+		filesError = "Saiu da lista, mas não deu para conferir os arquivos, que ficaram no disco: " + infoErr.Error()
+	}
 	if deleteFiles && info != nil {
-		result := deleteTorrentData(torrentFiles{savePath: pending.SavePath, info: info, infoHash: key}, others, m.logger)
+		hash := metainfo.NewHashFromHex(key)
+		pc := m.pieceCompletion
+		target := torrentFiles{
+			savePath: pending.SavePath,
+			info:     info,
+			infoHash: key,
+			opened:   opened,
+			pieceDone: func(i int) bool {
+				c, err := pc.Get(metainfo.PieceKey{InfoHash: hash, Index: i})
+				return err == nil && c.Ok && c.Complete
+			},
+		}
+		result := deleteTorrentData(target, others, m.logger)
 		deletedFiles = result.removed > 0
 		filesError = result.userMessage()
 	}

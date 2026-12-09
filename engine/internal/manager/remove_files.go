@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/anacrolix/torrent/metainfo"
+	"golang.org/x/text/unicode/norm"
 
 	"correnteza/engine/internal/model"
 )
@@ -19,7 +20,7 @@ import (
 // Trocados nos testes para simular falha de I/O no meio da exclusão.
 var (
 	removeFile = os.Remove
-	removeDir  = os.Remove
+	removeDir  = syscall.Rmdir
 )
 
 // filesReachable diz se dá para apagar os arquivos agora. Pasta inexistente
@@ -95,16 +96,25 @@ func probeReadable(savePath string) *model.TorrentError {
 	}
 }
 
-// torrentFiles é o que basta para saber onde a biblioteca grava um torrent.
+// torrentFiles é o que basta para saber onde a biblioteca grava um torrent e
+// o que o motor conferiu nele.
 type torrentFiles struct {
 	savePath string
 	info     *metainfo.Info
 	infoHash string
+	// pieceDone diz se a peça está concluída no banco de peças do motor. A
+	// biblioteca só marca concluída a peça conferida pelo hash, ou a do
+	// arquivo final que já estava no disco com o tamanho exato ao abrir.
+	pieceDone func(int) bool
+	// opened diz se o storage do torrent chegou a abrir nesta execução.
+	opened bool
 }
 
 type dataFile struct {
 	path   string
 	length int64
+	begin  int
+	end    int
 }
 
 // files repete a regra de caminho do storage de arquivos da anacrolix
@@ -118,24 +128,32 @@ func (tf torrentFiles) files() ([]dataFile, error) {
 	dir := filepath.Clean(tf.savePath)
 	var out []dataFile
 	infos := tf.info.UpvertedFiles()
-	for _, fi := range infos {
-		var parts []string
-		if tf.info.BestName() != metainfo.NoName {
-			parts = append(parts, tf.info.BestName())
-		}
-		p := filepath.Join(dir, filepath.Join(append(parts, fi.BestPath()...)...))
-		if filepath.Clean(p) == dir && !tf.info.IsDir() {
-			p = filepath.Join(dir, tf.infoHash)
-		}
+	for i, p := range storageFilePaths(tf.savePath, tf.info, tf.infoHash) {
 		if !isInside(dir, p) {
 			return nil, fmt.Errorf("o caminho %q sai da pasta de destino", p)
 		}
-		out = append(out, dataFile{path: p, length: fi.Length})
+		out = append(out, dataFile{
+			path:   p,
+			length: infos[i].Length,
+			begin:  infos[i].BeginPieceIndex(tf.info.PieceLength),
+			end:    infos[i].EndPieceIndex(tf.info.PieceLength),
+		})
 	}
 	if err := checkPathClaims(dir, out, infos); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// donePieces conta as peças concluídas do arquivo e o total delas.
+func (tf torrentFiles) donePieces(f dataFile) (done, total int) {
+	for i := f.begin; i < f.end; i++ {
+		total++
+		if tf.pieceDone != nil && tf.pieceDone(i) {
+			done++
+		}
+	}
+	return done, total
 }
 
 // checkPathClaims repete checkTorrentFilePaths do storage (file-paths.go):
@@ -191,8 +209,9 @@ func isInside(base, target string) bool {
 	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// otherTorrentFilesLocked lista os arquivos dos outros itens da fila, para
-// que apagar um torrent nunca leve o arquivo de outro com nome parecido.
+// otherTorrentFilesLocked lista os arquivos dos outros itens da fila,
+// inclusive os de remoção pendente, que podem voltar ao reiniciar, para que
+// apagar um torrent nunca leve o arquivo de outro.
 func (m *Manager) otherTorrentFilesLocked(skip string) []torrentFiles {
 	var out []torrentFiles
 	for ih, e := range m.entries {
@@ -203,7 +222,32 @@ func (m *Manager) otherTorrentFilesLocked(skip string) []torrentFiles {
 			out = append(out, torrentFiles{savePath: e.savePath, info: info, infoHash: ih})
 		}
 	}
+	for ih, pt := range m.pendingRemovals {
+		if ih == skip {
+			continue
+		}
+		if info, err := m.cachedInfo(ih); err == nil && info != nil {
+			out = append(out, torrentFiles{savePath: pt.SavePath, info: info, infoHash: ih})
+		}
+	}
 	return out
+}
+
+// cachedInfo lê os metadados do .torrent guardado no cache. Sem cache,
+// devolve nil sem erro: o torrent nunca teve metadados.
+func (m *Manager) cachedInfo(infoHash string) (*metainfo.Info, error) {
+	mi, err := metainfo.LoadFromFile(m.torrentCachePath(infoHash))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := mi.UnmarshalInfo()
+	if err != nil {
+		return nil, err
+	}
+	return &info, nil
 }
 
 type fileID struct{ dev, ino uint64 }
@@ -216,9 +260,69 @@ func identity(fi os.FileInfo) (fileID, bool) {
 	return fileID{dev: uint64(st.Dev), ino: uint64(st.Ino)}, true
 }
 
+// pathKey compara caminhos como o APFS padrão: sem diferenciar maiúsculas e
+// com a mesma forma Unicode.
+func pathKey(p string) string {
+	return strings.ToLower(norm.NFC.String(filepath.Clean(p)))
+}
+
+// claims guarda os caminhos e os objetos que outros itens da fila usam.
+type claims struct {
+	paths map[string]bool
+	ids   map[fileID]bool
+}
+
+func (c claims) has(path string, fi os.FileInfo) bool {
+	if c.paths[pathKey(path)] {
+		return true
+	}
+	if id, ok := identity(fi); ok && c.ids[id] {
+		return true
+	}
+	return false
+}
+
+func collectClaims(others []torrentFiles) claims {
+	c := claims{paths: map[string]bool{}, ids: map[fileID]bool{}}
+	for _, o := range others {
+		files, _ := o.files()
+		if files == nil {
+			// Árvore recusada: protege ao menos os caminhos montados.
+			files = o.rawPaths()
+		}
+		for _, f := range files {
+			for _, p := range []string{f.path, f.path + ".part"} {
+				// O caminho vale mesmo antes de existir, para um .part que o
+				// outro download crie durante a exclusão. O objeto vale
+				// também pelo alvo de um link.
+				c.paths[pathKey(p)] = true
+				for _, stat := range []func(string) (os.FileInfo, error){os.Lstat, os.Stat} {
+					if fi, err := stat(p); err == nil {
+						if id, ok := identity(fi); ok {
+							c.ids[id] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return c
+}
+
+// rawPaths monta os caminhos sem conferir a árvore, só para proteção.
+func (tf torrentFiles) rawPaths() []dataFile {
+	if tf.info == nil {
+		return nil
+	}
+	var out []dataFile
+	for _, p := range storageFilePaths(tf.savePath, tf.info, tf.infoHash) {
+		out = append(out, dataFile{path: p})
+	}
+	return out
+}
+
 type deleteResult struct {
 	removed  int
-	kept     int
 	firstErr error
 }
 
@@ -227,39 +331,21 @@ func (r deleteResult) userMessage() string {
 		return ""
 	}
 	if r.removed > 0 {
-		return fmt.Sprintf("Saiu da lista e parte dos arquivos foi apagada, mas %d ficaram no disco: %v", r.kept, r.firstErr)
+		return "Saiu da lista e parte dos arquivos foi apagada, mas alguns podem ter ficado no disco: " + r.firstErr.Error()
 	}
-	return "Saiu da lista, mas os arquivos ficaram no disco: " + r.firstErr.Error()
+	return "Saiu da lista, mas os arquivos podem ter ficado no disco: " + r.firstErr.Error()
 }
 
-// deleteTorrentData apaga apenas os arquivos da lista do torrent, na versão
-// final ou parcial (.part), dentro do destino. Não segue link dentro da
-// árvore do torrent, pula o que outro item da fila usa e o arquivo cujo
-// tamanho não bate com o do torrent. Depois tira as pastas que ficaram vazias.
+// deleteTorrentData apaga só o que o motor gravou e conferiu deste torrent:
+// o arquivo final com o tamanho exato e todas as peças concluídas, o .part
+// com alguma peça conferida e tamanho até o do arquivo, e o arquivo vazio que
+// a abertura criou. Árvore que o storage recusa nunca foi gravada e não
+// perde nada. Pula o que outro item da fila usa e não segue link dentro da
+// árvore do torrent. Depois tira as pastas que ficaram vazias.
 func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.Logger) deleteResult {
 	var res deleteResult
 	base := filepath.Clean(target.savePath)
-
-	claimed := map[fileID]bool{}
-	for _, o := range others {
-		files, _ := o.files()
-		for _, f := range files {
-			for _, p := range []string{f.path, f.path + ".part"} {
-				// Guarda o próprio caminho e, se for link, o alvo que o
-				// storage do outro item usa.
-				for _, stat := range []func(string) (os.FileInfo, error){os.Lstat, os.Stat} {
-					if fi, err := stat(p); err == nil {
-						if id, ok := identity(fi); ok {
-							claimed[id] = true
-						}
-					}
-				}
-			}
-		}
-	}
-
 	fail := func(err error) {
-		res.kept++
 		if res.firstErr == nil {
 			res.firstErr = err
 		}
@@ -268,17 +354,26 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 
 	files, err := target.files()
 	if err != nil {
-		res.firstErr = fmt.Errorf("nada foi apagado porque o motor nunca gravou este torrent: %v", err)
-		res.kept = 1
-		logger.Printf("warning: %v", res.firstErr)
+		logger.Printf("warning: nada apagado, o motor nunca gravou este torrent: %v", err)
 		return res
 	}
+	taken := collectClaims(others)
+	own := map[string]bool{}
+	for _, f := range files {
+		own[pathKey(f.path)] = true
+		own[pathKey(f.path+".part")] = true
+	}
+
 	dirs := map[string]bool{}
 	for _, f := range files {
+		for d := filepath.Dir(f.path); isInside(base, d); d = filepath.Dir(d) {
+			dirs[d] = true
+		}
 		if link := linkBetween(base, f.path); link != "" {
-			fail(fmt.Errorf("%s passa por um link e não foi apagado", link))
+			logger.Printf("warning: %s passa por um link e não foi apagado", link)
 			continue
 		}
+		done, total := target.donePieces(f)
 		for _, candidate := range []struct {
 			path    string
 			partial bool
@@ -291,26 +386,28 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 				fail(err)
 				continue
 			}
-			if !fi.Mode().IsRegular() {
+			if !fi.Mode().IsRegular() || taken.has(candidate.path, fi) {
 				continue
 			}
-			if id, ok := identity(fi); ok && claimed[id] {
-				continue
+			var ours bool
+			switch {
+			case f.length == 0:
+				ours = !candidate.partial && fi.Size() == 0 && target.opened
+			case candidate.partial:
+				ours = fi.Size() <= f.length && done > 0
+			default:
+				ours = fi.Size() == f.length && done == total
 			}
-			if candidate.partial && fi.Size() > f.length || !candidate.partial && fi.Size() != f.length {
+			if !ours {
 				continue
 			}
 			if err := removeFile(candidate.path); err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
+				if !errors.Is(err, os.ErrNotExist) {
+					fail(err)
 				}
-				fail(err)
 				continue
 			}
 			res.removed++
-		}
-		for d := filepath.Dir(f.path); isInside(base, d); d = filepath.Dir(d) {
-			dirs[d] = true
 		}
 	}
 
@@ -323,7 +420,7 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 		return strings.Count(b, string(filepath.Separator)) - strings.Count(a, string(filepath.Separator))
 	})
 	for _, d := range ordered {
-		removeEmptyDir(d, claimed)
+		removeEmptyDir(d, own, taken)
 	}
 	return res
 }
@@ -350,9 +447,10 @@ func linkBetween(base, path string) string {
 }
 
 // removeEmptyDir tira a pasta só se ela estiver vazia ou guardar apenas o
-// .DS_Store que o Finder cria ao abrir a pasta, e só quando esse .DS_Store é
-// um arquivo comum que nenhum outro item da fila usa.
-func removeEmptyDir(dir string, claimed map[fileID]bool) {
+// .DS_Store que o Finder cria ao abrir a pasta. Esse .DS_Store só sai se for
+// arquivo comum, fora da lista do torrent e de nenhum outro item. A pasta sai
+// por rmdir, que nunca apaga um arquivo que tenha tomado o lugar dela.
+func removeEmptyDir(dir string, own map[string]bool, taken claims) {
 	fi, err := os.Lstat(dir)
 	if err != nil || !fi.IsDir() {
 		return
@@ -364,10 +462,7 @@ func removeEmptyDir(dir string, claimed map[fileID]bool) {
 	if len(names) == 1 && names[0] == ".DS_Store" {
 		ds := filepath.Join(dir, ".DS_Store")
 		fi, err := os.Lstat(ds)
-		if err != nil || !fi.Mode().IsRegular() {
-			return
-		}
-		if id, ok := identity(fi); ok && claimed[id] {
+		if err != nil || !fi.Mode().IsRegular() || own[pathKey(ds)] || taken.has(ds, fi) {
 			return
 		}
 		if err := removeFile(ds); err != nil {
@@ -386,4 +481,20 @@ func readNames(dir string) ([]string, error) {
 	}
 	defer f.Close()
 	return f.Readdirnames(-1)
+}
+
+// wasOpened diz se algum torrent deste storage abriu nesta execução.
+func (s *managedStorage) wasOpened() bool {
+	s.mu.Lock()
+	list := append([]*managedTorrent(nil), s.torrents...)
+	s.mu.Unlock()
+	for _, mt := range list {
+		mt.mu.Lock()
+		opened := mt.opened
+		mt.mu.Unlock()
+		if opened {
+			return true
+		}
+	}
+	return false
 }

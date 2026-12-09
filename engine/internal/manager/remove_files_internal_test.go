@@ -36,6 +36,18 @@ func multiInfo(name string, files map[string]int64) *metainfo.Info {
 
 var quiet = log.New(io.Discard, "", 0)
 
+// conferido devolve o torrent como o motor o deixa depois de abrir o storage
+// e conferir todas as peças.
+func conferido(savePath string, info *metainfo.Info, infoHash string) torrentFiles {
+	return torrentFiles{
+		savePath:  savePath,
+		info:      info,
+		infoHash:  infoHash,
+		opened:    true,
+		pieceDone: func(int) bool { return true },
+	}
+}
+
 // Árvore que o storage recusa (o nome final de um arquivo é o .part de
 // outro): o motor nunca gravou o torrent, então nada sai do disco.
 func TestDeleteRefusesTreeRejectedByStorage(t *testing.T) {
@@ -44,8 +56,8 @@ func TestDeleteRefusesTreeRejectedByStorage(t *testing.T) {
 	writeTestFile(t, filepath.Join(save, "T", "a"), []byte("1234"))
 	writeTestFile(t, filepath.Join(save, "T", "a.part"), []byte("abcd"))
 
-	res := deleteTorrentData(torrentFiles{savePath: save, info: info, infoHash: "x"}, nil, quiet)
-	if res.removed != 0 || res.firstErr == nil {
+	res := deleteTorrentData(conferido(save, info, "x"), nil, quiet)
+	if res.removed != 0 {
 		t.Fatalf("esperava recusa sem apagar: %+v", res)
 	}
 	if !exists(filepath.Join(save, "T", "a")) || !exists(filepath.Join(save, "T", "a.part")) {
@@ -63,8 +75,8 @@ func TestDeleteKeepsFileOtherTorrentReachesByLink(t *testing.T) {
 	if err := os.Symlink(filepath.Join(save, "um.bin"), filepath.Join(otherSave, "dois.bin")); err != nil {
 		t.Fatal(err)
 	}
-	target := torrentFiles{savePath: save, info: &metainfo.Info{Name: "um.bin", Length: 10}, infoHash: "a"}
-	other := torrentFiles{savePath: otherSave, info: &metainfo.Info{Name: "dois.bin", Length: 10}, infoHash: "b"}
+	target := conferido(save, &metainfo.Info{Name: "um.bin", Length: 10}, "a")
+	other := conferido(otherSave, &metainfo.Info{Name: "dois.bin", Length: 10}, "b")
 
 	res := deleteTorrentData(target, []torrentFiles{other}, quiet)
 	if res.removed != 0 || !exists(filepath.Join(save, "um.bin")) {
@@ -78,8 +90,8 @@ func TestDeleteDSStoreOnlyWhenUnclaimedRegularFile(t *testing.T) {
 		save := t.TempDir()
 		writeTestFile(t, filepath.Join(save, "Album", "a.bin"), []byte("aaaa"))
 		writeTestFile(t, filepath.Join(save, "Album", ".DS_Store"), []byte("d"))
-		target := torrentFiles{savePath: save, info: multiInfo("Album", map[string]int64{"a.bin": 4}), infoHash: "a"}
-		other := torrentFiles{savePath: filepath.Join(save, "Album"), info: &metainfo.Info{Name: ".DS_Store", Length: 1}, infoHash: "b"}
+		target := conferido(save, multiInfo("Album", map[string]int64{"a.bin": 4}), "a")
+		other := conferido(filepath.Join(save, "Album"), &metainfo.Info{Name: ".DS_Store", Length: 1}, "b")
 		deleteTorrentData(target, []torrentFiles{other}, quiet)
 		if !exists(filepath.Join(save, "Album", ".DS_Store")) {
 			t.Fatal("o .DS_Store de outro item saiu")
@@ -91,7 +103,7 @@ func TestDeleteDSStoreOnlyWhenUnclaimedRegularFile(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(save, "Album", ".DS_Store"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		target := torrentFiles{savePath: save, info: multiInfo("Album", map[string]int64{"a.bin": 4}), infoHash: "a"}
+		target := conferido(save, multiInfo("Album", map[string]int64{"a.bin": 4}), "a")
 		deleteTorrentData(target, nil, quiet)
 		if !exists(filepath.Join(save, "Album", ".DS_Store")) {
 			t.Fatal("uma pasta chamada .DS_Store saiu")
@@ -101,7 +113,7 @@ func TestDeleteDSStoreOnlyWhenUnclaimedRegularFile(t *testing.T) {
 		save := t.TempDir()
 		writeTestFile(t, filepath.Join(save, "Album", "a.bin"), []byte("aaaa"))
 		writeTestFile(t, filepath.Join(save, "Album", ".DS_Store"), []byte("d"))
-		target := torrentFiles{savePath: save, info: multiInfo("Album", map[string]int64{"a.bin": 4}), infoHash: "a"}
+		target := conferido(save, multiInfo("Album", map[string]int64{"a.bin": 4}), "a")
 		deleteTorrentData(target, nil, quiet)
 		if exists(filepath.Join(save, "Album")) {
 			t.Fatal("a pasta com só o .DS_Store do Finder devia sair")
@@ -114,8 +126,78 @@ func TestDeleteNoNameMultiFile(t *testing.T) {
 	save := t.TempDir()
 	writeTestFile(t, filepath.Join(save, "a.bin"), []byte("aaaa"))
 	info := multiInfo(metainfo.NoName, map[string]int64{"a.bin": 4})
-	res := deleteTorrentData(torrentFiles{savePath: save, info: info, infoHash: "a"}, nil, quiet)
+	res := deleteTorrentData(conferido(save, info, "a"), nil, quiet)
 	if res.removed != 1 || exists(filepath.Join(save, "a.bin")) {
 		t.Fatalf("esperava apagar a.bin direto no destino: %+v", res)
+	}
+}
+
+// Sem peça concluída no banco do motor, nada é dele: o arquivo final com o
+// tamanho exato e o .part menor ficam.
+func TestDeleteKeepsFilesWithoutVerifiedPieces(t *testing.T) {
+	save := t.TempDir()
+	info := multiInfo("Pasta", map[string]int64{"a.bin": 4, "b.bin": 8})
+	writeTestFile(t, filepath.Join(save, "Pasta", "a.bin"), []byte("1234"))
+	writeTestFile(t, filepath.Join(save, "Pasta", "b.bin.part"), []byte("12"))
+	target := conferido(save, info, "a")
+	target.pieceDone = func(int) bool { return false }
+
+	res := deleteTorrentData(target, nil, quiet)
+	if res.removed != 0 {
+		t.Fatalf("apagou sem peça conferida: %+v", res)
+	}
+	if !exists(filepath.Join(save, "Pasta", "a.bin")) || !exists(filepath.Join(save, "Pasta", "b.bin.part")) {
+		t.Fatal("arquivo sem peça conferida saiu")
+	}
+}
+
+// Com peça conferida, o .part maior que o arquivo do torrent não é dele.
+func TestDeleteKeepsPartLargerThanFile(t *testing.T) {
+	save := t.TempDir()
+	writeTestFile(t, filepath.Join(save, "um.bin.part"), []byte("123456"))
+	res := deleteTorrentData(conferido(save, &metainfo.Info{Name: "um.bin", Length: 4}, "a"), nil, quiet)
+	if res.removed != 0 || !exists(filepath.Join(save, "um.bin.part")) {
+		t.Fatalf("o .part maior saiu: %+v", res)
+	}
+}
+
+// Arquivo vazio do torrent só sai se o storage abriu nesta execução.
+func TestDeleteZeroLengthOnlyWhenOpened(t *testing.T) {
+	save := t.TempDir()
+	info := multiInfo("V", map[string]int64{"vazio": 0})
+	writeTestFile(t, filepath.Join(save, "V", "vazio"), nil)
+	target := conferido(save, info, "a")
+	target.opened = false
+	deleteTorrentData(target, nil, quiet)
+	if !exists(filepath.Join(save, "V", "vazio")) {
+		t.Fatal("arquivo vazio saiu sem o storage ter aberto")
+	}
+	target.opened = true
+	deleteTorrentData(target, nil, quiet)
+	if exists(filepath.Join(save, "V", "vazio")) {
+		t.Fatal("arquivo vazio do storage aberto devia sair")
+	}
+}
+
+// No lugar de um arquivo do torrent há uma pasta: ela e o que tem dentro ficam.
+func TestDeleteKeepsDirectoryInPlaceOfFile(t *testing.T) {
+	save := t.TempDir()
+	writeTestFile(t, filepath.Join(save, "um.bin", "pessoal.txt"), []byte("x"))
+	res := deleteTorrentData(conferido(save, &metainfo.Info{Name: "um.bin", Length: 4}, "a"), nil, quiet)
+	if res.removed != 0 || !exists(filepath.Join(save, "um.bin", "pessoal.txt")) {
+		t.Fatalf("a pasta no lugar do arquivo saiu: %+v", res)
+	}
+}
+
+// Um .DS_Store que é arquivo da própria lista do torrent segue a regra dos
+// arquivos e não a da limpeza da pasta.
+func TestDeleteDSStoreInTorrentListFollowsFileRule(t *testing.T) {
+	save := t.TempDir()
+	info := multiInfo("Album", map[string]int64{"a.bin": 4, ".DS_Store": 3})
+	writeTestFile(t, filepath.Join(save, "Album", "a.bin"), []byte("aaaa"))
+	writeTestFile(t, filepath.Join(save, "Album", ".DS_Store"), []byte("1"))
+	deleteTorrentData(conferido(save, info, "a"), nil, quiet)
+	if !exists(filepath.Join(save, "Album", ".DS_Store")) {
+		t.Fatal("o .DS_Store com tamanho diferente do da lista saiu")
 	}
 }
