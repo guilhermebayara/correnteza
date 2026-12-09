@@ -22,6 +22,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
+	infohash_v2 "github.com/anacrolix/torrent/types/infohash-v2"
 	"golang.org/x/time/rate"
 
 	"correnteza/engine/internal/model"
@@ -132,6 +133,7 @@ type Manager struct {
 	statePath         string
 	defaultSavePath   string
 	volumesRoot       string
+	protectedRoots    []string
 	wrapStorage       func(storage.ClientImplCloser) storage.ClientImplCloser
 	persistListenPort bool
 	listenPort        int
@@ -201,16 +203,30 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		return nil, fmt.Errorf("resolve data-dir: %w", err)
 	}
 	torrentsDir := filepath.Join(absDataDir, "torrents")
-	if err := os.MkdirAll(torrentsDir, 0o755); err != nil {
+	if err := os.MkdirAll(torrentsDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create data directories: %w", err)
 	}
+	// A fila e o cache guardam URLs de tracker que podem ser privadas: só o
+	// dono lê, inclusive numa pasta que já existia com permissão ampla.
+	for _, dir := range []string{absDataDir, torrentsDir} {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("restrict data directories: %w", err)
+		}
+	}
+	_ = os.Chmod(filepath.Join(absDataDir, "state.json"), 0o600)
 
 	pc, err := storage.NewDefaultPieceCompletionForDir(absDataDir)
 	if err != nil {
 		return nil, fmt.Errorf("open piece completion db: %w", err)
 	}
 
-	defaultSave := resolveInitialSavePath(absDataDir, opts.DefaultSavePath)
+	volumesRoot := opts.VolumesRoot
+	if strings.TrimSpace(volumesRoot) == "" {
+		volumesRoot = "/Volumes"
+	}
+	volumesRoot = filepath.Clean(volumesRoot)
+	protected := protectedRoots(absDataDir)
+	defaultSave := resolveInitialSavePath(absDataDir, opts.DefaultSavePath, volumesRoot, protected)
 	statePath := filepath.Join(absDataDir, "state.json")
 
 	downloadLimiter := rate.NewLimiter(rate.Inf, downloadRateBurst)
@@ -229,11 +245,6 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 	if flushInterval <= 0 {
 		flushInterval = counterFlushInterval
 	}
-	volumesRoot := opts.VolumesRoot
-	if strings.TrimSpace(volumesRoot) == "" {
-		volumesRoot = "/Volumes"
-	}
-	volumesRoot = filepath.Clean(volumesRoot)
 	idleZeroThreshold := opts.IdleZeroThreshold
 	if idleZeroThreshold <= 0 {
 		idleZeroThreshold = defaultIdleZeroThreshold
@@ -250,6 +261,7 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		statePath:            statePath,
 		defaultSavePath:      defaultSave,
 		volumesRoot:          volumesRoot,
+		protectedRoots:       protected,
 		wrapStorage:          opts.WrapStorage,
 		persistListenPort:    opts.PersistListenPort && opts.ListenPort == 0,
 		listenPort:           persistedPort,
@@ -380,9 +392,9 @@ func (m *Manager) LocalPort() int {
 	return m.client.LocalPort()
 }
 
-func resolveInitialSavePath(dataDir, requested string) string {
+func resolveInitialSavePath(dataDir, requested, volumesRoot string, protected []string) string {
 	if strings.TrimSpace(requested) != "" {
-		if cleaned, err := validateAndEnsureDir(requested); err == nil {
+		if cleaned, err := validateAndEnsureDir(requested, volumesRoot, protected); err == nil {
 			return cleaned
 		}
 	}
@@ -406,10 +418,19 @@ func (m *Manager) storageFor(infoHash, savePath string) *managedStorage {
 	if m.wrapStorage != nil {
 		inner = m.wrapStorage(base)
 	}
+	volumesRoot := m.volumesRoot
 	s := &managedStorage{
 		inner:      inner,
 		infoHash:   infoHash,
 		onActivity: m.onStorageActivity,
+		// A biblioteca cria pastas e arquivos vazios ao abrir. Com o destino
+		// fora do ar, isso gravaria no disco interno sob o caminho do volume.
+		precheck: func() error {
+			if pathErr := checkSavePath(volumesRoot, savePath); pathErr != nil {
+				return errors.New(pathErr.Message)
+			}
+			return nil
+		},
 	}
 	s.onIOErr = func(_ string, readErr error) {
 		if verification := s.verification.Load(); verification != nil {
@@ -444,6 +465,7 @@ type managedStorage struct {
 	infoHash   string
 	onIOErr    func(infoHash string, err error)
 	onActivity func()
+	precheck   func() error
 
 	mu           sync.Mutex
 	torrents     []*managedTorrent
@@ -458,6 +480,11 @@ func (s *managedStorage) Close() error {
 func (s *managedStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, infoHash metainfo.Hash) (storage.TorrentImpl, error) {
 	mt := &managedTorrent{
 		openFn: func() (storage.TorrentImpl, error) {
+			if s.precheck != nil {
+				if err := s.precheck(); err != nil {
+					return storage.TorrentImpl{}, err
+				}
+			}
 			return s.inner.OpenTorrent(ctx, info, infoHash)
 		},
 		infoHash:     s.infoHash,
@@ -476,6 +503,22 @@ func (s *managedStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, i
 		Close:        mt.Close,
 		CloseWriters: mt.CloseWriters,
 	}, nil
+}
+
+// openErr devolve a falha da última tentativa de abrir o armazenamento.
+func (s *managedStorage) openErr() error {
+	s.mu.Lock()
+	list := append([]*managedTorrent(nil), s.torrents...)
+	s.mu.Unlock()
+	for _, mt := range list {
+		mt.mu.Lock()
+		err := mt.lastOpenErr
+		mt.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *managedStorage) ensureOpen() error {
@@ -1152,7 +1195,7 @@ func (m *Manager) UpdateSettings(req model.PatchSettingsRequest) (model.Settings
 	}
 	var cleanedSavePath *string
 	if req.DefaultSavePath != nil {
-		cleaned, err := validateAndEnsureDir(*req.DefaultSavePath)
+		cleaned, err := validateAndEnsureDir(*req.DefaultSavePath, m.volumesRoot, m.protectedRoots)
 		if err != nil {
 			return model.Settings{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 		}
@@ -1219,7 +1262,10 @@ func normalizeRateLimit(bytesPerSec int64) int64 {
 	return bytesPerSec
 }
 
-func validateAndEnsureDir(p string) (string, error) {
+// validateAndEnsureDir aceita uma pasta existente ou cria só a última parte
+// dela. Recusa disco desconectado e as pastas do próprio Maré, para nunca
+// criar pastas no disco interno sob o caminho de um volume ausente.
+func validateAndEnsureDir(p, volumesRoot string, protected []string) (string, error) {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
 		return "", errors.New("path cannot be empty")
@@ -1228,8 +1274,16 @@ func validateAndEnsureDir(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
-		return "", err
+	if volErr := checkVolumePath(volumesRoot, abs); volErr != nil {
+		return "", errors.New(volErr.Message)
+	}
+	if insideProtected(abs, protected) {
+		return "", errors.New(protectedPathMessage)
+	}
+	if _, statErr := os.Stat(abs); errors.Is(statErr, os.ErrNotExist) {
+		if err := os.Mkdir(abs, 0o755); err != nil {
+			return "", err
+		}
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
@@ -1291,6 +1345,13 @@ func (m *Manager) AddMagnet(uri, savePath string, paused bool) (model.Torrent, e
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
+	// Sem infohash utilizável a biblioteca entra em pânico na inclusão e
+	// derruba a conexão sem resposta.
+	v1Missing := spec.InfoHash == (metainfo.Hash{})
+	v2Zero := spec.InfoHashV2.Ok && spec.InfoHashV2.Value == (infohash_v2.T{})
+	if v2Zero || (v1Missing && !spec.InfoHashV2.Ok) {
+		return model.Torrent{}, fmt.Errorf("%w: invalid magnet URI: missing info hash", ErrBadRequest)
+	}
 	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, nil, 0, 0, false, nil, time.Now().UTC(), true, false)
 }
 
@@ -1329,9 +1390,10 @@ func (m *Manager) addSpec(
 		targetDir = m.defaultSavePath
 	}
 	volumesRoot := m.volumesRoot
+	protected := m.protectedRoots
 	m.mu.Unlock()
 
-	cleanedDir, pathErr, err := prepareTorrentSavePath(volumesRoot, targetDir, strings.TrimSpace(savePath) != "", fromRestore)
+	cleanedDir, pathErr, err := prepareTorrentSavePath(volumesRoot, protected, targetDir, strings.TrimSpace(savePath) != "", fromRestore)
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: invalid savePath: %v", ErrBadRequest, err)
 	}
@@ -1353,9 +1415,20 @@ func (m *Manager) addSpec(
 	spec.DisallowDataDownload = paused || pathErr != nil
 	spec.DisallowDataUpload = paused || pathErr != nil
 
-	t, _, err := m.client.AddTorrentSpec(spec)
+	t, isNew, err := m.client.AddTorrentSpec(spec)
 	if err != nil {
+		if len(rawTorrent) > 0 {
+			return model.Torrent{}, fmt.Errorf("%w: invalid .torrent file: %v", ErrBadRequest, err)
+		}
 		return model.Torrent{}, fmt.Errorf("add torrent spec: %w", err)
+	}
+	if isNew && !fromRestore && pathErr == nil && t.Info() != nil {
+		// Destino presente e a biblioteca recusou os caminhos do .torrent
+		// (fora da pasta, link para fora): não entra na fila.
+		if openErr := managedStor.openErr(); openErr != nil {
+			t.Drop()
+			return model.Torrent{}, fmt.Errorf("%w: os arquivos deste torrent não podem ser gravados no destino: %v", ErrBadRequest, openErr)
+		}
 	}
 
 	ih = strings.ToLower(t.InfoHash().HexString())
@@ -1871,8 +1944,11 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 	}
 	files := e.t.Files()
 	for _, u := range updates {
-		if u.Index < 0 || u.Index >= len(files) {
-			return model.Torrent{}, fmt.Errorf("%w: index %d out of range [0, %d)", ErrInvalidIndices, u.Index, len(files))
+		if u.Index == nil {
+			return model.Torrent{}, fmt.Errorf("%w: every file update needs an index", ErrInvalidIndices)
+		}
+		if *u.Index < 0 || *u.Index >= len(files) {
+			return model.Torrent{}, fmt.Errorf("%w: index %d out of range [0, %d)", ErrInvalidIndices, *u.Index, len(files))
 		}
 		if u.Priority != nil && *u.Priority != model.FilePriorityNormal && *u.Priority != model.FilePriorityHigh {
 			return model.Torrent{}, fmt.Errorf("%w: invalid file priority %q", ErrBadRequest, *u.Priority)
@@ -1891,11 +1967,12 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 		}
 	}
 	for _, u := range updates {
-		if u.Selected != nil && *u.Selected != isFileSelected(e.selectedFiles, u.Index) {
-			e.setFileSelected(files[u.Index], u.Index, *u.Selected)
+		idx := *u.Index
+		if u.Selected != nil && *u.Selected != isFileSelected(e.selectedFiles, idx) {
+			e.setFileSelected(files[idx], idx, *u.Selected)
 		}
 		if u.Priority != nil {
-			e.filePriorities[u.Index] = *u.Priority
+			e.filePriorities[idx] = *u.Priority
 		}
 	}
 	e.syncSelectedProgress(files)
@@ -2204,6 +2281,15 @@ func buildTorrentModelWithStats(e *entry, stats torrent.TorrentStats) model.Torr
 	}
 }
 
+// writePrivateFile grava com 0600. Apaga antes um temporário que tenha sobrado,
+// porque WriteFile mantém a permissão de um arquivo que já existe.
+func writePrivateFile(path string, data []byte) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
 func (m *Manager) torrentCachePath(infoHash string) string {
 	return filepath.Join(m.torrentsDir, infoHash+".torrent")
 }
@@ -2211,7 +2297,7 @@ func (m *Manager) torrentCachePath(infoHash string) string {
 func (m *Manager) writeTorrentCache(infoHash string, data []byte) error {
 	p := m.torrentCachePath(infoHash)
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := writePrivateFile(tmp, data); err != nil {
 		return err
 	}
 	return os.Rename(tmp, p)
@@ -2416,7 +2502,7 @@ func (m *Manager) saveStateLocked() error {
 		return err
 	}
 	tmp := m.statePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if err := writePrivateFile(tmp, raw); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, m.statePath); err != nil {
@@ -2555,7 +2641,7 @@ func (m *Manager) handleStorageError(source *managedStorage, storageErr error) {
 	m.syncCompletionWatchersLocked()
 }
 
-func prepareTorrentSavePath(volumesRoot, targetDir string, customPath, fromRestore bool) (string, *model.TorrentError, error) {
+func prepareTorrentSavePath(volumesRoot string, protected []string, targetDir string, customPath, fromRestore bool) (string, *model.TorrentError, error) {
 	trimmed := strings.TrimSpace(targetDir)
 	if trimmed == "" {
 		return "", nil, errors.New("path cannot be empty")
@@ -2567,6 +2653,9 @@ func prepareTorrentSavePath(volumesRoot, targetDir string, customPath, fromResto
 	cleaned := filepath.Clean(abs)
 	if fromRestore {
 		return cleaned, checkSavePath(volumesRoot, cleaned), nil
+	}
+	if insideProtected(cleaned, protected) {
+		return "", nil, errors.New(protectedPathMessage)
 	}
 	if volErr := checkVolumePath(volumesRoot, cleaned); volErr != nil {
 		return cleaned, volErr, nil
@@ -2593,7 +2682,7 @@ func prepareTorrentSavePath(volumesRoot, targetDir string, customPath, fromResto
 		}, nil
 	}
 	if pErr == nil && pInfo.IsDir() {
-		if mkErr := os.MkdirAll(cleaned, 0o755); mkErr != nil {
+		if mkErr := os.Mkdir(cleaned, 0o755); mkErr != nil {
 			return cleaned, &model.TorrentError{
 				Code:    model.TorrentErrorOther,
 				Message: fmt.Sprintf("Não foi possível criar a pasta de destino: %v", mkErr),

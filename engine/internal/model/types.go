@@ -173,10 +173,13 @@ type AddMagnetRequest struct {
 
 // FileSelectionUpdate specifies selection state and/or priority for one file index.
 type FileSelectionUpdate struct {
-	Index    int           `json:"index"`
+	Index    *int          `json:"index"`
 	Selected *bool         `json:"selected,omitempty"`
 	Priority *FilePriority `json:"priority,omitempty"`
 }
+
+// FileIndex returns a pointer for FileSelectionUpdate.Index.
+func FileIndex(i int) *int { return &i }
 
 // UpdateFilesRequest is the body for PUT /api/v1/torrents/{infoHash}/files.
 type UpdateFilesRequest struct {
@@ -200,19 +203,19 @@ type ErrorResponse struct {
 
 // PersistedTorrent holds durable queue state saved in <data-dir>/state.json.
 type PersistedTorrent struct {
-	InfoHash       string       `json:"infoHash"`
-	Name           string       `json:"name"`
-	MagnetURI      string       `json:"magnetUri,omitempty"`
-	HasTorrentFile bool         `json:"hasTorrentFile"`
-	SavePath       string       `json:"savePath"`
-	Paused         bool         `json:"paused"`
+	InfoHash       string               `json:"infoHash"`
+	Name           string               `json:"name"`
+	MagnetURI      string               `json:"magnetUri,omitempty"`
+	HasTorrentFile bool                 `json:"hasTorrentFile"`
+	SavePath       string               `json:"savePath"`
+	Paused         bool                 `json:"paused"`
 	AddedAt        time.Time            `json:"addedAt"`
 	SelectedFiles  map[int]bool         `json:"selectedFiles,omitempty"`
 	FilePriorities map[int]FilePriority `json:"filePriorities,omitempty"`
 	ReceivedBytes  int64                `json:"receivedBytes,omitempty"`
-	SentBytes      int64        `json:"sentBytes,omitempty"`
-	Returned       bool         `json:"returned,omitempty"`
-	ReturnedAt     *time.Time   `json:"returnedAt,omitempty"`
+	SentBytes      int64                `json:"sentBytes,omitempty"`
+	Returned       bool                 `json:"returned,omitempty"`
+	ReturnedAt     *time.Time           `json:"returnedAt,omitempty"`
 }
 
 // PersistedState is the root JSON schema for <data-dir>/state.json.

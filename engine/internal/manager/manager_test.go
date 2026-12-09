@@ -814,7 +814,7 @@ func TestReturnedAtRatioOnePersistsAndEmitsOnce(t *testing.T) {
 		t.Fatalf("AddTorrentBytes: %v", err)
 	}
 	// Deselect part-b initially so ratio reaches 1.0 after seeding only part-a (16 KiB).
-	if _, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 1, Selected: boolPtr(false)}}); err != nil {
+	if _, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: model.FileIndex(1), Selected: boolPtr(false)}}); err != nil {
 		t.Fatalf("UpdateFiles: %v", err)
 	}
 
@@ -885,7 +885,7 @@ func TestReturnedAtRatioOnePersistsAndEmitsOnce(t *testing.T) {
 	}
 
 	// Re-select part-b (ratio drops below 1.0): returned must remain true and never re-emit.
-	updated, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 1, Selected: boolPtr(true)}})
+	updated, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: model.FileIndex(1), Selected: boolPtr(true)}})
 	if err != nil {
 		t.Fatalf("reselect part-b: %v", err)
 	}
@@ -1231,8 +1231,8 @@ func TestFilePriorityPersistsAndUnselectedNeverDownloads(t *testing.T) {
 
 	// Update file 0 priority only (without selected), and file 1 selected=false with priority=high.
 	updated, err := mgr1.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{
-		{Index: 0, Priority: prioPtr(model.FilePriorityHigh)},
-		{Index: 1, Selected: boolPtr(false), Priority: prioPtr(model.FilePriorityHigh)},
+		{Index: model.FileIndex(0), Priority: prioPtr(model.FilePriorityHigh)},
+		{Index: model.FileIndex(1), Selected: boolPtr(false), Priority: prioPtr(model.FilePriorityHigh)},
 	})
 	if err != nil {
 		mgr1.Close()

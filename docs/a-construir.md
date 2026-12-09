@@ -49,6 +49,8 @@ Decisão de 07/12 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app
 - Marca visual no ícone do Debug. O PR 5 traz o `Mare.icon`, o mesmo nos dois apps; falta uma variante discreta para o Debug no Dock e no Seletor de Aplicativos.
 - Com a janela fechada, o stream SSE `lifecycle` fica aberto após a resposta da última pausa, ou com um torrent com metadados e zero bytes selecionados que o motor informa como `downloading`. Reavaliar o trabalho pendente ao aplicar a resposta e se seleção vazia merece outro status. Hoje o custo é um socket parado, sem envios periódicos (COR-13 e COR-14).
 - A fila SSE acumula transições enquanto o cliente não lê. Na COR-13, 4.096 ficaram pendentes e chegaram em ordem quando a leitura voltou. Definir um teto por cliente quando houver outro consumidor além do app.
+- Corpo JSON da API: rejeitar sobra depois do primeiro valor e campo desconhecido. Hoje o limite de 1 MiB protege a leitura e o resto é ignorado (revisão da API local, 09/12).
+- `infoHash` nas rotas: responder formato inválido com 400 em vez de 404. Hoje o mapa impede que um valor fora do formato alcance uma entrada (revisão da API local, 09/12).
 - Nas medições da COR-14, a janela do Debug reapareceu sozinha na `main` e na branch, sem passar pelo gancho de reabertura. Causa indeterminada. Investigar se ocorrer em uso real.
 
 ## Só o Gui

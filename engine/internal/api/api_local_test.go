@@ -1,0 +1,315 @@
+package api_test
+
+import (
+	"bytes"
+	"crypto/sha1"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
+
+	"correnteza/engine/internal/api"
+	"correnteza/engine/internal/manager"
+	"correnteza/engine/internal/model"
+)
+
+type localFixture struct {
+	mgr     *manager.Manager
+	ts      *httptest.Server
+	dataDir string
+	volRoot string
+}
+
+func newLocalFixture(t *testing.T, dataDir string) *localFixture {
+	t.Helper()
+	logger := log.New(io.Discard, "", 0)
+	volRoot := t.TempDir()
+	mgr, err := manager.NewWithOptions(dataDir, manager.Options{DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(api.NewHandler(mgr, testToken, logger))
+	t.Cleanup(func() {
+		ts.Close()
+		_ = mgr.Close()
+	})
+	return &localFixture{mgr: mgr, ts: ts, dataDir: dataDir, volRoot: volRoot}
+}
+
+func (f *localFixture) do(t *testing.T, method, path, body string) (int, []byte) {
+	t.Helper()
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	resp := authedRequest(t, method, f.ts.URL+path, r, "application/json")
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
+
+func (f *localFixture) upload(t *testing.T, raw []byte, savePath string) (int, model.Torrent) {
+	t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("file", "x.torrent")
+	_, _ = fw.Write(raw)
+	if savePath != "" {
+		_ = mw.WriteField("savePath", savePath)
+	}
+	_ = mw.WriteField("paused", "true")
+	_ = mw.Close()
+	resp := authedRequest(t, http.MethodPost, f.ts.URL+"/api/v1/torrents/file", &body, mw.FormDataContentType())
+	defer resp.Body.Close()
+	var added model.Torrent
+	_ = json.NewDecoder(resp.Body).Decode(&added)
+	return resp.StatusCode, added
+}
+
+// multiFile monta um .torrent de várias partes com os tamanhos dados.
+func multiFile(t *testing.T, name string, files map[string]int) []byte {
+	t.Helper()
+	const pieceLen = 16384
+	info := metainfo.Info{Name: name, PieceLength: pieceLen}
+	var total int64
+	for p, n := range files {
+		info.Files = append(info.Files, metainfo.FileInfo{Path: []string{p}, Length: int64(n)})
+		total += int64(n)
+	}
+	pieces := max(1, int((total+pieceLen-1)/pieceLen))
+	info.Pieces = make([]byte, pieces*sha1.Size)
+	infoBytes, err := bencode.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := (&metainfo.MetaInfo{InfoBytes: infoBytes}).Write(&buf); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func mode(t *testing.T, p string) fs.FileMode {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+// Item 9: estado, cache e pasta de dados ficam só para o dono, inclusive
+// quando a pasta e o state.json já existiam com permissão ampla.
+func TestDataDirAndStateArePrivate(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "Mare")
+	if err := os.MkdirAll(filepath.Join(dataDir, "torrents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "state.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newLocalFixture(t, dataDir)
+	if got := mode(t, filepath.Join(dataDir, "state.json")); got != 0o600 {
+		t.Fatalf("state.json antigo devia virar 0600, veio %v", got)
+	}
+	status, added := f.upload(t, multiFile(t, "Priv", map[string]int{"a.bin": 1024}), "")
+	if status != http.StatusCreated {
+		t.Fatalf("upload: %d", status)
+	}
+	if err := f.mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]fs.FileMode{
+		dataDir:                              0o700,
+		filepath.Join(dataDir, "torrents"):   0o700,
+		filepath.Join(dataDir, "state.json"): 0o600,
+		filepath.Join(dataDir, "torrents", added.InfoHash+".torrent"): 0o600,
+	} {
+		if got := mode(t, p); got != want {
+			t.Fatalf("%s: esperava %v, veio %v", p, want, got)
+		}
+	}
+}
+
+// Item 4: com o volume desconectado, o PATCH recusa e nada é criado sob
+// o caminho do volume; o PATCH também não cria vários pais de uma vez.
+func TestPatchSavePathNeverCreatesOfflineVolume(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	offline := filepath.Join(f.volRoot, "ExtDisk", "Torrents")
+	status, _ := f.do(t, http.MethodPatch, "/api/v1/settings", `{"defaultSavePath":`+jsonString(offline)+`}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("esperava 400 com volume desconectado, veio %d", status)
+	}
+	if _, err := os.Stat(filepath.Join(f.volRoot, "ExtDisk")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("o motor criou pasta sob o volume ausente: %v", err)
+	}
+
+	deep := filepath.Join(t.TempDir(), "a", "b", "c")
+	status, _ = f.do(t, http.MethodPatch, "/api/v1/settings", `{"defaultSavePath":`+jsonString(deep)+`}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("esperava 400 com vários pais ausentes, veio %d", status)
+	}
+	if _, err := os.Stat(filepath.Dir(filepath.Dir(deep))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("o motor criou pais faltantes: %v", err)
+	}
+
+	last := filepath.Join(t.TempDir(), "Nova")
+	status, _ = f.do(t, http.MethodPatch, "/api/v1/settings", `{"defaultSavePath":`+jsonString(last)+`}`)
+	if status != http.StatusOK {
+		t.Fatalf("criar só a última pasta devia passar, veio %d", status)
+	}
+}
+
+// Item 4: incluir um torrent com destino num volume desconectado não cria
+// pastas nem arquivos vazios no disco interno.
+func TestAddOnOfflineVolumeWritesNothing(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	offline := filepath.Join(f.volRoot, "ExtDisk", "Torrents")
+	raw := multiFile(t, "Vazio", map[string]int{"zero.txt": 0, "a.bin": 1024})
+	status, added := f.upload(t, raw, offline)
+	if status != http.StatusCreated || added.Error == nil || added.Error.Code != model.TorrentErrorVolumeOffline {
+		t.Fatalf("esperava 201 com volume_offline, veio %d %+v", status, added.Error)
+	}
+	if _, err := os.Stat(filepath.Join(f.volRoot, "ExtDisk")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("o motor criou arquivos sob o volume ausente: %v", err)
+	}
+}
+
+// Item 4: a pasta de dados do Maré não serve de destino.
+func TestInternalFoldersRejectedAsDestination(t *testing.T) {
+	dataDir := t.TempDir()
+	f := newLocalFixture(t, dataDir)
+	inside := filepath.Join(dataDir, "torrents")
+	status, _ := f.do(t, http.MethodPatch, "/api/v1/settings", `{"defaultSavePath":`+jsonString(inside)+`}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("PATCH dentro da pasta de dados: esperava 400, veio %d", status)
+	}
+	status, _ = f.upload(t, multiFile(t, "Dentro", map[string]int{"a.bin": 1024}), strings.ToUpper(dataDir))
+	if status != http.StatusBadRequest {
+		t.Fatalf("upload na pasta de dados: esperava 400, veio %d", status)
+	}
+}
+
+// Item 7: atualização sem índice não mexe no arquivo zero.
+func TestUpdateFilesRequiresIndex(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	status, added := f.upload(t, multiFile(t, "Idx", map[string]int{"a.bin": 1024, "b.bin": 1024}), "")
+	if status != http.StatusCreated {
+		t.Fatalf("upload: %d", status)
+	}
+	for _, body := range []string{`{"files":[{"selected":false}]}`, `{"files":[{"index":null,"priority":"high"}]}`} {
+		status, _ := f.do(t, http.MethodPut, "/api/v1/torrents/"+added.InfoHash+"/files", body)
+		if status != http.StatusBadRequest {
+			t.Fatalf("%s: esperava 400, veio %d", body, status)
+		}
+	}
+	got, err := f.mgr.GetTorrent(added.InfoHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range got.Files {
+		if !file.Selected || file.Priority != model.FilePriorityNormal {
+			t.Fatalf("arquivo %d mudou: %+v", file.Index, file)
+		}
+	}
+}
+
+// Itens 6 e 8: magnet sem infohash utilizável devolve 400 em vez de derrubar
+// a conexão.
+func TestInvalidMagnetsReturn400(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, uri := range []string{
+		"magnet:?",
+		"magnet:?dn=x",
+		"magnet:?tr=http://x",
+		"magnet:?xt=urn:btih:0000000000000000000000000000000000000000",
+		"magnet:?xt=urn:btmh:12200000000000000000000000000000000000000000000000000000000000000000",
+	} {
+		req, _ := http.NewRequest(http.MethodPost, f.ts.URL+"/api/v1/torrents/magnet", strings.NewReader(`{"uri":`+jsonString(uri)+`}`))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s: conexão caiu: %v", uri, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: esperava 400, veio %d", uri, resp.StatusCode)
+		}
+	}
+}
+
+// Item 5: com o destino presente, um .torrent que a biblioteca recusa gravar
+// (link para fora do destino) não entra na fila.
+func TestUploadRefusedByStorageReturns400(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	save := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(save, "Fora")); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := f.upload(t, multiFile(t, "Fora", map[string]int{"a.bin": 1024}), save)
+	if status != http.StatusBadRequest {
+		t.Fatalf("esperava 400, veio %d", status)
+	}
+	if list := f.mgr.ListTorrents(); len(list) != 0 {
+		t.Fatalf("a fila devia continuar vazia: %+v", list)
+	}
+}
+
+// Item 2: pedido com Origin ou com Host fora do local é recusado mesmo com o
+// token certo.
+func TestRejectsBrowserOriginAndForeignHost(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	cases := []func(*http.Request){
+		func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
+		func(r *http.Request) { r.Host = "evil.example" },
+		func(r *http.Request) { r.Host = "evil.example:1234" },
+	}
+	for i, mutate := range cases {
+		req, _ := http.NewRequest(http.MethodGet, f.ts.URL+"/api/v1/health", nil)
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		mutate(req)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("caso %d: esperava 403, veio %d", i, resp.StatusCode)
+		}
+	}
+	for _, host := range []string{"localhost", "127.0.0.1"} {
+		req, _ := http.NewRequest(http.MethodGet, f.ts.URL+"/api/v1/health", nil)
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		req.Host = host + ":" + strings.Split(f.ts.Listener.Addr().String(), ":")[1]
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: esperava 200, veio %d", host, resp.StatusCode)
+		}
+	}
+}
+
+func jsonString(s string) string {
+	raw, _ := json.Marshal(s)
+	return string(raw)
+}
