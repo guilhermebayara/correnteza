@@ -379,3 +379,32 @@ func TestRemoveWithFilesNamelessSingleFile(t *testing.T) {
 	}
 	mustBeGone(t, filepath.Join(save, added.InfoHash))
 }
+
+// Destino que virou link para um disco que saiu: recusa como disco
+// desconectado e o torrent fica na lista, em vez de parecer pasta apagada.
+func TestRemoveWithFilesDanglingLinkDestinationRefuses(t *testing.T) {
+	mgr := newRemoveManager(t)
+	root := t.TempDir()
+	save := filepath.Join(root, "Torrents")
+	if err := os.MkdirAll(save, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	added, err := mgr.AddTorrentBytes(buildTestTorrent(t, "link.bin", "", bytes.Repeat([]byte("k"), 16384)), save, true)
+	if err != nil {
+		t.Fatalf("AddTorrentBytes: %v", err)
+	}
+	if err := os.Remove(save); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "Volumes", "Externo", "Torrents"), save); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = mgr.Remove(added.InfoHash, true)
+	if !errors.Is(err, manager.ErrFilesUnreachable) {
+		t.Fatalf("esperava ErrFilesUnreachable, veio %v", err)
+	}
+	if _, err := mgr.GetTorrent(added.InfoHash); err != nil {
+		t.Fatalf("o torrent devia continuar na lista: %v", err)
+	}
+}

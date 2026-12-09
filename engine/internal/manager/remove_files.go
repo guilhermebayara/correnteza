@@ -28,9 +28,13 @@ var (
 func filesReachable(volumesRoot, savePath string) *model.TorrentError {
 	pathErr := checkSavePath(volumesRoot, savePath)
 	if pathErr != nil && pathErr.Code == model.TorrentErrorMissingFolder {
-		// O disco pode ter caído entre as duas consultas; confere de novo.
+		// O disco pode ter caído entre as duas consultas; confere de novo. Um
+		// link quebrado no caminho costuma ser um link para um disco que saiu,
+		// e não uma pasta apagada.
 		if volErr := checkVolumePath(volumesRoot, savePath); volErr != nil {
 			pathErr = volErr
+		} else if danglingLinkIn(savePath) {
+			pathErr = &model.TorrentError{Code: model.TorrentErrorVolumeOffline}
 		} else {
 			return nil
 		}
@@ -51,6 +55,26 @@ func filesReachable(volumesRoot, savePath string) *model.TorrentError {
 		Code:    pathErr.Code,
 		Message: "Não foi possível ler a pasta dos arquivos. Confira o acesso à pasta para apagar com os arquivos, ou tire só da lista.",
 	}
+}
+
+// danglingLinkIn diz se algum componente existente do caminho é um link cujo
+// alvo não existe.
+func danglingLinkIn(p string) bool {
+	p = filepath.Clean(p)
+	cur := string(filepath.Separator)
+	for _, part := range strings.Split(strings.TrimPrefix(p, cur), string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return false
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if _, err := os.Stat(cur); errors.Is(err, os.ErrNotExist) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func probeReadable(savePath string) *model.TorrentError {
@@ -87,13 +111,14 @@ type dataFile struct {
 // (storage.NewFileOpts com o TorrentDirMaker padrão): a pasta base é o
 // destino, o nome entra como primeira parte quando existe, e o arquivo único
 // sem nome usável recebe o infohash.
-func (tf torrentFiles) files() []dataFile {
+func (tf torrentFiles) files() ([]dataFile, error) {
 	if tf.info == nil {
-		return nil
+		return nil, nil
 	}
 	dir := filepath.Clean(tf.savePath)
 	var out []dataFile
-	for _, fi := range tf.info.UpvertedFiles() {
+	infos := tf.info.UpvertedFiles()
+	for _, fi := range infos {
 		var parts []string
 		if tf.info.BestName() != metainfo.NoName {
 			parts = append(parts, tf.info.BestName())
@@ -103,11 +128,59 @@ func (tf torrentFiles) files() []dataFile {
 			p = filepath.Join(dir, tf.infoHash)
 		}
 		if !isInside(dir, p) {
-			continue
+			return nil, fmt.Errorf("o caminho %q sai da pasta de destino", p)
 		}
 		out = append(out, dataFile{path: p, length: fi.Length})
 	}
-	return out
+	if err := checkPathClaims(dir, out, infos); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// checkPathClaims repete checkTorrentFilePaths do storage (file-paths.go):
+// dois arquivos no mesmo caminho, um arquivo no .part de outro ou no lugar de
+// uma pasta que outro precisa fazem o storage recusar a árvore inteira. Uma
+// árvore recusada nunca foi gravada pelo Maré, então nada dela é apagado.
+func checkPathClaims(dir string, files []dataFile, infos []metainfo.FileInfo) error {
+	type claim struct {
+		index int
+		isDir bool
+	}
+	claims := map[string]claim{}
+	padding := func(i int) bool { return strings.ContainsRune(infos[i].Attr, 'p') }
+	add := func(rel string, i int, isDir bool) error {
+		prev, ok := claims[rel]
+		if !ok {
+			claims[rel] = claim{i, isDir}
+			return nil
+		}
+		if isDir && prev.isDir {
+			return nil
+		}
+		if !isDir && !prev.isDir && padding(i) && padding(prev.index) && infos[i].Length == infos[prev.index].Length {
+			return nil
+		}
+		return fmt.Errorf("o caminho %q de um arquivo do torrent coincide com o de outro", rel)
+	}
+	for i, f := range files {
+		rel, err := filepath.Rel(dir, f.path)
+		if err != nil || rel == "." {
+			return fmt.Errorf("caminho inválido no torrent: %q", f.path)
+		}
+		if err := add(rel, i, false); err != nil {
+			return err
+		}
+		if err := add(rel+".part", i, false); err != nil {
+			return err
+		}
+		for d := filepath.Dir(rel); d != "."; d = filepath.Dir(d) {
+			if err := add(d, i, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func isInside(base, target string) bool {
@@ -169,11 +242,16 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 
 	claimed := map[fileID]bool{}
 	for _, o := range others {
-		for _, f := range o.files() {
+		files, _ := o.files()
+		for _, f := range files {
 			for _, p := range []string{f.path, f.path + ".part"} {
-				if fi, err := os.Lstat(p); err == nil {
-					if id, ok := identity(fi); ok {
-						claimed[id] = true
+				// Guarda o próprio caminho e, se for link, o alvo que o
+				// storage do outro item usa.
+				for _, stat := range []func(string) (os.FileInfo, error){os.Lstat, os.Stat} {
+					if fi, err := stat(p); err == nil {
+						if id, ok := identity(fi); ok {
+							claimed[id] = true
+						}
 					}
 				}
 			}
@@ -188,8 +266,15 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 		logger.Printf("warning: %v", err)
 	}
 
+	files, err := target.files()
+	if err != nil {
+		res.firstErr = fmt.Errorf("nada foi apagado porque o motor nunca gravou este torrent: %v", err)
+		res.kept = 1
+		logger.Printf("warning: %v", res.firstErr)
+		return res
+	}
 	dirs := map[string]bool{}
-	for _, f := range target.files() {
+	for _, f := range files {
 		if link := linkBetween(base, f.path); link != "" {
 			fail(fmt.Errorf("%s passa por um link e não foi apagado", link))
 			continue
@@ -238,7 +323,7 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 		return strings.Count(b, string(filepath.Separator)) - strings.Count(a, string(filepath.Separator))
 	})
 	for _, d := range ordered {
-		removeEmptyDir(d)
+		removeEmptyDir(d, claimed)
 	}
 	return res
 }
@@ -265,8 +350,9 @@ func linkBetween(base, path string) string {
 }
 
 // removeEmptyDir tira a pasta só se ela estiver vazia ou guardar apenas o
-// .DS_Store que o Finder cria ao abrir a pasta.
-func removeEmptyDir(dir string) {
+// .DS_Store que o Finder cria ao abrir a pasta, e só quando esse .DS_Store é
+// um arquivo comum que nenhum outro item da fila usa.
+func removeEmptyDir(dir string, claimed map[fileID]bool) {
 	fi, err := os.Lstat(dir)
 	if err != nil || !fi.IsDir() {
 		return
@@ -276,7 +362,17 @@ func removeEmptyDir(dir string) {
 		return
 	}
 	if len(names) == 1 && names[0] == ".DS_Store" {
-		_ = removeFile(filepath.Join(dir, ".DS_Store"))
+		ds := filepath.Join(dir, ".DS_Store")
+		fi, err := os.Lstat(ds)
+		if err != nil || !fi.Mode().IsRegular() {
+			return
+		}
+		if id, ok := identity(fi); ok && claimed[id] {
+			return
+		}
+		if err := removeFile(ds); err != nil {
+			return
+		}
 	} else if len(names) > 0 {
 		return
 	}
