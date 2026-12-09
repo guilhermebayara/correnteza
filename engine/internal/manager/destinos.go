@@ -1,12 +1,14 @@
 package manager
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 
-	"github.com/anacrolix/torrent/metainfo"
+	"correnteza/engine/internal/model"
 )
 
 const protectedPathMessage = "Essa pasta é do próprio Maré. Escolha outra pasta para os downloads."
@@ -30,87 +32,205 @@ func protectedRoots(dataDir string) []string {
 	return roots
 }
 
-// insideProtected diz se p é uma das pastas protegidas ou fica dentro de uma.
-// Compara o caminho real, seguindo links, sem diferenciar maiúsculas, como o
-// APFS padrão.
-func insideProtected(p string, roots []string) bool {
-	target := strings.ToLower(realPath(p))
-	for _, root := range roots {
-		r := strings.ToLower(realPath(root))
-		if target == r || strings.HasPrefix(target, r+string(filepath.Separator)) {
-			return true
+// errProtectedPath é a recusa de gravar dentro de uma pasta do próprio Maré.
+var errProtectedPath = errors.New(protectedPathMessage)
+
+// destinationError é a falha de abertura causada pelo destino (disco fora do
+// ar, pasta ausente, erro de leitura ou escrita no disco). A inclusão fica na
+// fila com o erro, para retomar quando o destino voltar.
+type destinationError struct {
+	te *model.TorrentError
+}
+
+func (e *destinationError) Error() string { return e.te.Message }
+
+// retryableOpenError diz, pela causa da falha de abertura, se a inclusão fica
+// na fila com erro (devolve o erro a mostrar) ou se é recusada (nil). A
+// decisão não depende de uma nova consulta ao disco, que pode encontrar outra
+// situação que a da falha; a consulta só escolhe o texto do erro de disco.
+func retryableOpenError(volumesRoot, savePath string, err error) *model.TorrentError {
+	var dest *destinationError
+	if errors.As(err, &dest) {
+		return dest.te
+	}
+	if errors.Is(err, errProtectedPath) {
+		return nil
+	}
+	var pathErr *os.PathError
+	var linkErr *os.LinkError
+	var errno syscall.Errno
+	if errors.As(err, &pathErr) || errors.As(err, &linkErr) || errors.As(err, &errno) {
+		return classifyStorageError(volumesRoot, savePath, err)
+	}
+	return nil
+}
+
+// resolvePath segue os links de cada parte do caminho que existe, inclusive
+// um link quebrado (pelo alvo escrito nele), e junta o resto como está.
+func resolvePath(p string) string {
+	p = filepath.Clean(p)
+	if !filepath.IsAbs(p) {
+		return p
+	}
+	sep := string(filepath.Separator)
+	parts := strings.Split(strings.TrimPrefix(p, sep), sep)
+	resolved := sep
+	hops := 0
+	for i := 0; i < len(parts); i++ {
+		if parts[i] == "" {
+			continue
+		}
+		next := filepath.Join(resolved, parts[i])
+		fi, err := os.Lstat(next)
+		if err != nil {
+			return filepath.Join(append([]string{next}, parts[i+1:]...)...)
+		}
+		if fi.Mode()&os.ModeSymlink == 0 || hops >= 40 {
+			resolved = next
+			continue
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			resolved = next
+			continue
+		}
+		hops++
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(resolved, target)
+		}
+		rest := append([]string{}, parts[i+1:]...)
+		parts = append(strings.Split(strings.TrimPrefix(filepath.Clean(target), sep), sep), rest...)
+		resolved = sep
+		i = -1
+	}
+	return resolved
+}
+
+// pathGuard reconhece as pastas pela identidade (dispositivo e inode), e não
+// pelo texto: grafias diferentes da mesma pasta (maiúsculas, firmlink do APFS,
+// link) contam como a mesma. Guarda as consultas ao disco de uma conferência.
+type pathGuard struct {
+	volumesRoot   string
+	rootInfo      os.FileInfo
+	systemVolumes bool
+	protected     []os.FileInfo
+	stats         map[string]os.FileInfo
+}
+
+func newPathGuard(volumesRoot string, protected []string) *pathGuard {
+	g := &pathGuard{volumesRoot: filepath.Clean(volumesRoot), stats: map[string]os.FileInfo{}}
+	g.rootInfo = g.stat(g.volumesRoot)
+	if sys := g.stat("/Volumes"); sys != nil && g.rootInfo != nil && os.SameFile(sys, g.rootInfo) {
+		g.systemVolumes = true
+	}
+	for _, r := range protected {
+		if fi := g.stat(r); fi != nil {
+			g.protected = append(g.protected, fi)
+		}
+	}
+	return g
+}
+
+func (g *pathGuard) stat(p string) os.FileInfo {
+	if fi, ok := g.stats[p]; ok {
+		return fi
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		fi = nil
+	}
+	g.stats[p] = fi
+	return fi
+}
+
+// candidates são o caminho escrito e o caminho com os links resolvidos.
+func candidates(p string) []string {
+	clean := filepath.Clean(p)
+	if r := resolvePath(clean); r != clean {
+		return []string{clean, r}
+	}
+	return []string{clean}
+}
+
+// insideProtected diz se p é uma pasta protegida ou fica dentro de uma.
+func (g *pathGuard) insideProtected(p string) bool {
+	for _, c := range candidates(p) {
+		for a := c; ; a = filepath.Dir(a) {
+			if fi := g.stat(a); fi != nil {
+				for _, r := range g.protected {
+					if os.SameFile(fi, r) {
+						return true
+					}
+				}
+			}
+			if a == filepath.Dir(a) {
+				break
+			}
 		}
 	}
 	return false
 }
 
-// realPath resolve os links da parte do caminho que já existe e junta o resto.
-func realPath(p string) string {
-	p = filepath.Clean(p)
-	var rest []string
-	for cur := p; ; cur = filepath.Dir(cur) {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
-			for i := len(rest) - 1; i >= 0; i-- {
-				real = filepath.Join(real, rest[i])
-			}
-			return real
-		}
-		if cur == filepath.Dir(cur) {
-			return p
-		}
-		rest = append(rest, filepath.Base(cur))
-	}
-}
-
-// volumeNameUnder devolve o nome do volume quando p fica dentro de root,
-// comparando sem diferenciar maiúsculas, ou vazio.
-func volumeNameUnder(root, p string) string {
-	lowRoot := strings.ToLower(filepath.Clean(root))
-	lowPath := strings.ToLower(filepath.Clean(p))
-	prefix := lowRoot + string(filepath.Separator)
-	if lowRoot == string(filepath.Separator) || !strings.HasPrefix(lowPath, prefix) {
+// volumeName devolve o nome do volume em que p cai: a parte do caminho cuja
+// pasta de cima é a raiz dos volumes.
+func (g *pathGuard) volumeName(p string) string {
+	if g.rootInfo == nil {
 		return ""
 	}
-	rest := filepath.Clean(p)[len(prefix):]
-	if idx := strings.IndexRune(rest, filepath.Separator); idx >= 0 {
-		rest = rest[:idx]
+	for _, c := range candidates(p) {
+		for a := c; a != filepath.Dir(a); a = filepath.Dir(a) {
+			if fi := g.stat(filepath.Dir(a)); fi != nil && os.SameFile(fi, g.rootInfo) {
+				return filepath.Base(a)
+			}
+		}
 	}
-	return rest
+	return ""
+}
+
+// checkVolume confere se o volume em que p cai está montado.
+func (g *pathGuard) checkVolume(p string) *model.TorrentError {
+	volName := g.volumeName(p)
+	if volName == "" {
+		return nil
+	}
+	volPath := filepath.Join(g.volumesRoot, volName)
+	info, statErr := os.Stat(volPath)
+	if statErr == nil && g.systemVolumes && info.IsDir() && !isMountPoint(g.rootInfo, info) {
+		statErr = os.ErrNotExist
+	}
+	if errors.Is(statErr, os.ErrNotExist) {
+		return &model.TorrentError{
+			Code:    model.TorrentErrorVolumeOffline,
+			Message: "O disco externo configurado para este torrent está desconectado.",
+		}
+	}
+	if statErr != nil {
+		return &model.TorrentError{
+			Code:    model.TorrentErrorOther,
+			Message: fmt.Sprintf("Não foi possível acessar o disco de destino: %v", statErr),
+		}
+	}
+	if !info.IsDir() {
+		return &model.TorrentError{
+			Code:    model.TorrentErrorOther,
+			Message: "O caminho do disco de destino não é um diretório.",
+		}
+	}
+	return nil
+}
+
+// insideProtected é a conferência avulsa de um caminho.
+func insideProtected(p string, roots []string) bool {
+	return newPathGuard("", roots).insideProtected(p)
 }
 
 // isMountPoint diz se a pasta do volume está em outro dispositivo que a raiz
 // dos volumes, ou seja, se há um disco montado ali.
-func isMountPoint(root string, vol os.FileInfo) bool {
-	rootInfo, err := os.Stat(root)
-	if err != nil {
-		return true
-	}
+func isMountPoint(rootInfo, vol os.FileInfo) bool {
 	a, okA := vol.Sys().(*syscall.Stat_t)
 	b, okB := rootInfo.Sys().(*syscall.Stat_t)
 	if !okA || !okB {
 		return true
 	}
 	return uint64(a.Dev) != uint64(b.Dev)
-}
-
-// storageFilePaths repete a regra de caminho do storage de arquivos da
-// anacrolix (storage.NewFileOpts com o TorrentDirMaker padrão).
-func storageFilePaths(savePath string, info *metainfo.Info, infoHash string) []string {
-	if info == nil {
-		return nil
-	}
-	dir := filepath.Clean(savePath)
-	var out []string
-	for _, fi := range info.UpvertedFiles() {
-		var parts []string
-		if info.BestName() != metainfo.NoName {
-			parts = append(parts, info.BestName())
-		}
-		p := filepath.Join(dir, filepath.Join(append(parts, fi.BestPath()...)...))
-		if filepath.Clean(p) == dir && !info.IsDir() {
-			p = filepath.Join(dir, infoHash)
-		}
-		out = append(out, p)
-	}
-	return out
 }

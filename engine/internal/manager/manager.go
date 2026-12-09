@@ -213,7 +213,11 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 			return nil, fmt.Errorf("restrict data directories: %w", err)
 		}
 	}
-	_ = os.Chmod(filepath.Join(absDataDir, "state.json"), 0o600)
+	// A pasta já fica só do dono; uma falha aqui não impede abrir a fila, mas
+	// fica no log para não passar calada.
+	if err := os.Chmod(filepath.Join(absDataDir, "state.json"), 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logger.Printf("warning: não deu para restringir o state.json: %v", err)
+	}
 
 	pc, err := storage.NewDefaultPieceCompletionForDir(absDataDir)
 	if err != nil {
@@ -430,11 +434,19 @@ func (m *Manager) storageFor(infoHash, savePath string) *managedStorage {
 		// dentro de uma pasta do próprio Maré (destino acima dela).
 		precheck: func(info *metainfo.Info) error {
 			if pathErr := checkSavePath(volumesRoot, savePath); pathErr != nil {
-				return errors.New(pathErr.Message)
+				return &destinationError{te: pathErr}
 			}
+			// Cada arquivo e o parcial dele, que o storage abre para escrita,
+			// precisam cair fora das pastas do Maré e num volume montado.
+			guard := newPathGuard(volumesRoot, protected)
 			for _, p := range storageFilePaths(savePath, info, infoHash) {
-				if insideProtected(p, protected) {
-					return errors.New(protectedPathMessage)
+				for _, c := range []string{p, p + ".part"} {
+					if guard.insideProtected(c) {
+						return errProtectedPath
+					}
+					if volErr := guard.checkVolume(c); volErr != nil {
+						return &destinationError{te: volErr}
+					}
 				}
 			}
 			return nil
@@ -1448,10 +1460,11 @@ func (m *Manager) addSpec(
 		// Destino presente e a biblioteca recusou os caminhos do .torrent
 		// (fora da pasta, link para fora): não entra na fila.
 		if openErr := managedStor.openErr(); openErr != nil {
-			// O destino pode ter saído do ar entre a conferência e a
-			// abertura: aí a inclusão fica, com o erro, para retomar depois.
-			if laterErr := checkSavePath(volumesRoot, cleanedDir); laterErr != nil {
-				pathErr = laterErr
+			// A causa da falha decide: destino fora do ar ou erro de disco
+			// deixam a inclusão na fila com o erro, para retomar depois; a
+			// recusa dos caminhos não entra na fila.
+			if te := retryableOpenError(volumesRoot, cleanedDir, openErr); te != nil {
+				pathErr = te
 				t.DisallowDataDownload()
 				t.DisallowDataUpload()
 			} else {
@@ -2726,51 +2739,12 @@ func prepareTorrentSavePath(volumesRoot string, protected []string, targetDir st
 	}, nil
 }
 
-// checkVolumePath reconhece o volume pelo caminho escrito e pelo caminho real
-// (seguindo links), sem diferenciar maiúsculas, como o APFS padrão. Em
-// /Volumes, uma pasta que sobrou no ponto de montagem não conta como disco:
-// o volume precisa estar montado, com dispositivo diferente do de /Volumes.
+// checkVolumePath reconhece o volume pela identidade da raiz dos volumes, em
+// qualquer grafia do caminho (link, maiúsculas, firmlink do APFS). Na pasta
+// de volumes do sistema, uma pasta que sobrou no ponto de montagem não conta
+// como disco: o volume precisa estar montado, em outro dispositivo.
 func checkVolumePath(volumesRoot, savePath string) *model.TorrentError {
-	cleanRoot := filepath.Clean(volumesRoot)
-	volName := ""
-	for _, root := range []string{cleanRoot, realPath(cleanRoot)} {
-		for _, candidate := range []string{filepath.Clean(savePath), realPath(savePath)} {
-			if name := volumeNameUnder(root, candidate); name != "" {
-				volName = name
-				break
-			}
-		}
-		if volName != "" {
-			break
-		}
-	}
-	if volName == "" {
-		return nil
-	}
-	volPath := filepath.Join(cleanRoot, volName)
-	info, statErr := os.Stat(volPath)
-	if statErr == nil && cleanRoot == "/Volumes" && info.IsDir() && !isMountPoint(cleanRoot, info) {
-		statErr = os.ErrNotExist
-	}
-	if errors.Is(statErr, os.ErrNotExist) {
-		return &model.TorrentError{
-			Code:    model.TorrentErrorVolumeOffline,
-			Message: "O disco externo configurado para este torrent está desconectado.",
-		}
-	}
-	if statErr != nil {
-		return &model.TorrentError{
-			Code:    model.TorrentErrorOther,
-			Message: fmt.Sprintf("Não foi possível acessar o disco de destino: %v", statErr),
-		}
-	}
-	if !info.IsDir() {
-		return &model.TorrentError{
-			Code:    model.TorrentErrorOther,
-			Message: "O caminho do disco de destino não é um diretório.",
-		}
-	}
-	return nil
+	return newPathGuard(volumesRoot, nil).checkVolume(savePath)
 }
 
 func checkSavePath(volumesRoot, savePath string) *model.TorrentError {

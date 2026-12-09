@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -87,7 +88,7 @@ func multiFile(t *testing.T, name string, files map[string]int) []byte {
 	info := metainfo.Info{Name: name, PieceLength: pieceLen}
 	var total int64
 	for p, n := range files {
-		info.Files = append(info.Files, metainfo.FileInfo{Path: []string{p}, Length: int64(n)})
+		info.Files = append(info.Files, metainfo.FileInfo{Path: strings.Split(filepath.ToSlash(p), "/"), Length: int64(n)})
 		total += int64(n)
 	}
 	pieces := max(1, int((total+pieceLen-1)/pieceLen))
@@ -201,7 +202,7 @@ func TestInternalFoldersRejectedAsDestination(t *testing.T) {
 	if status != http.StatusBadRequest {
 		t.Fatalf("PATCH dentro da pasta de dados: esperava 400, veio %d", status)
 	}
-	status, _ = f.upload(t, multiFile(t, "Dentro", map[string]int{"a.bin": 1024}), strings.ToUpper(dataDir))
+	status, _ = f.upload(t, multiFile(t, "Dentro", map[string]int{"a.bin": 1024}), otherSpelling(t, dataDir))
 	if status != http.StatusBadRequest {
 		t.Fatalf("upload na pasta de dados: esperava 400, veio %d", status)
 	}
@@ -272,21 +273,16 @@ func TestUploadRefusedByStorageReturns400(t *testing.T) {
 	if list := f.mgr.ListTorrents(); len(list) != 0 {
 		t.Fatalf("a fila devia continuar vazia: %+v", list)
 	}
-	// O cliente soltou o torrent: o mesmo arquivo entra num destino bom.
-	status, added := f.upload(t, multiFile(t, "Fora", map[string]int{"a.bin": 1024}), t.TempDir())
-	if status != http.StatusCreated {
-		t.Fatalf("o cliente devia aceitar o torrent de novo, veio %d", status)
-	}
-	if _, err := f.mgr.Remove(added.InfoHash, false); err != nil {
-		t.Fatal(err)
+	// Logo depois do 400, sem outra inclusão no meio: nada no cache nem no
+	// state.json. O cliente da biblioteca é conferido no teste do manager.
+	if entries, _ := os.ReadDir(filepath.Join(f.dataDir, "torrents")); len(entries) != 0 {
+		t.Fatalf("sobrou cache do torrent recusado: %v", entries)
 	}
 	if err := f.mgr.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(f.dataDir, "torrents")); len(entries) != 0 {
-		t.Fatalf("sobrou cache do torrent recusado: %v", entries)
-	}
-	if raw, _ := os.ReadFile(filepath.Join(f.dataDir, "state.json")); strings.Contains(string(raw), added.InfoHash) {
+	ih := infoHashOf(t, multiFile(t, "Fora", map[string]int{"a.bin": 1024}))
+	if raw, _ := os.ReadFile(filepath.Join(f.dataDir, "state.json")); strings.Contains(string(raw), ih) {
 		t.Fatalf("o torrent recusado ficou no state.json: %s", raw)
 	}
 }
@@ -329,6 +325,32 @@ func TestRejectsBrowserOriginAndForeignHost(t *testing.T) {
 	}
 }
 
+// otherSpelling devolve outra grafia da mesma pasta: em maiúsculas quando o
+// sistema de arquivos não diferencia (APFS padrão), ou por um link.
+func otherSpelling(t *testing.T, p string) string {
+	t.Helper()
+	upper := strings.ToUpper(p)
+	if a, err := os.Stat(p); err == nil {
+		if b, err := os.Stat(upper); err == nil && os.SameFile(a, b) {
+			return upper
+		}
+	}
+	link := filepath.Join(t.TempDir(), "outra-grafia")
+	if err := os.Symlink(p, link); err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
+func infoHashOf(t *testing.T, raw []byte) string {
+	t.Helper()
+	mi, err := metainfo.Load(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mi.HashInfoBytes().HexString()
+}
+
 func jsonString(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)
@@ -344,18 +366,18 @@ func TestOfflineVolumeByAliasOrCase(t *testing.T) {
 	}
 	for _, p := range []string{
 		filepath.Join(alias, "ExtDisk", "Torrents"),
-		filepath.Join(strings.ToUpper(f.volRoot), "ExtDisk", "Torrents"),
+		filepath.Join(otherSpelling(t, f.volRoot), "ExtDisk", "Torrents"),
 	} {
 		status, _ := f.do(t, http.MethodPatch, "/api/v1/settings", `{"defaultSavePath":`+jsonString(p)+`}`)
 		if status != http.StatusBadRequest {
 			t.Fatalf("%s: esperava 400, veio %d", p, status)
 		}
 		status, added := f.upload(t, multiFile(t, "Alias", map[string]int{"zero.txt": 0, "a.bin": 1024}), p)
-		if status == http.StatusCreated {
-			if added.Error == nil || added.Error.Code != model.TorrentErrorVolumeOffline {
-				t.Fatalf("%s: esperava volume_offline, veio %+v", p, added.Error)
-			}
-			_, _ = f.mgr.Remove(added.InfoHash, false)
+		if status != http.StatusCreated || added.Error == nil || added.Error.Code != model.TorrentErrorVolumeOffline {
+			t.Fatalf("%s: esperava 201 com volume_offline, veio %d %+v", p, status, added.Error)
+		}
+		if _, err := f.mgr.Remove(added.InfoHash, false); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if entries, _ := os.ReadDir(f.volRoot); len(entries) != 0 {
@@ -412,7 +434,7 @@ type dropVolumeStorage struct {
 
 func (s *dropVolumeStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, ih metainfo.Hash) (storage.TorrentImpl, error) {
 	_ = os.RemoveAll(s.volDir)
-	return storage.TorrentImpl{}, errors.New("disco saiu durante a abertura")
+	return storage.TorrentImpl{}, &os.PathError{Op: "open", Path: s.volDir, Err: syscall.ENOENT}
 }
 
 // Item 13: o disco sai entre a conferência e a abertura. A inclusão fica na
@@ -442,5 +464,45 @@ func TestDestinationLostDuringOpenKeepsEntry(t *testing.T) {
 	}
 	if added.Error == nil || added.Error.Code != model.TorrentErrorVolumeOffline {
 		t.Fatalf("esperava volume_offline, veio %+v", added.Error)
+	}
+}
+
+// Terceira leitura, item 9: destino acima da raiz dos volumes, com o torrent
+// caindo dentro de um volume ausente. A conferência é por arquivo.
+func TestFileUnderOfflineVolumeFromDestinationAbove(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	parent := filepath.Dir(f.volRoot)
+	raw := multiFile(t, filepath.Base(f.volRoot), map[string]int{filepath.Join("ExtDisk", "zero.txt"): 0, filepath.Join("ExtDisk", "a.bin"): 1024})
+	status, added := f.upload(t, raw, parent)
+	if status != http.StatusCreated || added.Error == nil || added.Error.Code != model.TorrentErrorVolumeOffline {
+		t.Fatalf("esperava 201 com volume_offline, veio %d %+v", status, added.Error)
+	}
+	if entries, _ := os.ReadDir(f.volRoot); len(entries) != 0 {
+		t.Fatalf("o motor criou arquivos sob o volume ausente: %v", entries)
+	}
+}
+
+// Terceira leitura, item 10: o parcial que o storage abriria para escrita é
+// um link para um arquivo da pasta de dados, dentro do mesmo destino amplo.
+func TestPartLinkIntoProtectedRootRejected(t *testing.T) {
+	parent := t.TempDir()
+	dataDir := filepath.Join(parent, "Mare")
+	f := newLocalFixture(t, dataDir)
+	if err := os.MkdirAll(filepath.Join(parent, "Album"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dataDir, "alvo.bin")
+	if err := os.WriteFile(target, []byte("dado do Maré"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(parent, "Album", "a.bin.part")); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := f.upload(t, multiFile(t, "Album", map[string]int{"a.bin": 1024}), parent)
+	if status != http.StatusBadRequest {
+		t.Fatalf("esperava 400, veio %d", status)
+	}
+	if raw, _ := os.ReadFile(target); string(raw) != "dado do Maré" {
+		t.Fatalf("o arquivo protegido mudou: %q", raw)
 	}
 }

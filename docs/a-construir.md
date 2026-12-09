@@ -53,6 +53,8 @@ Decisão de 07/12 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app
 - `infoHash` nas rotas: responder formato inválido com 400 em vez de 404. Hoje o mapa impede que um valor fora do formato alcance uma entrada (revisão da API local, 09/12).
 - Modo dos arquivos que o motor não regrava (cache órfão, `.tmp` que sobrou, banco de peças em `0660` ou no modo do SQLite). A pasta de dados em `0700` já fecha o acesso; uniformizar se a pasta mudar de lugar (releitura da API local, 09/12).
 - Upload de `.torrent` que completa um magnet já na fila usa o storage do magnet, e uma recusa de caminhos aparece como erro do item em vez de 400 (releitura da API local, 09/12).
+- Disco que sai depois da conferência e antes de o storage criar os arquivos vazios: a biblioteca pode criar as pastas deles no disco interno, sob o caminho do volume. Fechar abrindo o storage por um descritor da pasta conferida, ou conferindo de novo dentro do storage antes de cada criação (terceira leitura da API local, 09/12).
+- `Host` da API local: validar a autoridade inteira (porta numérica, colchetes só em IPv6). Hoje a lista aceita grafias a mais do mesmo endereço local, e o Bearer continua exigido (terceira leitura da API local, 09/12).
 - Destino por link que muda entre a conferência e a abertura do storage passa pela proteção das pastas do Maré. Exige outro processo mexendo no link no mesmo instante (releitura da API local, 09/12).
 - Nas medições da COR-14, a janela do Debug reapareceu sozinha na `main` e na branch, sem passar pelo gancho de reabertura. Causa indeterminada. Investigar se ocorrer em uso real.
 
