@@ -94,6 +94,7 @@ final class TorrentStore {
     @ObservationIgnored private let completionNotifier: @MainActor (String, String) -> Void
     @ObservationIgnored private let clock: @Sendable () -> Date
     @ObservationIgnored private let sleepDuration: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private let trasher: FileTrasher
 
     init(
         session: URLSession = .shared,
@@ -102,8 +103,10 @@ final class TorrentStore {
             NotificationManager.shared.notifyDownloadCompleted(torrentName: name, infoHash: infoHash)
         },
         clock: @escaping @Sendable () -> Date = Date.init,
-        sleepDuration: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleepDuration: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        trasher: FileTrasher = .system
     ) {
+        self.trasher = trasher
         self.session = session
         self.isWindowVisible = windowVisible
         self.completionNotifier = completionNotifier
@@ -326,10 +329,19 @@ final class TorrentStore {
             if !isWindowVisible {
                 syncStreamsForVisibility()
             }
+            var problems: [String] = []
             if let filesError = response.filesError, !filesError.isEmpty {
-                return "\(torrent.name): \(filesError)"
+                problems.append(filesError)
             }
-            return nil
+            let files = response.trashFiles ?? []
+            let dirs = response.trashDirs ?? []
+            if deleteFiles, !files.isEmpty || !dirs.isEmpty {
+                let trasher = self.trasher
+                if let problem = await Task.detached(operation: { trasher.trash(files: files, dirs: dirs) }).value {
+                    problems.append(problem)
+                }
+            }
+            return problems.isEmpty ? nil : "\(torrent.name): " + problems.joined(separator: " ")
         } catch {
             return "\(torrent.name): \(error.localizedDescription)"
         }

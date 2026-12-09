@@ -8,8 +8,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -59,7 +59,7 @@ func TestRemoveWithFilesRefusesWhenVolumeOffline(t *testing.T) {
 	}
 
 	res, err := mgr.Remove(added.InfoHash, false)
-	if err != nil || !res.Deleted || res.DeletedFiles {
+	if err != nil || !res.Deleted || trashed(res) {
 		t.Fatalf("tirar só da lista: res=%+v err=%v", res, err)
 	}
 	if _, err := mgr.GetTorrent(added.InfoHash); !errors.Is(err, manager.ErrNotFound) {
@@ -89,7 +89,7 @@ func TestRemoveWithFilesMissingFolderStillRemoves(t *testing.T) {
 		t.Fatalf("apagar pasta: %v", err)
 	}
 	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || !res.Deleted || res.DeletedFiles || res.FilesError != "" {
+	if err != nil || !res.Deleted || trashed(res) || res.FilesError != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 }
@@ -144,17 +144,28 @@ func writeFile(t *testing.T, path string, data []byte) {
 	}
 }
 
-func mustExist(t *testing.T, path string) {
+func trashed(res model.DeleteTorrentResponse) bool { return len(res.TrashFiles) > 0 }
+
+func listedIn(res model.DeleteTorrentResponse, path string) bool {
+	return slices.Contains(res.TrashFiles, path) || slices.Contains(res.TrashDirs, path)
+}
+
+// mustStay: o caminho continua no disco e não vai para a Lixeira.
+func mustStay(t *testing.T, res model.DeleteTorrentResponse, path string) {
 	t.Helper()
 	if _, err := os.Lstat(path); err != nil {
 		t.Fatalf("%s devia continuar no disco: %v", path, err)
 	}
+	if listedIn(res, path) {
+		t.Fatalf("%s não devia ir para a Lixeira: %+v", path, res)
+	}
 }
 
-func mustBeGone(t *testing.T, path string) {
+// mustBeListed: o caminho vai para a Lixeira (arquivo) ou para a limpeza (pasta).
+func mustBeListed(t *testing.T, res model.DeleteTorrentResponse, path string) {
 	t.Helper()
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s devia ter sido apagado: %v", path, err)
+	if !listedIn(res, path) {
+		t.Fatalf("%s devia ir para a Lixeira: %+v", path, res)
 	}
 }
 
@@ -205,12 +216,12 @@ func TestRemoveWithFilesDeletesOnlyTorrentFiles(t *testing.T) {
 	writeFile(t, filepath.Join(save, "Album", "minhas notas.txt"), []byte("pessoal"))
 
 	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || !res.DeletedFiles || res.FilesError != "" {
+	if err != nil || !trashed(res) || res.FilesError != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustBeGone(t, filepath.Join(save, "Album", "cd1"))
-	mustBeGone(t, filepath.Join(save, "Album", "capa"))
-	mustExist(t, filepath.Join(save, "Album", "minhas notas.txt"))
+	mustBeListed(t, res, filepath.Join(save, "Album", "cd1"))
+	mustBeListed(t, res, filepath.Join(save, "Album", "capa"))
+	mustStay(t, res, filepath.Join(save, "Album", "minhas notas.txt"))
 }
 
 // O parcial com peça conferida pelo motor sai; o parcial pessoal menor, de um
@@ -228,11 +239,11 @@ func TestRemoveWithFilesPartialOnlyWithVerifiedPiece(t *testing.T) {
 	}, 1.0/3)
 
 	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || !res.DeletedFiles || res.FilesError != "" {
+	if err != nil || !trashed(res) || res.FilesError != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustBeGone(t, filepath.Join(save, "Lote", "a.bin.part"))
-	mustExist(t, filepath.Join(save, "Lote", "b.bin.part"))
+	mustBeListed(t, res, filepath.Join(save, "Lote", "a.bin.part"))
+	mustStay(t, res, filepath.Join(save, "Lote", "b.bin.part"))
 }
 
 // Arquivo que aparece com o nome e o tamanho do torrent depois da abertura,
@@ -248,10 +259,10 @@ func TestRemoveWithFilesKeepsUnverifiedSameSizeFile(t *testing.T) {
 	writeFile(t, filepath.Join(save, "igual.bin"), content)
 
 	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || res.DeletedFiles {
+	if err != nil || trashed(res) {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustExist(t, filepath.Join(save, "igual.bin"))
+	mustStay(t, res, filepath.Join(save, "igual.bin"))
 }
 
 // Uma pasta pessoal com o nome do parcial e um arquivo pessoal com o nome do
@@ -269,11 +280,11 @@ func TestRemoveWithFilesKeepsHomonymousPersonalData(t *testing.T) {
 	writeFile(t, filepath.Join(save, "filme.mkv"), []byte("outro arquivo com o mesmo nome"))
 
 	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || res.DeletedFiles || res.FilesError != "" {
+	if err != nil || trashed(res) || res.FilesError != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustExist(t, filepath.Join(save, "filme.mkv.part", "foto.jpg"))
-	mustExist(t, filepath.Join(save, "filme.mkv"))
+	mustStay(t, res, filepath.Join(save, "filme.mkv.part", "foto.jpg"))
+	mustStay(t, res, filepath.Join(save, "filme.mkv"))
 }
 
 // O parcial de um torrent pode ter o nome final de outro item da fila. Apagar
@@ -293,10 +304,10 @@ func TestRemoveWithFilesKeepsOtherTorrentFile(t *testing.T) {
 	writeFile(t, filepath.Join(save, "serie.part"), other)
 
 	res, err := mgr.Remove(first.InfoHash, true)
-	if err != nil || res.DeletedFiles || res.FilesError != "" {
+	if err != nil || trashed(res) || res.FilesError != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustExist(t, filepath.Join(save, "serie.part"))
+	mustStay(t, res, filepath.Join(save, "serie.part"))
 }
 
 // Um link dentro da árvore do torrent não leva a exclusão para outra pasta.
@@ -318,10 +329,10 @@ func TestRemoveWithFilesDoesNotFollowLinkInsideTorrent(t *testing.T) {
 	}
 
 	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || res.DeletedFiles {
+	if err != nil || trashed(res) {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustExist(t, filepath.Join(outside, "f.bin"))
+	mustStay(t, res, filepath.Join(outside, "f.bin"))
 }
 
 // Destino que virou link para outra pasta depois do download: o que é pessoal
@@ -349,56 +360,10 @@ func TestRemoveWithFilesLinkedDestinationKeepsPersonalData(t *testing.T) {
 	}
 
 	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || res.DeletedFiles {
+	if err != nil || trashed(res) {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustExist(t, filepath.Join(elsewhere, "Docs", "contrato.pdf"))
-}
-
-// Falha de I/O no meio: o que foi apagado aparece em deletedFiles e a
-// mensagem diz que só parte ficou no disco.
-func TestRemoveWithFilesPartialFailureIsReported(t *testing.T) {
-	mgr := newRemoveManager(t)
-	save := t.TempDir()
-	a := bytes.Repeat([]byte("1"), 16384)
-	b := bytes.Repeat([]byte("2"), 16384)
-	raw := buildMultiFileTorrent(t, "Par", []fileSpec{{[]string{"a.bin"}, a}, {[]string{"b.bin"}, b}})
-	added := addVerified(t, mgr, raw, save, map[string][]byte{
-		filepath.Join("Par", "a.bin"): a,
-		filepath.Join("Par", "b.bin"): b,
-	}, 1)
-	restore := manager.SetRemoveFileForTest(func(p string) error {
-		if filepath.Base(p) == "b.bin" {
-			return &os.PathError{Op: "remove", Path: p, Err: syscall.EIO}
-		}
-		return os.Remove(p)
-	})
-	defer restore()
-
-	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || !res.DeletedFiles || !strings.Contains(res.FilesError, "parte dos arquivos foi apagada") {
-		t.Fatalf("res=%+v err=%v", res, err)
-	}
-	mustBeGone(t, filepath.Join(save, "Par", "a.bin"))
-	mustExist(t, filepath.Join(save, "Par", "b.bin"))
-}
-
-// Arquivo que some entre a consulta e a exclusão não conta como apagado.
-func TestRemoveWithFilesVanishedFileIsNotCounted(t *testing.T) {
-	mgr := newRemoveManager(t)
-	save := t.TempDir()
-	content := bytes.Repeat([]byte("v"), 16384)
-	added := addVerified(t, mgr, buildTestTorrent(t, "some.bin", "", content), save, map[string][]byte{"some.bin": content}, 1)
-	restore := manager.SetRemoveFileForTest(func(p string) error {
-		_ = os.Remove(p)
-		return &os.PathError{Op: "remove", Path: p, Err: syscall.ENOENT}
-	})
-	defer restore()
-
-	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || res.DeletedFiles || res.FilesError != "" {
-		t.Fatalf("res=%+v err=%v", res, err)
-	}
+	mustStay(t, res, filepath.Join(elsewhere, "Docs", "contrato.pdf"))
 }
 
 // Pasta sem permissão de leitura recusa apagar e mantém o torrent na lista.
@@ -441,10 +406,10 @@ func TestRemoveWithFilesNamelessSingleFile(t *testing.T) {
 	added := addVerified(t, mgr, raw, save, map[string][]byte{ih: content}, 1)
 
 	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || !res.DeletedFiles {
+	if err != nil || !trashed(res) {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustBeGone(t, filepath.Join(save, added.InfoHash))
+	mustBeListed(t, res, filepath.Join(save, added.InfoHash))
 }
 
 // Destino que virou link para um disco que saiu: recusa como disco
@@ -495,10 +460,10 @@ func TestRemoveWithFilesKeepsPendingRemovalFile(t *testing.T) {
 	}
 
 	res, err := mgr.Remove(added.InfoHash, true)
-	if err != nil || res.DeletedFiles {
+	if err != nil || trashed(res) {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustExist(t, filepath.Join(save, "comum.bin"))
+	mustStay(t, res, filepath.Join(save, "comum.bin"))
 }
 
 // Remoção pendente cujo .torrent no cache não abre: sai da lista e a resposta
@@ -514,8 +479,64 @@ func TestRemoveWithFilesReportsUnreadableCache(t *testing.T) {
 	}
 
 	res, err := mgr.Remove(ih, true)
-	if err != nil || !res.Deleted || res.DeletedFiles || !strings.Contains(res.FilesError, "ficaram no disco") {
+	if err != nil || !res.Deleted || trashed(res) || !strings.Contains(res.FilesError, "sem mexer em arquivos") {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	mustExist(t, filepath.Join(save, "x.bin"))
+	mustStay(t, res, filepath.Join(save, "x.bin"))
+}
+
+// Destino acessível com os arquivos num volume que saiu (destino acima da
+// raiz dos volumes): recusa com o mesmo 409 e o torrent fica na fila.
+func TestRemoveWithFilesRefusesWhenFileVolumeOffline(t *testing.T) {
+	volRoot := filepath.Join(t.TempDir(), "Vols")
+	content := bytes.Repeat([]byte("v"), 16384)
+	if err := os.MkdirAll(filepath.Join(volRoot, "ExtDisk"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	parent := filepath.Dir(volRoot)
+	raw := buildMultiFileTorrent(t, "Vols", []fileSpec{{[]string{"ExtDisk", "a.bin"}, content}})
+	added := addVerified(t, mgr, raw, parent, map[string][]byte{filepath.Join("Vols", "ExtDisk", "a.bin"): content}, 1)
+	if err := os.RemoveAll(filepath.Join(volRoot, "ExtDisk")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = mgr.Remove(added.InfoHash, true)
+	if !errors.Is(err, manager.ErrFilesUnreachable) {
+		t.Fatalf("esperava ErrFilesUnreachable, veio %v", err)
+	}
+	if _, err := mgr.GetTorrent(added.InfoHash); err != nil {
+		t.Fatalf("o torrent devia continuar na lista: %v", err)
+	}
+}
+
+// Remoção pendente cujo .torrent guardado sumiu ou é de outro torrent: os
+// arquivos dela não ficam desprotegidos, e nada vai para a Lixeira.
+func TestRemoveWithFilesPendingWithoutTrustedCache(t *testing.T) {
+	for name, cache := range map[string]func(t *testing.T) []byte{
+		"sumiu": func(t *testing.T) []byte { return nil },
+		"outro": func(t *testing.T) []byte {
+			return buildTestTorrent(t, "outro.bin", "", bytes.Repeat([]byte("o"), 16384))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mgr := newRemoveManager(t)
+			save := t.TempDir()
+			content := bytes.Repeat([]byte("c"), 16384)
+			added := addVerified(t, mgr, buildTestTorrent(t, "comum.bin", "", content), save, map[string][]byte{"comum.bin": content}, 1)
+			ih := strings.Repeat("cd", 20)
+			pending := model.PersistedTorrent{InfoHash: ih, Name: "comum.bin", HasTorrentFile: true, SavePath: save}
+			if err := manager.AddPendingRemovalForTest(mgr, pending, cache(t)); err != nil {
+				t.Fatal(err)
+			}
+			res, err := mgr.Remove(added.InfoHash, true)
+			if err != nil || trashed(res) || !strings.Contains(res.FilesError, "sem mexer em arquivos") {
+				t.Fatalf("res=%+v err=%v", res, err)
+			}
+		})
+	}
 }

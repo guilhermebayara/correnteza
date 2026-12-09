@@ -17,16 +17,19 @@ import (
 	"correnteza/engine/internal/model"
 )
 
-// Trocados nos testes para simular falha de I/O no meio da exclusão.
-var (
-	removeFile = os.Remove
-	removeDir  = syscall.Rmdir
-)
-
-// filesReachable diz se dá para apagar os arquivos agora. Pasta inexistente
+// filesReachable diz se dá para apagar os arquivos agora, conferindo também
+// o volume de cada arquivo. Pasta inexistente
 // num disco presente passa, porque ali não há o que apagar. A pasta precisa
 // ser lida de verdade: Stat aceita uma pasta sem permissão de leitura.
-func filesReachable(volumesRoot, savePath string) *model.TorrentError {
+func filesReachable(volumesRoot, savePath string, filePaths ...string) *model.TorrentError {
+	for _, p := range filePaths {
+		if volErr := checkVolumePath(volumesRoot, p); volErr != nil && volErr.Code == model.TorrentErrorVolumeOffline {
+			return &model.TorrentError{
+				Code:    volErr.Code,
+				Message: "Os arquivos estão num disco desconectado. Conecte o disco para apagar com os arquivos, ou tire só da lista.",
+			}
+		}
+	}
 	pathErr := checkSavePath(volumesRoot, savePath)
 	if pathErr != nil && pathErr.Code == model.TorrentErrorMissingFolder {
 		// O disco pode ter caído entre as duas consultas; confere de novo. Um
@@ -211,8 +214,9 @@ func isInside(base, target string) bool {
 
 // otherTorrentFilesLocked lista os arquivos dos outros itens da fila,
 // inclusive os de remoção pendente, que podem voltar ao reiniciar, para que
-// apagar um torrent nunca leve o arquivo de outro.
-func (m *Manager) otherTorrentFilesLocked(skip string) []torrentFiles {
+// apagar um torrent nunca leve o arquivo de outro. Um pendente cujos
+// metadados não dá para ler devolve erro: sem eles, não há como proteger.
+func (m *Manager) otherTorrentFilesLocked(skip string) ([]torrentFiles, error) {
 	var out []torrentFiles
 	for ih, e := range m.entries {
 		if ih == skip {
@@ -226,15 +230,22 @@ func (m *Manager) otherTorrentFilesLocked(skip string) []torrentFiles {
 		if ih == skip {
 			continue
 		}
-		if info, err := m.cachedInfo(ih); err == nil && info != nil {
+		info, err := m.cachedInfo(ih)
+		if err == nil && info == nil && pt.HasTorrentFile {
+			err = fmt.Errorf("o .torrent guardado de %s sumiu", pt.Name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info != nil {
 			out = append(out, torrentFiles{savePath: pt.SavePath, info: info, infoHash: ih})
 		}
 	}
-	return out
+	return out, nil
 }
 
 // cachedInfo lê os metadados do .torrent guardado no cache. Sem cache,
-// devolve nil sem erro: o torrent nunca teve metadados.
+// devolve nil sem erro. Um cache de outro torrent (infohash diferente) é erro.
 func (m *Manager) cachedInfo(infoHash string) (*metainfo.Info, error) {
 	mi, err := metainfo.LoadFromFile(m.torrentCachePath(infoHash))
 	if errors.Is(err, os.ErrNotExist) {
@@ -242,6 +253,9 @@ func (m *Manager) cachedInfo(infoHash string) (*metainfo.Info, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if got := mi.HashInfoBytes().HexString(); !strings.EqualFold(got, infoHash) {
+		return nil, fmt.Errorf("o .torrent guardado não é deste item (%s)", got)
 	}
 	info, err := mi.UnmarshalInfo()
 	if err != nil {
@@ -321,34 +335,43 @@ func (tf torrentFiles) rawPaths() []dataFile {
 	return out
 }
 
-type deleteResult struct {
-	removed  int
+// trashPlan é o que o app manda para a Lixeira do macOS ao apagar com os
+// arquivos. O motor só lista; quem move é o app, pelo FileManager.trashItem.
+type trashPlan struct {
+	// files são os arquivos do torrent que o motor abriu e conferiu.
+	files []string
+	// dirs são as pastas da árvore do torrent, da mais funda para a mais
+	// rasa, que o app tira se ficarem vazias (ou só com o .DS_Store).
+	dirs     []string
 	firstErr error
 	// notOpened: o storage não abriu nesta execução, então nada foi conferido.
 	notOpened bool
+	// refused: o storage recusa a árvore, então o motor nunca a gravou.
+	refused bool
 }
 
-func (r deleteResult) userMessage() string {
-	if r.notOpened {
-		return "Saiu da lista, mas os arquivos ficaram no disco: o Maré não chegou a abri-los desde que foi aberto."
+func (r trashPlan) userMessage() string {
+	switch {
+	case r.notOpened:
+		return "Saiu da lista sem mexer em arquivos: o Maré não abriu este torrent desde que foi aberto, então não tem como saber quais arquivos são dele."
+	case r.refused:
+		return "Saiu da lista sem mexer em arquivos: os caminhos deste torrent não são os que o Maré grava."
+	case r.firstErr != nil && len(r.files) > 0:
+		return "Saiu da lista, mas não deu para conferir alguns arquivos, que não vão para a Lixeira: " + r.firstErr.Error()
+	case r.firstErr != nil:
+		return "Saiu da lista, mas não deu para conferir os arquivos, que não vão para a Lixeira: " + r.firstErr.Error()
 	}
-	if r.firstErr == nil {
-		return ""
-	}
-	if r.removed > 0 {
-		return "Saiu da lista e parte dos arquivos foi apagada, mas alguns podem ter ficado no disco: " + r.firstErr.Error()
-	}
-	return "Saiu da lista, mas os arquivos podem ter ficado no disco: " + r.firstErr.Error()
+	return ""
 }
 
-// deleteTorrentData apaga só o que o motor gravou e conferiu deste torrent:
-// o arquivo final com o tamanho exato e todas as peças concluídas, o .part
-// com alguma peça conferida e tamanho até o do arquivo, e o arquivo vazio que
-// a abertura criou. Sem o storage aberto nesta execução, ou com uma árvore
-// que o storage recusa, nada sai. Pula o que outro item da fila usa e não segue link dentro da
-// árvore do torrent. Depois tira as pastas que ficaram vazias.
-func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.Logger) deleteResult {
-	var res deleteResult
+// planTrash lista só o que o motor gravou e conferiu deste torrent: o arquivo
+// final com o tamanho exato e todas as peças concluídas, o .part com alguma
+// peça conferida e tamanho até o do arquivo, e o arquivo vazio. Sem o storage
+// aberto nesta execução, ou com uma árvore que o storage recusa, nada entra.
+// Pula o que outro item da fila usa e não segue link dentro da árvore do
+// torrent, nem para arquivo nem para pasta.
+func planTrash(target torrentFiles, others []torrentFiles, logger *log.Logger) trashPlan {
+	var res trashPlan
 	base := filepath.Clean(target.savePath)
 	fail := func(err error) {
 		if res.firstErr == nil {
@@ -362,29 +385,26 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 	// volume). Sem ele, o banco de peças pode falar de arquivos que o motor
 	// agora se recusa a gravar.
 	if !target.opened {
-		logger.Printf("warning: nada apagado, o storage de %s não abriu nesta execução", target.infoHash)
+		logger.Printf("warning: nada listado, o storage de %s não abriu nesta execução", target.infoHash)
 		res.notOpened = true
 		return res
 	}
 	files, err := target.files()
 	if err != nil {
-		logger.Printf("warning: nada apagado, o motor nunca gravou este torrent: %v", err)
+		logger.Printf("warning: nada listado, o motor nunca gravou este torrent: %v", err)
+		res.refused = true
 		return res
 	}
 	taken := collectClaims(others)
-	own := map[string]bool{}
-	for _, f := range files {
-		own[pathKey(f.path)] = true
-		own[pathKey(f.path+".part")] = true
-	}
 
 	dirs := map[string]bool{}
+	keep := map[string]bool{}
 	for _, f := range files {
 		for d := filepath.Dir(f.path); isInside(base, d); d = filepath.Dir(d) {
 			dirs[d] = true
 		}
 		if link := linkBetween(base, f.path); link != "" {
-			logger.Printf("warning: %s passa por um link e não foi apagado", link)
+			logger.Printf("warning: %s passa por um link e fica fora da Lixeira", link)
 			continue
 		}
 		done, total := target.donePieces(f)
@@ -398,45 +418,64 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 			}
 			if err != nil {
 				fail(err)
-				continue
-			}
-			if !fi.Mode().IsRegular() || taken.has(candidate.path, fi) {
+				keep[filepath.Dir(candidate.path)] = true
 				continue
 			}
 			var ours bool
-			switch {
-			case f.length == 0:
-				ours = !candidate.partial && fi.Size() == 0
-			case candidate.partial:
-				ours = fi.Size() <= f.length && done > 0
-			default:
-				ours = fi.Size() == f.length && done == total
+			if fi.Mode().IsRegular() && !taken.has(candidate.path, fi) {
+				switch {
+				case f.length == 0:
+					ours = !candidate.partial && fi.Size() == 0
+				case candidate.partial:
+					ours = fi.Size() <= f.length && done > 0
+				default:
+					ours = fi.Size() == f.length && done == total
+				}
 			}
 			if !ours {
+				// O que fica segura a pasta dele, para a limpeza não levar
+				// junto (um .DS_Store da própria lista, por exemplo).
+				keep[filepath.Dir(candidate.path)] = true
 				continue
 			}
-			if err := removeFile(candidate.path); err != nil {
-				if !errors.Is(err, os.ErrNotExist) {
-					fail(err)
-				}
-				continue
-			}
-			res.removed++
+			res.files = append(res.files, candidate.path)
 		}
 	}
 
-	ordered := make([]string, 0, len(dirs))
 	for d := range dirs {
-		ordered = append(ordered, d)
+		if keepsAbove(base, d, keep) {
+			continue
+		}
+		// Pasta que é link, ou que fica abaixo de um link, aponta para fora
+		// da árvore conferida.
+		if fi, err := os.Lstat(d); err != nil || !fi.IsDir() || linkBetween(base, filepath.Join(d, "x")) != "" {
+			continue
+		}
+		res.dirs = append(res.dirs, d)
 	}
 	// Mais fundo primeiro, para a pasta de cima ficar vazia a tempo.
-	slices.SortFunc(ordered, func(a, b string) int {
-		return strings.Count(b, string(filepath.Separator)) - strings.Count(a, string(filepath.Separator))
+	slices.SortFunc(res.dirs, func(a, b string) int {
+		if c := strings.Count(b, string(filepath.Separator)) - strings.Count(a, string(filepath.Separator)); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
 	})
-	for _, d := range ordered {
-		removeEmptyDir(d, own, taken)
-	}
 	return res
+}
+
+// keepsAbove diz se d, ou uma pasta abaixo dele, guarda algo que fica.
+func keepsAbove(base, d string, keep map[string]bool) bool {
+	for k := range keep {
+		for x := k; isInside(base, x) || x == base; x = filepath.Dir(x) {
+			if x == d {
+				return true
+			}
+			if x == base {
+				break
+			}
+		}
+	}
+	return false
 }
 
 // linkBetween devolve a primeira parte do caminho, abaixo do destino, que é
@@ -458,43 +497,6 @@ func linkBetween(base, path string) string {
 		}
 	}
 	return ""
-}
-
-// removeEmptyDir tira a pasta só se ela estiver vazia ou guardar apenas o
-// .DS_Store que o Finder cria ao abrir a pasta. Esse .DS_Store só sai se for
-// arquivo comum, fora da lista do torrent e de nenhum outro item. A pasta sai
-// por rmdir, que nunca apaga um arquivo que tenha tomado o lugar dela.
-func removeEmptyDir(dir string, own map[string]bool, taken claims) {
-	fi, err := os.Lstat(dir)
-	if err != nil || !fi.IsDir() {
-		return
-	}
-	names, err := readNames(dir)
-	if err != nil {
-		return
-	}
-	if len(names) == 1 && names[0] == ".DS_Store" {
-		ds := filepath.Join(dir, ".DS_Store")
-		fi, err := os.Lstat(ds)
-		if err != nil || !fi.Mode().IsRegular() || own[pathKey(ds)] || taken.has(ds, fi) {
-			return
-		}
-		if err := removeFile(ds); err != nil {
-			return
-		}
-	} else if len(names) > 0 {
-		return
-	}
-	_ = removeDir(dir)
-}
-
-func readNames(dir string) ([]string, error) {
-	f, err := os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return f.Readdirnames(-1)
 }
 
 // wasOpened diz se algum torrent deste storage abriu nesta execução.

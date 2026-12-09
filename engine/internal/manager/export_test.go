@@ -6,14 +6,6 @@ import (
 	"correnteza/engine/internal/model"
 )
 
-// SetRemoveFileForTest troca a função que apaga cada arquivo e devolve a
-// função que desfaz a troca.
-func SetRemoveFileForTest(fn func(string) error) (restore func()) {
-	prev := removeFile
-	removeFile = fn
-	return func() { removeFile = prev }
-}
-
 // AddPendingRemovalForTest põe um item na fila de remoção pendente, como fica
 // quando a gravação do state.json falha no meio de uma remoção, e grava o
 // .torrent dele no cache com os bytes dados (nil não grava nada).

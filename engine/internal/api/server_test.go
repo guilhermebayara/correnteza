@@ -482,8 +482,8 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 	var delRes model.DeleteTorrentResponse
 	_ = json.NewDecoder(respDel.Body).Decode(&delRes)
 	respDel.Body.Close()
-	if !delRes.Deleted || delRes.DeletedFiles {
-		t.Fatalf("expected deleted=true and deletedFiles=false, got %+v", delRes)
+	if !delRes.Deleted || len(delRes.TrashFiles) != 0 {
+		t.Fatalf("expected deleted=true and no trashFiles, got %+v", delRes)
 	}
 	// O motor pode ter passado o arquivo para alpha.bin.part ao conferir a peça;
 	// os dois nomes contam como o mesmo arquivo que devia ficar.

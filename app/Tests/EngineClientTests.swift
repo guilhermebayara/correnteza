@@ -120,7 +120,7 @@ final class EngineClientTests: XCTestCase {
         let deletedData = try JSONSerialization.data(withJSONObject: [
             "deleted": true,
             "infoHash": "0123456789abcdef0123456789abcdef01234567",
-            "deletedFiles": true,
+            "trashFiles": ["/tmp/dl/sample.iso"],
         ])
         let notFoundData = try JSONSerialization.data(withJSONObject: ["error": "not_found", "message": "unknown"])
 
@@ -206,7 +206,7 @@ final class EngineClientTests: XCTestCase {
 
         let deleted = try await client.remove(infoHash: addedMag.infoHash, deleteFiles: true)
         XCTAssertTrue(deleted.deleted)
-        XCTAssertTrue(deleted.deletedFiles)
+        XCTAssertEqual(deleted.trashFiles, ["/tmp/dl/sample.iso"])
 
         let calls = recorded.withLock { $0 }
         XCTAssertEqual(calls.count, 9)
@@ -292,9 +292,8 @@ final class EngineClientTests: XCTestCase {
             let data: Data
             if request.httpMethod == "DELETE" {
                 deletions.withLock { $0.append((url.lastPathComponent, url.query ?? "")) }
-                let deleteFiles = url.query == "deleteFiles=true"
                 data = try JSONEncoder().encode(DeleteTorrentResponse(
-                    deleted: true, infoHash: url.lastPathComponent, deletedFiles: deleteFiles
+                    deleted: true, infoHash: url.lastPathComponent
                 ))
             } else {
                 switch url.lastPathComponent {
@@ -386,11 +385,11 @@ final class EngineClientTests: XCTestCase {
                     ))
                 case brokenID:
                     data = try JSONEncoder().encode(DeleteTorrentResponse(
-                        deleted: true, infoHash: id, deletedFiles: false,
-                        filesError: "Saiu da lista, mas os arquivos ficaram no disco: permissão negada"
+                        deleted: true, infoHash: id,
+                        filesError: "Saiu da lista sem mexer em arquivos: permissão negada"
                     ))
                 default:
-                    data = try JSONEncoder().encode(DeleteTorrentResponse(deleted: true, infoHash: id, deletedFiles: true))
+                    data = try JSONEncoder().encode(DeleteTorrentResponse(deleted: true, infoHash: id))
                 }
             } else {
                 switch url.lastPathComponent {
@@ -469,7 +468,7 @@ final class EngineClientTests: XCTestCase {
             case "DELETE":
                 deletions.withLock { $0.append(url) }
                 data = try JSONEncoder().encode(DeleteTorrentResponse(
-                    deleted: true, infoHash: url.lastPathComponent, deletedFiles: true
+                    deleted: true, infoHash: url.lastPathComponent
                 ))
             case "POST":
                 data = updatedData
