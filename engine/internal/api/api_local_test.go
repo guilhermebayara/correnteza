@@ -506,3 +506,74 @@ func TestPartLinkIntoProtectedRootRejected(t *testing.T) {
 		t.Fatalf("o arquivo protegido mudou: %q", raw)
 	}
 }
+
+// Quarta leitura, item 10: nome longo demais para o sistema de arquivos é
+// recusa permanente (400), e não uma inclusão presa na fila.
+func TestNameTooLongReturns400(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	status, _ := f.upload(t, multiFile(t, strings.Repeat("n", 300), map[string]int{"a.bin": 1024}), t.TempDir())
+	if status != http.StatusBadRequest {
+		t.Fatalf("esperava 400, veio %d", status)
+	}
+	if list := f.mgr.ListTorrents(); len(list) != 0 {
+		t.Fatalf("a fila devia continuar vazia: %+v", list)
+	}
+}
+
+// Quarta leitura, item 13: durante a pausa o parcial vira link para um
+// arquivo da pasta de dados; retomar confere de novo e não grava lá.
+func TestResumeRechecksOpenedStorage(t *testing.T) {
+	parent := t.TempDir()
+	dataDir := filepath.Join(parent, "Mare")
+	f := newLocalFixture(t, dataDir)
+	status, added := f.upload(t, multiFile(t, "Album", map[string]int{"a.bin": 1024}), parent)
+	if status != http.StatusCreated || added.Error != nil {
+		t.Fatalf("upload: %d %+v", status, added.Error)
+	}
+	if err := os.MkdirAll(filepath.Join(parent, "Album"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dataDir, "alvo.bin")
+	if err := os.WriteFile(target, []byte("do Maré"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(parent, "Album", "a.bin.part")); err != nil {
+		t.Fatal(err)
+	}
+	status, raw := f.do(t, http.MethodPost, "/api/v1/torrents/"+added.InfoHash+"/resume", "")
+	if status != http.StatusOK {
+		t.Fatalf("resume: %d %s", status, raw)
+	}
+	var resumed model.Torrent
+	if err := json.Unmarshal(raw, &resumed); err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Error == nil || !strings.Contains(resumed.Error.Message, "do próprio Maré") {
+		t.Fatalf("esperava o erro da pasta protegida, veio %+v", resumed.Error)
+	}
+}
+
+// Quarta leitura, item 13: um parcial que é link físico para um arquivo da
+// pasta de dados é recusado na inclusão.
+func TestPartHardLinkToProtectedFileRejected(t *testing.T) {
+	parent := t.TempDir()
+	dataDir := filepath.Join(parent, "Mare")
+	f := newLocalFixture(t, dataDir)
+	if err := os.MkdirAll(filepath.Join(parent, "Album"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dataDir, "alvo.bin")
+	if err := os.WriteFile(target, []byte("do Maré"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(target, filepath.Join(parent, "Album", "a.bin.part")); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := f.upload(t, multiFile(t, "Album", map[string]int{"a.bin": 1024}), parent)
+	if status != http.StatusBadRequest {
+		t.Fatalf("esperava 400, veio %d", status)
+	}
+	if raw, _ := os.ReadFile(target); string(raw) != "do Maré" {
+		t.Fatalf("o arquivo protegido mudou: %q", raw)
+	}
+}

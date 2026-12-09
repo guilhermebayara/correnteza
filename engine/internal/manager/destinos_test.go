@@ -164,3 +164,44 @@ func TestRestoredRefusedOpenShowsError(t *testing.T) {
 		t.Fatalf("o arquivo da pasta de dados mudou: %q", b)
 	}
 }
+
+// Um alvo de link com outro link seguido de "..": sobe a partir do alvo real
+// do link do meio, e não do texto.
+func TestResolvePathDotDotAfterLink(t *testing.T) {
+	a := t.TempDir()
+	b := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(b, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(b, "sub"), filepath.Join(a, "meio")); err != nil {
+		t.Fatal(err)
+	}
+	// a/fora -> a/meio/../x: o ".." sai de b/sub para b, e não volta para a.
+	if err := os.Symlink(filepath.Join(a, "meio")+"/../x", filepath.Join(a, "fora")); err != nil {
+		t.Fatal(err)
+	}
+	realB, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := resolvePath(filepath.Join(a, "fora", "f.bin"))
+	if got != filepath.Join(realB, "x", "f.bin") {
+		t.Fatalf("esperava %s, veio %s", filepath.Join(realB, "x", "f.bin"), got)
+	}
+}
+
+// Caminho escrito num volume presente, com link para outro volume ausente:
+// vale o volume ausente.
+func TestCheckVolumeFollowsLinkToOtherVolume(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "Um", "Pasta"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "Dois", "Dados"), filepath.Join(root, "Um", "Pasta", "atalho")); err != nil {
+		t.Fatal(err)
+	}
+	te := checkVolumePath(root, filepath.Join(root, "Um", "Pasta", "atalho", "a.bin"))
+	if te == nil || te.Code != "volume_offline" {
+		t.Fatalf("esperava volume_offline, veio %+v", te)
+	}
+}

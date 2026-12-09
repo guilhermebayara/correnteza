@@ -3,8 +3,10 @@ package manager
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -56,6 +58,13 @@ func retryableOpenError(volumesRoot, savePath string, err error) *model.TorrentE
 	if errors.Is(err, errProtectedPath) {
 		return nil
 	}
+	// Erro que reconectar o disco não resolve (nome longo demais, nome
+	// inválido, laço de links) é recusa, e não entra na fila.
+	for _, permanent := range []syscall.Errno{syscall.ENAMETOOLONG, syscall.EILSEQ, syscall.EINVAL, syscall.ELOOP} {
+		if errors.Is(err, permanent) {
+			return nil
+		}
+	}
 	var pathErr *os.PathError
 	var linkErr *os.LinkError
 	var errno syscall.Errno
@@ -66,24 +75,29 @@ func retryableOpenError(volumesRoot, savePath string, err error) *model.TorrentE
 }
 
 // resolvePath segue os links de cada parte do caminho que existe, inclusive
-// um link quebrado (pelo alvo escrito nele), e junta o resto como está.
+// um link quebrado (pelo alvo escrito nele), e junta o resto como está. O alvo
+// de um link é resolvido parte a parte, como o sistema faz: um ".." depois de
+// um link sobe a partir do alvo real, e não do texto.
 func resolvePath(p string) string {
-	p = filepath.Clean(p)
 	if !filepath.IsAbs(p) {
-		return p
+		return filepath.Clean(p)
 	}
 	sep := string(filepath.Separator)
 	parts := strings.Split(strings.TrimPrefix(p, sep), sep)
 	resolved := sep
 	hops := 0
 	for i := 0; i < len(parts); i++ {
-		if parts[i] == "" {
+		switch parts[i] {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
 			continue
 		}
 		next := filepath.Join(resolved, parts[i])
 		fi, err := os.Lstat(next)
 		if err != nil {
-			return filepath.Join(append([]string{next}, parts[i+1:]...)...)
+			return filepath.Clean(filepath.Join(append([]string{next}, parts[i+1:]...)...))
 		}
 		if fi.Mode()&os.ModeSymlink == 0 || hops >= 40 {
 			resolved = next
@@ -95,12 +109,11 @@ func resolvePath(p string) string {
 			continue
 		}
 		hops++
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(resolved, target)
-		}
 		rest := append([]string{}, parts[i+1:]...)
-		parts = append(strings.Split(strings.TrimPrefix(filepath.Clean(target), sep), sep), rest...)
-		resolved = sep
+		if filepath.IsAbs(target) {
+			resolved = sep
+		}
+		parts = append(strings.Split(strings.TrimPrefix(target, sep), sep), rest...)
 		i = -1
 	}
 	return resolved
@@ -115,6 +128,9 @@ type pathGuard struct {
 	systemVolumes bool
 	protected     []os.FileInfo
 	stats         map[string]os.FileInfo
+	// protectedPaths e protectedFiles servem à conferência de link físico.
+	protectedPaths []string
+	protectedFiles map[fileKey]bool
 }
 
 func newPathGuard(volumesRoot string, protected []string) *pathGuard {
@@ -123,6 +139,7 @@ func newPathGuard(volumesRoot string, protected []string) *pathGuard {
 	if sys := g.stat("/Volumes"); sys != nil && g.rootInfo != nil && os.SameFile(sys, g.rootInfo) {
 		g.systemVolumes = true
 	}
+	g.protectedPaths = protected
 	for _, r := range protected {
 		if fi := g.stat(r); fi != nil {
 			g.protected = append(g.protected, fi)
@@ -171,28 +188,38 @@ func (g *pathGuard) insideProtected(p string) bool {
 	return false
 }
 
-// volumeName devolve o nome do volume em que p cai: a parte do caminho cuja
-// pasta de cima é a raiz dos volumes.
-func (g *pathGuard) volumeName(p string) string {
+// volumeNames devolve os nomes dos volumes em que p cai, pela grafia escrita
+// e pela resolvida: a parte do caminho cuja pasta de cima é a raiz dos
+// volumes. Um link pode levar de um volume a outro, então valem os dois.
+func (g *pathGuard) volumeNames(p string) []string {
 	if g.rootInfo == nil {
-		return ""
+		return nil
 	}
+	var out []string
 	for _, c := range candidates(p) {
 		for a := c; a != filepath.Dir(a); a = filepath.Dir(a) {
 			if fi := g.stat(filepath.Dir(a)); fi != nil && os.SameFile(fi, g.rootInfo) {
-				return filepath.Base(a)
+				if name := filepath.Base(a); !slices.Contains(out, name) {
+					out = append(out, name)
+				}
+				break
 			}
 		}
 	}
-	return ""
+	return out
 }
 
-// checkVolume confere se o volume em que p cai está montado.
+// checkVolume confere se os volumes em que p cai estão montados.
 func (g *pathGuard) checkVolume(p string) *model.TorrentError {
-	volName := g.volumeName(p)
-	if volName == "" {
-		return nil
+	for _, volName := range g.volumeNames(p) {
+		if te := g.checkVolumeNamed(volName); te != nil {
+			return te
+		}
 	}
+	return nil
+}
+
+func (g *pathGuard) checkVolumeNamed(volName string) *model.TorrentError {
 	volPath := filepath.Join(g.volumesRoot, volName)
 	info, statErr := os.Stat(volPath)
 	if statErr == nil && g.systemVolumes && info.IsDir() && !isMountPoint(g.rootInfo, info) {
@@ -218,6 +245,39 @@ func (g *pathGuard) checkVolume(p string) *model.TorrentError {
 	}
 	return nil
 }
+
+// sharesProtectedInode diz se o arquivo em p, quando existe e tem mais de um
+// nome (link físico), é o mesmo objeto que um arquivo de uma pasta protegida.
+// Só percorre as pastas protegidas quando encontra um arquivo assim.
+func (g *pathGuard) sharesProtectedInode(p string) bool {
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Nlink <= 1 {
+		return false
+	}
+	if g.protectedFiles == nil {
+		g.protectedFiles = map[fileKey]bool{}
+		for _, root := range g.protectedPaths {
+			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+				if err != nil || !d.Type().IsRegular() {
+					return nil
+				}
+				if info, err := d.Info(); err == nil {
+					if s, ok := info.Sys().(*syscall.Stat_t); ok && s.Nlink > 1 {
+						g.protectedFiles[fileKey{uint64(s.Dev), uint64(s.Ino)}] = true
+					}
+				}
+				return nil
+			})
+		}
+	}
+	return g.protectedFiles[fileKey{uint64(st.Dev), uint64(st.Ino)}]
+}
+
+type fileKey struct{ dev, ino uint64 }
 
 // insideProtected é a conferência avulsa de um caminho.
 func insideProtected(p string, roots []string) bool {

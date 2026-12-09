@@ -432,16 +432,18 @@ func (m *Manager) storageFor(infoHash, savePath string) *managedStorage {
 		// fora do ar, isso gravaria no disco interno sob o caminho do volume.
 		// Com os metadados, confere também se algum arquivo do torrent cairia
 		// dentro de uma pasta do próprio Maré (destino acima dela).
-		precheck: func(info *metainfo.Info) error {
+		precheck: func(info *metainfo.Info, openHash metainfo.Hash) error {
 			if pathErr := checkSavePath(volumesRoot, savePath); pathErr != nil {
 				return &destinationError{te: pathErr}
 			}
 			// Cada arquivo e o parcial dele, que o storage abre para escrita,
 			// precisam cair fora das pastas do Maré e num volume montado.
 			guard := newPathGuard(volumesRoot, protected)
-			for _, p := range storageFilePaths(savePath, info, infoHash) {
+			// O nome do arquivo único sem nome usável vem do hash que a
+			// biblioteca passa ao storage, que pode não ser o da fila.
+			for _, p := range storageFilePaths(savePath, info, openHash.HexString()) {
 				for _, c := range []string{p, p + ".part"} {
-					if guard.insideProtected(c) {
+					if guard.insideProtected(c) || guard.sharesProtectedInode(c) {
 						return errProtectedPath
 					}
 					if volErr := guard.checkVolume(c); volErr != nil {
@@ -485,7 +487,7 @@ type managedStorage struct {
 	infoHash   string
 	onIOErr    func(infoHash string, err error)
 	onActivity func()
-	precheck   func(*metainfo.Info) error
+	precheck   func(*metainfo.Info, metainfo.Hash) error
 
 	mu           sync.Mutex
 	torrents     []*managedTorrent
@@ -501,13 +503,19 @@ func (s *managedStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, i
 	mt := &managedTorrent{
 		openFn: func() (storage.TorrentImpl, error) {
 			if s.precheck != nil {
-				if err := s.precheck(info); err != nil {
+				if err := s.precheck(info, infoHash); err != nil {
 					return storage.TorrentImpl{}, err
 				}
 			}
 			return s.inner.OpenTorrent(ctx, info, infoHash)
 		},
-		infoHash:     s.infoHash,
+		infoHash: s.infoHash,
+		recheck: func() error {
+			if s.precheck == nil {
+				return nil
+			}
+			return s.precheck(info, infoHash)
+		},
 		onIOErr:      s.onIOErr,
 		onActivity:   s.onActivity,
 		pieceChanges: &s.pieceChanges,
@@ -546,6 +554,17 @@ func (s *managedStorage) ensureOpen() error {
 	list := append([]*managedTorrent(nil), s.torrents...)
 	s.mu.Unlock()
 	for _, mt := range list {
+		mt.mu.Lock()
+		opened := mt.opened
+		mt.mu.Unlock()
+		// Já aberto: o destino pode ter mudado durante a pausa (pasta trocada
+		// por link, disco que saiu), então a conferência vale de novo.
+		if opened && mt.recheck != nil {
+			if err := mt.recheck(); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := mt.tryOpen(); err != nil {
 			return err
 		}
@@ -554,6 +573,9 @@ func (s *managedStorage) ensureOpen() error {
 }
 
 type managedTorrent struct {
+	// recheck repete a conferência da abertura (volume e pastas protegidas)
+	// para um storage já aberto, antes de voltar a gravar depois de uma pausa.
+	recheck      func() error
 	pieceChanges *atomic.Pointer[pieceChanges]
 	mu           sync.Mutex
 	openFn       func() (storage.TorrentImpl, error)
@@ -1817,7 +1839,13 @@ func (m *Manager) Resume(infoHash string) (model.Torrent, error) {
 	}
 	if e.storageRef != nil {
 		if openErr := e.storageRef.ensureOpen(); openErr != nil {
-			e.err = classifyStorageError(m.volumesRoot, e.savePath, openErr)
+			e.err = retryableOpenError(m.volumesRoot, e.savePath, openErr)
+			if e.err == nil {
+				e.err = &model.TorrentError{
+					Code:    model.TorrentErrorOther,
+					Message: "Os arquivos deste torrent não podem ser gravados no destino: " + openErr.Error(),
+				}
+			}
 			e.downloadSpeed = 0
 			e.uploadSpeed = 0
 			e.t.DisallowDataDownload()
@@ -1880,7 +1908,13 @@ func (m *Manager) Verify(infoHash string) (model.Torrent, error) {
 	}
 	if e.storageRef != nil {
 		if openErr := e.storageRef.ensureOpen(); openErr != nil {
-			e.err = classifyStorageError(m.volumesRoot, e.savePath, openErr)
+			e.err = retryableOpenError(m.volumesRoot, e.savePath, openErr)
+			if e.err == nil {
+				e.err = &model.TorrentError{
+					Code:    model.TorrentErrorOther,
+					Message: "Os arquivos deste torrent não podem ser gravados no destino: " + openErr.Error(),
+				}
+			}
 			e.downloadSpeed = 0
 			e.uploadSpeed = 0
 			e.t.DisallowDataDownload()
