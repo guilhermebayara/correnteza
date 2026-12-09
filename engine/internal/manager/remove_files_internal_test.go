@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/anacrolix/torrent/metainfo"
@@ -161,21 +162,27 @@ func TestDeleteKeepsPartLargerThanFile(t *testing.T) {
 	}
 }
 
-// Arquivo vazio do torrent só sai se o storage abriu nesta execução.
-func TestDeleteZeroLengthOnlyWhenOpened(t *testing.T) {
+// Sem o storage aberto nesta execução (recusado na abertura, inclusive por
+// pasta protegida ou volume, ou nunca aberto) nada sai, mesmo com peças
+// marcadas no banco, e a resposta diz que os arquivos ficaram.
+func TestDeleteNothingWhenStorageNotOpened(t *testing.T) {
 	save := t.TempDir()
-	info := multiInfo("V", map[string]int64{"vazio": 0})
+	info := multiInfo("V", map[string]int64{"vazio": 0, "a.bin": 4})
 	writeTestFile(t, filepath.Join(save, "V", "vazio"), nil)
+	writeTestFile(t, filepath.Join(save, "V", "a.bin"), []byte("1234"))
 	target := conferido(save, info, "a")
 	target.opened = false
-	deleteTorrentData(target, nil, quiet)
-	if !exists(filepath.Join(save, "V", "vazio")) {
-		t.Fatal("arquivo vazio saiu sem o storage ter aberto")
+	res := deleteTorrentData(target, nil, quiet)
+	if res.removed != 0 || !exists(filepath.Join(save, "V", "vazio")) || !exists(filepath.Join(save, "V", "a.bin")) {
+		t.Fatalf("apagou sem o storage aberto: %+v", res)
+	}
+	if !strings.Contains(res.userMessage(), "ficaram no disco") {
+		t.Fatalf("a resposta devia dizer que os arquivos ficaram: %q", res.userMessage())
 	}
 	target.opened = true
 	deleteTorrentData(target, nil, quiet)
-	if exists(filepath.Join(save, "V", "vazio")) {
-		t.Fatal("arquivo vazio do storage aberto devia sair")
+	if exists(filepath.Join(save, "V", "vazio")) || exists(filepath.Join(save, "V", "a.bin")) {
+		t.Fatal("com o storage aberto e as peças conferidas, os arquivos deviam sair")
 	}
 }
 

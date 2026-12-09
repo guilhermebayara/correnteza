@@ -324,9 +324,14 @@ func (tf torrentFiles) rawPaths() []dataFile {
 type deleteResult struct {
 	removed  int
 	firstErr error
+	// notOpened: o storage não abriu nesta execução, então nada foi conferido.
+	notOpened bool
 }
 
 func (r deleteResult) userMessage() string {
+	if r.notOpened {
+		return "Saiu da lista, mas os arquivos ficaram no disco: o Maré não chegou a abri-los desde que foi aberto."
+	}
 	if r.firstErr == nil {
 		return ""
 	}
@@ -339,8 +344,8 @@ func (r deleteResult) userMessage() string {
 // deleteTorrentData apaga só o que o motor gravou e conferiu deste torrent:
 // o arquivo final com o tamanho exato e todas as peças concluídas, o .part
 // com alguma peça conferida e tamanho até o do arquivo, e o arquivo vazio que
-// a abertura criou. Árvore que o storage recusa nunca foi gravada e não
-// perde nada. Pula o que outro item da fila usa e não segue link dentro da
+// a abertura criou. Sem o storage aberto nesta execução, ou com uma árvore
+// que o storage recusa, nada sai. Pula o que outro item da fila usa e não segue link dentro da
 // árvore do torrent. Depois tira as pastas que ficaram vazias.
 func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.Logger) deleteResult {
 	var res deleteResult
@@ -352,6 +357,15 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 		logger.Printf("warning: %v", err)
 	}
 
+	// Só o storage aberto nesta execução passou pelas regras de abertura da
+	// árvore inteira (caminhos, links e, com a API local, pastas protegidas e
+	// volume). Sem ele, o banco de peças pode falar de arquivos que o motor
+	// agora se recusa a gravar.
+	if !target.opened {
+		logger.Printf("warning: nada apagado, o storage de %s não abriu nesta execução", target.infoHash)
+		res.notOpened = true
+		return res
+	}
 	files, err := target.files()
 	if err != nil {
 		logger.Printf("warning: nada apagado, o motor nunca gravou este torrent: %v", err)
@@ -392,7 +406,7 @@ func deleteTorrentData(target torrentFiles, others []torrentFiles, logger *log.L
 			var ours bool
 			switch {
 			case f.length == 0:
-				ours = !candidate.partial && fi.Size() == 0 && target.opened
+				ours = !candidate.partial && fi.Size() == 0
 			case candidate.partial:
 				ours = fi.Size() <= f.length && done > 0
 			default:

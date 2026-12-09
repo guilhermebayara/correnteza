@@ -149,6 +149,9 @@ type Manager struct {
 	queueMu         sync.Mutex
 	entries         map[string]*entry
 	pendingRemovals map[string]model.PersistedTorrent
+	// removalOpened guarda, para a remoção pendente, se o storage do item
+	// tinha aberto antes de o cliente soltar o torrent.
+	removalOpened map[string]bool
 
 	archivedReceivedBytes int64
 	archivedSentBytes     int64
@@ -258,6 +261,7 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		lightUploadLimit:     model.DefaultLightUploadLimit,
 		entries:              make(map[string]*entry),
 		pendingRemovals:      make(map[string]model.PersistedTorrent),
+		removalOpened:        make(map[string]bool),
 		counterFlushInterval: flushInterval,
 		lastCounterSaveAt:    time.Now(),
 		tickerInterval:       interval,
@@ -1952,6 +1956,7 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 		delete(m.entries, key)
 		pending = persistedTorrent(e)
 		m.pendingRemovals[key] = pending
+		m.removalOpened[key] = e.storageRef != nil && e.storageRef.wasOpened()
 		if e.cancelWait != nil {
 			e.cancelWait()
 		}
@@ -1988,9 +1993,10 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 	var info *metainfo.Info
 	var infoErr error
 	opened := false
+	opened = m.removalOpened[key]
+	delete(m.removalOpened, key)
 	if e != nil {
 		info = e.t.Info()
-		opened = e.storageRef != nil && e.storageRef.wasOpened()
 	} else {
 		info, infoErr = m.cachedInfo(key)
 	}
