@@ -1585,6 +1585,24 @@ func (m *Manager) waitForMetadata(ctx context.Context, infoHash string, t *torre
 }
 
 func (m *Manager) onMetadataReadyLocked(waitCtx context.Context, e *entry) {
+	// Item restaurado ou magnet com metadados tardios: a abertura recusada
+	// aparece como erro do item, em vez de um torrent parado sem motivo.
+	if e.err == nil && e.storageRef != nil {
+		if openErr := e.storageRef.openErr(); openErr != nil {
+			te := retryableOpenError(m.volumesRoot, e.savePath, openErr)
+			if te == nil {
+				te = &model.TorrentError{
+					Code:    model.TorrentErrorOther,
+					Message: "Os arquivos deste torrent não podem ser gravados no destino: " + openErr.Error(),
+				}
+			}
+			e.err = te
+			e.downloadSpeed = 0
+			e.uploadSpeed = 0
+			e.t.DisallowDataDownload()
+			e.t.DisallowDataUpload()
+		}
+	}
 	if e.t.Name() != "" {
 		e.name = e.t.Name()
 	}

@@ -106,3 +106,61 @@ func TestProtectedRootByIdentity(t *testing.T) {
 		t.Fatal("pasta vizinha contou como protegida")
 	}
 }
+
+// Item restaurado cuja abertura a proteção recusa (o .part virou link para
+// a pasta de dados) aparece com erro e não grava nada.
+func TestRestoredRefusedOpenShowsError(t *testing.T) {
+	parent := t.TempDir()
+	dataDir := filepath.Join(parent, "Mare")
+	logger := log.New(io.Discard, "", 0)
+	info := metainfo.Info{Name: "Album", PieceLength: 16384, Pieces: make([]byte, 20),
+		Files: []metainfo.FileInfo{{Path: []string{"a.bin"}, Length: 1024}}}
+	infoBytes, err := bencode.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := (&metainfo.MetaInfo{InfoBytes: infoBytes}).Write(&buf); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewWithOptions(dataDir, Options{DefaultSavePath: t.TempDir(), VolumesRoot: t.TempDir()}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := m.AddTorrentBytes(buf.Bytes(), parent, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dataDir, "alvo.bin")
+	if err := os.WriteFile(target, []byte("do Maré"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(parent, "Album"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(parent, "Album", "a.bin.part")); err != nil {
+		t.Fatal(err)
+	}
+
+	m2, err := NewWithOptions(dataDir, Options{DefaultSavePath: t.TempDir(), VolumesRoot: t.TempDir()}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m2.Close()
+	got, err := m2.GetTorrent(added.InfoHash)
+	if err != nil || got.Error == nil || !strings.Contains(got.Error.Message, "do próprio Maré") {
+		t.Fatalf("esperava o erro da pasta protegida: %+v %v", got.Error, err)
+	}
+	if _, err := m2.Resume(added.InfoHash); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := m2.GetTorrent(added.InfoHash); got.Error == nil {
+		t.Fatal("retomar não pode limpar a recusa")
+	}
+	if b, _ := os.ReadFile(target); string(b) != "do Maré" {
+		t.Fatalf("o arquivo da pasta de dados mudou: %q", b)
+	}
+}
