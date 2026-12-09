@@ -419,15 +419,23 @@ func (m *Manager) storageFor(infoHash, savePath string) *managedStorage {
 		inner = m.wrapStorage(base)
 	}
 	volumesRoot := m.volumesRoot
+	protected := m.protectedRoots
 	s := &managedStorage{
 		inner:      inner,
 		infoHash:   infoHash,
 		onActivity: m.onStorageActivity,
 		// A biblioteca cria pastas e arquivos vazios ao abrir. Com o destino
 		// fora do ar, isso gravaria no disco interno sob o caminho do volume.
-		precheck: func() error {
+		// Com os metadados, confere também se algum arquivo do torrent cairia
+		// dentro de uma pasta do próprio Maré (destino acima dela).
+		precheck: func(info *metainfo.Info) error {
 			if pathErr := checkSavePath(volumesRoot, savePath); pathErr != nil {
 				return errors.New(pathErr.Message)
+			}
+			for _, p := range storageFilePaths(savePath, info, infoHash) {
+				if insideProtected(p, protected) {
+					return errors.New(protectedPathMessage)
+				}
 			}
 			return nil
 		},
@@ -465,7 +473,7 @@ type managedStorage struct {
 	infoHash   string
 	onIOErr    func(infoHash string, err error)
 	onActivity func()
-	precheck   func() error
+	precheck   func(*metainfo.Info) error
 
 	mu           sync.Mutex
 	torrents     []*managedTorrent
@@ -481,7 +489,7 @@ func (s *managedStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, i
 	mt := &managedTorrent{
 		openFn: func() (storage.TorrentImpl, error) {
 			if s.precheck != nil {
-				if err := s.precheck(); err != nil {
+				if err := s.precheck(info); err != nil {
 					return storage.TorrentImpl{}, err
 				}
 			}
@@ -1335,6 +1343,21 @@ func (m *Manager) GetTorrent(infoHash string) (model.Torrent, error) {
 	return m.buildAndTrackTorrentLocked(e, time.Now().UTC()), nil
 }
 
+// usableInfoHashes repete a condição que faz a biblioteca entrar em pânico
+// (torrent.go, eachShortInfohash): o v1 igual aos 20 primeiros bytes do v2,
+// contando o valor zero de um hash ausente. O pânico acontece com a trava do
+// cliente presa, então a conferência vem antes de chamar a biblioteca.
+func usableInfoHashes(spec *torrent.TorrentSpec) bool {
+	var v2Short metainfo.Hash
+	if spec.InfoHashV2.Ok {
+		if spec.InfoHashV2.Value == (infohash_v2.T{}) {
+			return false
+		}
+		v2Short = *spec.InfoHashV2.Value.ToShort()
+	}
+	return spec.InfoHash != v2Short
+}
+
 // AddMagnet adds a torrent from a magnet URI.
 func (m *Manager) AddMagnet(uri, savePath string, paused bool) (model.Torrent, error) {
 	trimmed := strings.TrimSpace(uri)
@@ -1345,12 +1368,8 @@ func (m *Manager) AddMagnet(uri, savePath string, paused bool) (model.Torrent, e
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	// Sem infohash utilizável a biblioteca entra em pânico na inclusão e
-	// derruba a conexão sem resposta.
-	v1Missing := spec.InfoHash == (metainfo.Hash{})
-	v2Zero := spec.InfoHashV2.Ok && spec.InfoHashV2.Value == (infohash_v2.T{})
-	if v2Zero || (v1Missing && !spec.InfoHashV2.Ok) {
-		return model.Torrent{}, fmt.Errorf("%w: invalid magnet URI: missing info hash", ErrBadRequest)
+	if !usableInfoHashes(spec) {
+		return model.Torrent{}, fmt.Errorf("%w: invalid magnet URI: unusable info hash", ErrBadRequest)
 	}
 	return m.addSpec(spec, trimmed, nil, savePath, paused, nil, nil, 0, 0, false, nil, time.Now().UTC(), true, false)
 }
@@ -1398,6 +1417,9 @@ func (m *Manager) addSpec(
 		return model.Torrent{}, fmt.Errorf("%w: invalid savePath: %v", ErrBadRequest, err)
 	}
 
+	if !usableInfoHashes(spec) {
+		return model.Torrent{}, fmt.Errorf("%w: unusable info hash", ErrBadRequest)
+	}
 	ih := strings.ToLower(spec.InfoHash.HexString())
 	m.queueMu.Lock()
 	defer m.queueMu.Unlock()
@@ -1426,8 +1448,16 @@ func (m *Manager) addSpec(
 		// Destino presente e a biblioteca recusou os caminhos do .torrent
 		// (fora da pasta, link para fora): não entra na fila.
 		if openErr := managedStor.openErr(); openErr != nil {
-			t.Drop()
-			return model.Torrent{}, fmt.Errorf("%w: os arquivos deste torrent não podem ser gravados no destino: %v", ErrBadRequest, openErr)
+			// O destino pode ter saído do ar entre a conferência e a
+			// abertura: aí a inclusão fica, com o erro, para retomar depois.
+			if laterErr := checkSavePath(volumesRoot, cleanedDir); laterErr != nil {
+				pathErr = laterErr
+				t.DisallowDataDownload()
+				t.DisallowDataUpload()
+			} else {
+				t.Drop()
+				return model.Torrent{}, fmt.Errorf("%w: os arquivos deste torrent não podem ser gravados no destino: %v", ErrBadRequest, openErr)
+			}
 		}
 	}
 
@@ -2696,19 +2726,32 @@ func prepareTorrentSavePath(volumesRoot string, protected []string, targetDir st
 	}, nil
 }
 
+// checkVolumePath reconhece o volume pelo caminho escrito e pelo caminho real
+// (seguindo links), sem diferenciar maiúsculas, como o APFS padrão. Em
+// /Volumes, uma pasta que sobrou no ponto de montagem não conta como disco:
+// o volume precisa estar montado, com dispositivo diferente do de /Volumes.
 func checkVolumePath(volumesRoot, savePath string) *model.TorrentError {
 	cleanRoot := filepath.Clean(volumesRoot)
-	cleanPath := filepath.Clean(savePath)
-	rel, err := filepath.Rel(cleanRoot, cleanPath)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil
+	volName := ""
+	for _, root := range []string{cleanRoot, realPath(cleanRoot)} {
+		for _, candidate := range []string{filepath.Clean(savePath), realPath(savePath)} {
+			if name := volumeNameUnder(root, candidate); name != "" {
+				volName = name
+				break
+			}
+		}
+		if volName != "" {
+			break
+		}
 	}
-	volName := rel
-	if idx := strings.IndexRune(rel, filepath.Separator); idx >= 0 {
-		volName = rel[:idx]
+	if volName == "" {
+		return nil
 	}
 	volPath := filepath.Join(cleanRoot, volName)
 	info, statErr := os.Stat(volPath)
+	if statErr == nil && cleanRoot == "/Volumes" && info.IsDir() && !isMountPoint(cleanRoot, info) {
+		statErr = os.ErrNotExist
+	}
 	if errors.Is(statErr, os.ErrNotExist) {
 		return &model.TorrentError{
 			Code:    model.TorrentErrorVolumeOffline,

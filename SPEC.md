@@ -58,7 +58,7 @@ Authorization: Bearer <token>
 
 The token is validated using constant-time comparison (`crypto/subtle.ConstantTimeCompare`).
 
-Before the token, the engine refuses any request that carries an `Origin` header (browsers send it; the app never does) and any request whose `Host` is not `127.0.0.1`, `localhost` or `::1`, with any port. Both answer `403 forbidden`, even with a valid token, so a web page reaching the port by DNS rebinding cannot use the API.
+Before the token, the engine refuses any request that carries an `Origin` header, even an empty one (browsers send it; the app never does), and any request whose `Host` is not `127.0.0.1`, `localhost` or `::1`, with any port. Both answer `403 forbidden`, even with a valid token, so a web page reaching the port by DNS rebinding cannot use the API.
 
 If the header is missing, malformed, or the token does not match:
 - Status: `401 Unauthorized`
@@ -262,7 +262,7 @@ A resposta já contém os valores arredondados. O motor muda os limites sem rein
 ```
 - **Response `200 OK`**: `<Settings>`
 - **Erros**. O PATCH devolve `400 bad_request` se algum limite for negativo ou exceder 1.000.000.000 B/s, ou se `defaultSavePath` estiver vazio ou não puder ser resolvido ou criado como pasta. Nenhuma configuração muda quando o PATCH é rejeitado.
-- **`defaultSavePath`**. Uma pasta existente é aceita; uma pasta ausente só é criada quando a pasta acima dela existe (o motor cria só a última parte). Um caminho sob um volume desconectado em `/Volumes` é recusado sem criar nada. A pasta de dados do motor e o pacote `.app` do Maré, e qualquer pasta dentro deles, são recusados, comparando o caminho real sem diferenciar maiúsculas.
+- **`defaultSavePath`**. Uma pasta existente é aceita; uma pasta ausente só é criada quando a pasta acima dela existe (o motor cria só a última parte). Um caminho sob um volume desconectado em `/Volumes` é recusado sem criar nada. O motor reconhece o volume pelo caminho escrito e pelo caminho real (um link para `/Volumes` conta), sem diferenciar maiúsculas, e uma pasta que sobrou em `/Volumes/<nome>` sem disco montado conta como volume desconectado. A pasta de dados do motor e o pacote `.app` do Maré, e qualquer pasta dentro deles, são recusados, comparando o caminho real sem diferenciar maiúsculas.
 
 ### `GET /api/v1/torrents`
 
@@ -298,7 +298,7 @@ Adds a torrent from a `magnet:` URI. If the torrent already exists, returns `200
   - `savePath` (`string`, optional): Defaults to `settings.defaultSavePath`.
   - `paused` (`bool`, optional): Defaults to `false`.
 - **Response `201 Created`**: `<Torrent>`
-- **Errors**: `400 bad_request` if `uri` is missing or invalid, including a magnet without a usable info hash (no `xt`, or an all-zero `btih` or `btmh`), or if `savePath` is inside the engine data folder or the app bundle.
+- **Errors**: `400 bad_request` if `uri` is missing or invalid, including a magnet without a usable info hash: no `xt`, an all-zero `btmh`, or a `btih` equal to the first 20 bytes of the `btmh` (an absent hash counts as zero, so an all-zero `btih` without `btmh`, or a `btmh` whose first 20 bytes are zero without `btih`, is refused), or if `savePath` is inside the engine data folder or the app bundle.
 
 ### `POST /api/v1/torrents/file`
 
@@ -309,7 +309,7 @@ Adds a torrent from an uploaded `.torrent` file via `multipart/form-data`.
   - `savePath` (optional string): Defaults to `settings.defaultSavePath`.
   - `paused` (optional string `"true"` / `"false"`): Defaults to `"false"`.
 - **Response `201 Created`**: `<Torrent>`
-- **Errors**: `400 bad_request` if `file` is missing, exceeds size limit, is not valid bencoded metainfo, or is rejected by the torrent client; if `savePath` is inside the engine data folder or the app bundle; or if the destination is present but the storage refuses the torrent's paths (for example a symbolic link that leaves the destination). In the last case the torrent does not enter the queue.
+- **Errors**: `400 bad_request` if `file` is missing, exceeds size limit, is not valid bencoded metainfo, or is rejected by the torrent client; if `savePath` is inside the engine data folder or the app bundle; if any of the torrent's file paths would fall inside the engine data folder or the app bundle (a destination above one of them); or if the destination is present but the storage refuses the torrent's paths (for example a symbolic link that leaves the destination). In those cases the torrent does not enter the queue, the client releases it and nothing is cached. If the destination goes away between the check and the storage opening, the torrent enters the queue with its `error` set, as below.
 - **Destination unavailable**: with a disconnected volume or a missing folder, the torrent enters the queue with its `error` set and the storage stays closed, so no folder or empty file is created until `resume` finds the destination again.
 
 ### `POST /api/v1/torrents/{infoHash}/pause`

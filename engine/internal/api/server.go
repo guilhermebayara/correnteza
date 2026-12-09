@@ -60,7 +60,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// O app nunca manda Origin; navegador manda. Recusa antes do token
 		// para que nenhuma página web use a API, mesmo se o token vazar.
-		if r.Header.Get("Origin") != "" {
+		if _, ok := r.Header["Origin"]; ok {
 			writeError(w, http.StatusForbidden, "forbidden", "requests from web pages are not allowed")
 			return
 		}

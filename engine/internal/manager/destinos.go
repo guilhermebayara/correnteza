@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+
+	"github.com/anacrolix/torrent/metainfo"
 )
 
 const protectedPathMessage = "Essa pasta é do próprio Maré. Escolha outra pasta para os downloads."
@@ -57,4 +60,57 @@ func realPath(p string) string {
 		}
 		rest = append(rest, filepath.Base(cur))
 	}
+}
+
+// volumeNameUnder devolve o nome do volume quando p fica dentro de root,
+// comparando sem diferenciar maiúsculas, ou vazio.
+func volumeNameUnder(root, p string) string {
+	lowRoot := strings.ToLower(filepath.Clean(root))
+	lowPath := strings.ToLower(filepath.Clean(p))
+	prefix := lowRoot + string(filepath.Separator)
+	if lowRoot == string(filepath.Separator) || !strings.HasPrefix(lowPath, prefix) {
+		return ""
+	}
+	rest := filepath.Clean(p)[len(prefix):]
+	if idx := strings.IndexRune(rest, filepath.Separator); idx >= 0 {
+		rest = rest[:idx]
+	}
+	return rest
+}
+
+// isMountPoint diz se a pasta do volume está em outro dispositivo que a raiz
+// dos volumes, ou seja, se há um disco montado ali.
+func isMountPoint(root string, vol os.FileInfo) bool {
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return true
+	}
+	a, okA := vol.Sys().(*syscall.Stat_t)
+	b, okB := rootInfo.Sys().(*syscall.Stat_t)
+	if !okA || !okB {
+		return true
+	}
+	return uint64(a.Dev) != uint64(b.Dev)
+}
+
+// storageFilePaths repete a regra de caminho do storage de arquivos da
+// anacrolix (storage.NewFileOpts com o TorrentDirMaker padrão).
+func storageFilePaths(savePath string, info *metainfo.Info, infoHash string) []string {
+	if info == nil {
+		return nil
+	}
+	dir := filepath.Clean(savePath)
+	var out []string
+	for _, fi := range info.UpvertedFiles() {
+		var parts []string
+		if info.BestName() != metainfo.NoName {
+			parts = append(parts, info.BestName())
+		}
+		p := filepath.Join(dir, filepath.Join(append(parts, fi.BestPath()...)...))
+		if filepath.Clean(p) == dir && !info.IsDir() {
+			p = filepath.Join(dir, infoHash)
+		}
+		out = append(out, p)
+	}
+	return out
 }

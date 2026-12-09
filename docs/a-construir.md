@@ -51,6 +51,9 @@ Decisão de 07/12 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app
 - A fila SSE acumula transições enquanto o cliente não lê. Na COR-13, 4.096 ficaram pendentes e chegaram em ordem quando a leitura voltou. Definir um teto por cliente quando houver outro consumidor além do app.
 - Corpo JSON da API: rejeitar sobra depois do primeiro valor e campo desconhecido. Hoje o limite de 1 MiB protege a leitura e o resto é ignorado (revisão da API local, 09/12).
 - `infoHash` nas rotas: responder formato inválido com 400 em vez de 404. Hoje o mapa impede que um valor fora do formato alcance uma entrada (revisão da API local, 09/12).
+- Modo dos arquivos que o motor não regrava (cache órfão, `.tmp` que sobrou, banco de peças em `0660` ou no modo do SQLite). A pasta de dados em `0700` já fecha o acesso; uniformizar se a pasta mudar de lugar (releitura da API local, 09/12).
+- Upload de `.torrent` que completa um magnet já na fila usa o storage do magnet, e uma recusa de caminhos aparece como erro do item em vez de 400 (releitura da API local, 09/12).
+- Destino por link que muda entre a conferência e a abertura do storage passa pela proteção das pastas do Maré. Exige outro processo mexendo no link no mesmo instante (releitura da API local, 09/12).
 - Nas medições da COR-14, a janela do Debug reapareceu sozinha na `main` e na branch, sem passar pelo gancho de reabertura. Causa indeterminada. Investigar se ocorrer em uso real.
 
 ## Só o Gui

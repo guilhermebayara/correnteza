@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
 
 	"correnteza/engine/internal/api"
 	"correnteza/engine/internal/manager"
@@ -270,6 +272,23 @@ func TestUploadRefusedByStorageReturns400(t *testing.T) {
 	if list := f.mgr.ListTorrents(); len(list) != 0 {
 		t.Fatalf("a fila devia continuar vazia: %+v", list)
 	}
+	// O cliente soltou o torrent: o mesmo arquivo entra num destino bom.
+	status, added := f.upload(t, multiFile(t, "Fora", map[string]int{"a.bin": 1024}), t.TempDir())
+	if status != http.StatusCreated {
+		t.Fatalf("o cliente devia aceitar o torrent de novo, veio %d", status)
+	}
+	if _, err := f.mgr.Remove(added.InfoHash, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(f.dataDir, "torrents")); len(entries) != 0 {
+		t.Fatalf("sobrou cache do torrent recusado: %v", entries)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(f.dataDir, "state.json")); strings.Contains(string(raw), added.InfoHash) {
+		t.Fatalf("o torrent recusado ficou no state.json: %s", raw)
+	}
 }
 
 // Item 2: pedido com Origin ou com Host fora do local é recusado mesmo com o
@@ -278,6 +297,7 @@ func TestRejectsBrowserOriginAndForeignHost(t *testing.T) {
 	f := newLocalFixture(t, t.TempDir())
 	cases := []func(*http.Request){
 		func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
+		func(r *http.Request) { r.Header["Origin"] = []string{""} },
 		func(r *http.Request) { r.Host = "evil.example" },
 		func(r *http.Request) { r.Host = "evil.example:1234" },
 	}
@@ -312,4 +332,115 @@ func TestRejectsBrowserOriginAndForeignHost(t *testing.T) {
 func jsonString(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)
+}
+
+// Item 9: alias da pasta de volumes e outra grafia de maiúsculas também
+// contam como o volume, e o PATCH não cria nada no disco interno.
+func TestOfflineVolumeByAliasOrCase(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	alias := filepath.Join(t.TempDir(), "atalho")
+	if err := os.Symlink(f.volRoot, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		filepath.Join(alias, "ExtDisk", "Torrents"),
+		filepath.Join(strings.ToUpper(f.volRoot), "ExtDisk", "Torrents"),
+	} {
+		status, _ := f.do(t, http.MethodPatch, "/api/v1/settings", `{"defaultSavePath":`+jsonString(p)+`}`)
+		if status != http.StatusBadRequest {
+			t.Fatalf("%s: esperava 400, veio %d", p, status)
+		}
+		status, added := f.upload(t, multiFile(t, "Alias", map[string]int{"zero.txt": 0, "a.bin": 1024}), p)
+		if status == http.StatusCreated {
+			if added.Error == nil || added.Error.Code != model.TorrentErrorVolumeOffline {
+				t.Fatalf("%s: esperava volume_offline, veio %+v", p, added.Error)
+			}
+			_, _ = f.mgr.Remove(added.InfoHash, false)
+		}
+	}
+	if entries, _ := os.ReadDir(f.volRoot); len(entries) != 0 {
+		t.Fatalf("o motor criou pastas sob o volume ausente: %v", entries)
+	}
+}
+
+// Item 10: destino acima da pasta de dados com o torrent no nome dela faria
+// os arquivos caírem lá dentro.
+func TestDestinationAboveProtectedRootRejected(t *testing.T) {
+	parent := t.TempDir()
+	dataDir := filepath.Join(parent, "Mare")
+	f := newLocalFixture(t, dataDir)
+	status, _ := f.upload(t, multiFile(t, "Mare", map[string]int{"state.json": 1024}), parent)
+	if status != http.StatusBadRequest {
+		t.Fatalf("esperava 400, veio %d", status)
+	}
+	if list := f.mgr.ListTorrents(); len(list) != 0 {
+		t.Fatalf("a fila devia continuar vazia: %+v", list)
+	}
+}
+
+// Item 12: hashes que a biblioteca trata como iguais devolvem 400 e o
+// cliente segue respondendo.
+func TestCollidingMagnetHashesReturn400(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	v2 := "caf1e1c30e81cb361b9ee167c4aa64228a7fa4fa9f6105232b28ad099f3a302e"
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, uri := range []string{
+		"magnet:?xt=urn:btih:" + v2[:40] + "&xt=urn:btmh:1220" + v2,
+		"magnet:?xt=urn:btmh:1220" + strings.Repeat("0", 40) + v2[40:],
+	} {
+		req, _ := http.NewRequest(http.MethodPost, f.ts.URL+"/api/v1/torrents/magnet", strings.NewReader(`{"uri":`+jsonString(uri)+`}`))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s: conexão caiu: %v", uri, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: esperava 400, veio %d", uri, resp.StatusCode)
+		}
+	}
+	status, _ := f.do(t, http.MethodPost, "/api/v1/torrents/magnet", `{"uri":"magnet:?xt=urn:btmh:1220`+v2+`","paused":true}`)
+	if status != http.StatusCreated {
+		t.Fatalf("o cliente devia seguir aceitando magnet válido, veio %d", status)
+	}
+}
+
+type dropVolumeStorage struct {
+	storage.ClientImplCloser
+	volDir string
+}
+
+func (s *dropVolumeStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, ih metainfo.Hash) (storage.TorrentImpl, error) {
+	_ = os.RemoveAll(s.volDir)
+	return storage.TorrentImpl{}, errors.New("disco saiu durante a abertura")
+}
+
+// Item 13: o disco sai entre a conferência e a abertura. A inclusão fica na
+// fila com o erro, para retomar quando o disco voltar.
+func TestDestinationLostDuringOpenKeepsEntry(t *testing.T) {
+	logger := log.New(io.Discard, "", 0)
+	volRoot := t.TempDir()
+	volDir := filepath.Join(volRoot, "ExtDisk")
+	save := filepath.Join(volDir, "Torrents")
+	if err := os.MkdirAll(save, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{
+		DefaultSavePath: t.TempDir(),
+		VolumesRoot:     volRoot,
+		WrapStorage: func(inner storage.ClientImplCloser) storage.ClientImplCloser {
+			return &dropVolumeStorage{ClientImplCloser: inner, volDir: volDir}
+		},
+	}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	added, err := mgr.AddTorrentBytes(multiFile(t, "Cai", map[string]int{"a.bin": 1024}), save, true)
+	if err != nil {
+		t.Fatalf("esperava a inclusão na fila com erro, veio %v", err)
+	}
+	if added.Error == nil || added.Error.Code != model.TorrentErrorVolumeOffline {
+		t.Fatalf("esperava volume_offline, veio %+v", added.Error)
+	}
 }
