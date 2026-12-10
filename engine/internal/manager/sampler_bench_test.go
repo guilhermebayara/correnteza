@@ -51,7 +51,7 @@ func setupSamplerTick4096Files(tb testing.TB, partial bool) func() {
 	}
 	if partial {
 		selected := false
-		if _, err := m.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: 0, Selected: &selected}}); err != nil {
+		if _, err := m.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{{Index: model.FileIndex(0), Selected: &selected}}); err != nil {
 			tb.Fatal(err)
 		}
 	}

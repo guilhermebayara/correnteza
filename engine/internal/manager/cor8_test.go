@@ -243,7 +243,7 @@ func TestSamplerStopsWithNoSelectedFiles(t *testing.T) {
 		t.Fatal("o sampler não começou com o arquivo selecionado")
 	}
 	got, err := mgr.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{
-		{Index: 0, Selected: boolPtr(false)},
+		{Index: model.FileIndex(0), Selected: boolPtr(false)},
 	})
 	if err != nil || got.TotalBytes != 0 {
 		t.Fatalf("torrent depois de desmarcar: %+v, %v", got, err)

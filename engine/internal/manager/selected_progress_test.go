@@ -84,7 +84,7 @@ func TestSelectedProgressMatchesFileSum(t *testing.T) {
 		var updates []model.FileSelectionUpdate
 		for i := range info.Files {
 			selected := all || rng.IntN(2) == 0
-			updates = append(updates, model.FileSelectionUpdate{Index: i, Selected: &selected})
+			updates = append(updates, model.FileSelectionUpdate{Index: model.FileIndex(i), Selected: &selected})
 		}
 		if _, err := m.UpdateFiles(added.InfoHash, updates); err != nil {
 			t.Fatal(err)
@@ -112,7 +112,7 @@ func TestSelectedProgressMatchesFileSum(t *testing.T) {
 		if step%7 == 0 {
 			selected, priority := rng.IntN(2) == 0, model.FilePriorityHigh
 			if _, err := m.UpdateFiles(added.InfoHash, []model.FileSelectionUpdate{
-				{Index: rng.IntN(len(info.Files)), Selected: &selected, Priority: &priority},
+				{Index: model.FileIndex(rng.IntN(len(info.Files))), Selected: &selected, Priority: &priority},
 			}); err != nil {
 				t.Fatal(err)
 			}

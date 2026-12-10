@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 
@@ -51,8 +52,26 @@ func NewHandler(mgr *manager.Manager, token string, logger *log.Logger) http.Han
 	return s.authMiddleware(mux)
 }
 
+// localHostnames são os nomes aceitos no cabeçalho Host. O motor só escuta em
+// 127.0.0.1; outro nome indica uma página web chegando por DNS rebinding.
+var localHostnames = map[string]bool{"127.0.0.1": true, "localhost": true, "::1": true}
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// O app nunca manda Origin; navegador manda. Recusa antes do token
+		// para que nenhuma página web use a API, mesmo se o token vazar.
+		if _, ok := r.Header["Origin"]; ok {
+			writeError(w, http.StatusForbidden, "forbidden", "requests from web pages are not allowed")
+			return
+		}
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if !localHostnames[strings.ToLower(strings.Trim(host, "[]"))] {
+			writeError(w, http.StatusForbidden, "forbidden", "unexpected Host header")
+			return
+		}
 		auth := r.Header.Get("Authorization")
 		const prefix = "Bearer "
 		if !strings.HasPrefix(auth, prefix) {

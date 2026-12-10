@@ -58,6 +58,8 @@ Authorization: Bearer <token>
 
 The token is validated using constant-time comparison (`crypto/subtle.ConstantTimeCompare`).
 
+Before the token, the engine refuses any request that carries an `Origin` header, even an empty one (browsers send it; the app never does), and any request whose `Host` is not `127.0.0.1`, `localhost` or `::1`, with any port. Both answer `403 forbidden`, even with a valid token, so a web page reaching the port by DNS rebinding cannot use the API.
+
 If the header is missing, malformed, or the token does not match:
 - Status: `401 Unauthorized`
 - Content-Type: `application/json`
@@ -260,6 +262,7 @@ A resposta já contém os valores arredondados. O motor muda os limites sem rein
 ```
 - **Response `200 OK`**: `<Settings>`
 - **Erros**. O PATCH devolve `400 bad_request` se algum limite for negativo ou exceder 1.000.000.000 B/s, ou se `defaultSavePath` estiver vazio ou não puder ser resolvido ou criado como pasta. Nenhuma configuração muda quando o PATCH é rejeitado.
+- **`defaultSavePath`**. Uma pasta existente é aceita; uma pasta ausente só é criada quando a pasta acima dela existe (o motor cria só a última parte). Um caminho sob um volume desconectado em `/Volumes` é recusado sem criar nada. O motor reconhece as pastas pela identidade no disco (dispositivo e inode), e não pelo texto: um link, outra grafia de maiúsculas e o firmlink do APFS (`/System/Volumes/Data/Volumes`) contam como `/Volumes`, e o mesmo vale para a pasta de dados. Uma pasta que sobrou em `/Volumes/<nome>` sem disco montado conta como volume desconectado. A pasta de dados do motor e o pacote `.app` do Maré, e qualquer pasta dentro deles, são recusados. Um caminho com uma parte longa demais ou inválida para o sistema de arquivos é recusado com `400`.
 
 ### `GET /api/v1/torrents`
 
@@ -295,7 +298,7 @@ Adds a torrent from a `magnet:` URI. If the torrent already exists, returns `200
   - `savePath` (`string`, optional): Defaults to `settings.defaultSavePath`.
   - `paused` (`bool`, optional): Defaults to `false`.
 - **Response `201 Created`**: `<Torrent>`
-- **Errors**: `400 bad_request` if `uri` is missing or invalid.
+- **Errors**: `400 bad_request` if `uri` is missing or invalid, including a magnet without a usable info hash: no `xt`, an all-zero `btmh`, or a `btih` equal to the first 20 bytes of the `btmh` (an absent hash counts as zero, so an all-zero `btih` without `btmh`, or a `btmh` whose first 20 bytes are zero without `btih`, is refused), or if `savePath` is inside the engine data folder or the app bundle.
 
 ### `POST /api/v1/torrents/file`
 
@@ -306,7 +309,9 @@ Adds a torrent from an uploaded `.torrent` file via `multipart/form-data`.
   - `savePath` (optional string): Defaults to `settings.defaultSavePath`.
   - `paused` (optional string `"true"` / `"false"`): Defaults to `"false"`.
 - **Response `201 Created`**: `<Torrent>`
-- **Errors**: `400 bad_request` if `file` is missing, exceeds size limit, or is not valid bencoded metainfo.
+- **Errors**: `400 bad_request` if `file` is missing, exceeds size limit, is not valid bencoded metainfo, or is rejected by the torrent client; if `savePath` is inside the engine data folder or the app bundle; if any of the torrent's file paths, or the `.part` path the storage writes to, would fall inside the engine data folder or the app bundle (a destination above one of them, a symbolic link to a file there, or a hard link to one of its files); if any of those paths is a file with more than one hard link (the engine cannot find every name of an inode, so it refuses any shared one); if a link among those paths leads outside the destination; or if the destination is present but the storage refuses the torrent's paths (for example a symbolic link that leaves the destination). In those cases the torrent does not enter the queue, the client releases it and nothing is cached. The decision comes from the cause of the opening failure, without a second look at the disk: a missing or disconnected destination, or a read or write error from the disk, keeps the torrent in the queue with its `error` set, as below. An error that reconnecting the disk cannot fix (a name too long or invalid for the file system, a loop of links, a file in place of a folder of the path) is a `400`, for an explicit `savePath` and for the default one. Paths are checked as the system opens them: links are followed part by part, also inside a link's target, and a link that leads to another volume counts for that volume. The single file without a usable name is checked under the hash the library hands to the storage.
+- **Opening refused after restore or late metadata**: a restored torrent, or a magnet whose metadata arrives later, whose storage the engine refuses to open (path rules, protected folder, volume) stays in the queue with its `error` set and transfer blocked; `resume` checks again and keeps the error while the refusal holds. `resume` opens the storage of an already open torrent again, with the same checks (protected folders, links that leave the destination, shared hard links, volume), and closes the previous one with its open files and mappings, since the destination may have changed during the pause. Every write after `resume` goes through the storage that was just checked.
+- **Destination unavailable**: with a disconnected volume, for the destination or for any file path of the torrent and its `.part`, or a missing destination folder (subfolders of the torrent are created by the storage on a present volume), the torrent enters the queue with its `error` set and the storage stays closed, so no folder or empty file is created until `resume` finds the destination again. The check runs right before the storage opens; if the disk leaves after the check and before the storage creates the empty files, the library may create their folders on the internal disk (open item in `docs/a-construir.md`).
 
 ### `POST /api/v1/torrents/{infoHash}/pause`
 
@@ -347,7 +352,7 @@ Updates file selection and/or priority inside a torrent (`selected` and `priorit
 - **Response `200 OK`**: `<Torrent>`
 - **Errors**:
   - `404 not_found` if `infoHash` is unknown.
-  - `400 bad_request` if metadata is not yet available, any file `index` is out of bounds, or `priority` is invalid.
+  - `400 bad_request` if metadata is not yet available, any file `index` is missing, `null` or out of bounds, or `priority` is invalid. Nothing changes when the request is rejected.
 
 ### `DELETE /api/v1/torrents/{infoHash}?deleteFiles=false`
 
@@ -429,7 +434,7 @@ data: {"infoHash":"0123456789abcdef0123456789abcdef01234567","name":"ubuntu-24.0
 
 ## 6. Disk Persistence (`<data-dir>/state.json`)
 
-O motor grava a fila de forma atômica, trocando `state.json.tmp` por `state.json`. O debounce de 300 ms agrupa inclusões, pausas e retomadas, além de mudanças na seleção de arquivos, na prioridade, nos metadados, em `returned` e nas configurações. Uma remoção confirmada grava a saída da fila e o acumulado na mesma troca de arquivo, antes de apagar o cache do torrent. A gravação periódica dos contadores ocorre no máximo uma vez a cada 5 minutos. Se o amostrador parar com bytes pendentes, o motor aguarda o próximo prazo para gravá-los. O encerramento grava o estado de forma síncrona.
+O motor grava a fila de forma atômica, trocando `state.json.tmp` por `state.json`. A pasta de dados e `torrents/` ficam com `0700`, e `state.json` e os `.torrent` em cache com `0600`, porque guardam URLs de tracker que podem ser privadas. O motor restringe ao abrir as pastas que já existiam com permissão ampla. O debounce de 300 ms agrupa inclusões, pausas e retomadas, além de mudanças na seleção de arquivos, na prioridade, nos metadados, em `returned` e nas configurações. Uma remoção confirmada grava a saída da fila e o acumulado na mesma troca de arquivo, antes de apagar o cache do torrent. A gravação periódica dos contadores ocorre no máximo uma vez a cada 5 minutos. Se o amostrador parar com bytes pendentes, o motor aguarda o próximo prazo para gravá-los. O encerramento grava o estado de forma síncrona.
 
 Na abertura, o motor eleva limites salvos entre 1 e 63.999 B/s para 64.000 B/s e reduz valores acima de 1.000.000.000 B/s para esse máximo, nos quatro campos. O motor agenda a gravação quando corrige algum valor. Zero continua sem limite.
 

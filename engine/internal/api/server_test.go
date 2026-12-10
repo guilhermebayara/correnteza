@@ -335,8 +335,8 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 	prioHigh := model.FilePriorityHigh
 	filesPayload, _ := json.Marshal(model.UpdateFilesRequest{
 		Files: []model.FileSelectionUpdate{
-			{Index: 0, Priority: &prioHigh},
-			{Index: 1, Selected: &selFalse},
+			{Index: model.FileIndex(0), Priority: &prioHigh},
+			{Index: model.FileIndex(1), Selected: &selFalse},
 		},
 	})
 	respFiles := authedRequest(t, http.MethodPut, ts.URL+"/api/v1/torrents/"+added.InfoHash+"/files", bytes.NewReader(filesPayload), "application/json")
@@ -360,7 +360,7 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 	// Invalid file priority -> 400
 	badPrio := model.FilePriority("urgent")
 	badFilesPayload, _ := json.Marshal(model.UpdateFilesRequest{
-		Files: []model.FileSelectionUpdate{{Index: 0, Priority: &badPrio}},
+		Files: []model.FileSelectionUpdate{{Index: model.FileIndex(0), Priority: &badPrio}},
 	})
 	respBadFiles := authedRequest(t, http.MethodPut, ts.URL+"/api/v1/torrents/"+added.InfoHash+"/files", bytes.NewReader(badFilesPayload), "application/json")
 	respBadFiles.Body.Close()
