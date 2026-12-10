@@ -268,8 +268,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "full"
 	}
-	if mode != "full" && mode != "lifecycle" {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid events mode: expected 'full' or 'lifecycle'")
+	if mode != "full" && mode != "lifecycle" && mode != "totals" {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid events mode: expected 'full', 'lifecycle' or 'totals'")
 		return
 	}
 
@@ -278,6 +278,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
+
+	if mode == "totals" {
+		ch, unsub := s.mgr.SubscribeTotals()
+		defer unsub()
+		streamSSE(w, flusher, r, ch)
+		return
+	}
 
 	if mode == "lifecycle" {
 		ch, unsub := s.mgr.SubscribeLifecycle()

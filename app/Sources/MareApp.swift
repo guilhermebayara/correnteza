@@ -31,8 +31,18 @@ struct MareApp: App {
         }
 
         Settings {
-            SettingsView(watchFolder: appDelegate.watchFolder)
+            SettingsView(watchFolder: appDelegate.watchFolder, outside: appDelegate.outside)
                 .environment(appDelegate.store)
         }
+
+        // Item da barra de menus: sempre presente (decisão de 10/12).
+        MenuBarExtra {
+            MenuBarPanel(keepAwake: appDelegate.keepAwake)
+                .environment(appDelegate.store)
+        } label: {
+            MenuBarLabel(preferences: appDelegate.outside)
+                .environment(appDelegate.store)
+        }
+        .menuBarExtraStyle(.window)
     }
 }

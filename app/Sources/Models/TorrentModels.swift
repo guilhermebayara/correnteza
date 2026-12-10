@@ -113,6 +113,12 @@ struct CompletedEvent: Codable, Sendable, Equatable {
     let name: String
 }
 
+/// Soma das velocidades, do SSE mode=totals (selo do Dock e barra de menus com a janela fechada).
+struct TotalsEvent: Codable, Sendable, Equatable {
+    let totalDownloadSpeed: Int64
+    let totalUploadSpeed: Int64
+}
+
 struct ReturnedEvent: Codable, Sendable, Equatable {
     let infoHash: String
     let name: String
