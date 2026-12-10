@@ -151,16 +151,22 @@ struct UpdateFilesRequest: Codable, Sendable {
     let files: [FileSelectionUpdate]
 }
 
+/// Resposta do DELETE. O motor não apaga arquivo: com deleteFiles, lista o que
+/// conferiu como do torrent, e o app manda para a Lixeira (decisão de 09/12).
 struct DeleteTorrentResponse: Codable, Sendable {
     let deleted: Bool
     let infoHash: String
-    let deletedFiles: Bool
+    /// Arquivos do torrent que vão para a Lixeira.
+    let trashFiles: [String]?
+    /// Pastas da árvore do torrent, da mais funda para a mais rasa, que saem se ficarem vazias.
+    let trashDirs: [String]?
     let filesError: String?
 
-    init(deleted: Bool, infoHash: String, deletedFiles: Bool, filesError: String? = nil) {
+    init(deleted: Bool, infoHash: String, trashFiles: [String] = [], trashDirs: [String] = [], filesError: String? = nil) {
         self.deleted = deleted
         self.infoHash = infoHash
-        self.deletedFiles = deletedFiles
+        self.trashFiles = trashFiles
+        self.trashDirs = trashDirs
         self.filesError = filesError
     }
 }

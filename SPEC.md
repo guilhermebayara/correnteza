@@ -359,20 +359,21 @@ Updates file selection and/or priority inside a torrent (`selected` and `priorit
 Removes a torrent from the engine and persistent queue.
 
 - **Query Parameters**:
-  - `deleteFiles` (`bool`, optional, default `false`): When `true`, deletes the torrent's downloaded data inside `savePath` (never deleting `savePath` itself; validated to be strictly inside `savePath`).
+  - `deleteFiles` (`bool`, optional, default `false`): When `true`, the engine lists the torrent's own files for the app to move to the macOS Trash (decision of 09/12). The engine never deletes a file itself; the app calls `FileManager.trashItem` on each listed path, so anything sent there can be recovered. The engine walks the torrent's file list with the same path rule as the storage (name as first part when present, infohash for a single file without a usable name) and considers, for each file, the final file and its `.part`. If the file list is one the storage refuses (two files on the same path, a file on another file's `.part` path or on a folder another file needs, a path that leaves `savePath`), nothing is listed. If the torrent's storage did not open since the engine started (refused at opening, by the path rules or, with the local API checks, by a protected folder or a disconnected volume), nothing is listed. With the storage open, the source is the piece-completion record of this torrent: a final file enters only when it is a regular file with the exact length and every piece it spans is complete; a `.part` only when it is a regular file no larger than the file and at least one piece it spans is complete; a zero-length file only when it is empty. No path used by another torrent in the queue enters, including one whose removal is still pending (by name ignoring case and Unicode normalization, and by device and inode, also through a link in the other torrent's file), and nothing below a symbolic link inside `savePath` enters, file or folder. If the metadata of a pending removal (this one or another in the queue) cannot be read or belongs to another infohash, nothing is listed and `filesError` says so. `savePath` itself never enters.
 - **Response `200 OK`**:
 ```json
 {
   "deleted": true,
   "infoHash": "0123456789abcdef0123456789abcdef01234567",
-  "deletedFiles": false
+  "trashFiles": ["/Users/gui/Downloads/Album/cd1/a.flac"],
+  "trashDirs": ["/Users/gui/Downloads/Album/cd1", "/Users/gui/Downloads/Album"]
 }
 ```
-- `deletedFiles` is `true` only when something was actually removed from disk. When the torrent left the queue but removing its data failed, the response also carries `"filesError": "<mensagem para o usuário>"`.
-- With `deleteFiles=true`, the engine checks the destination before touching the queue. A missing folder on a present disk passes (there is nothing to delete). A disconnected volume or an unreadable destination refuses the call and keeps the torrent in the queue.
+- `trashFiles` lists the files to move to the Trash. `trashDirs` lists the folders of the torrent's tree, deepest first, that the app removes afterwards only if empty (by `rmdir`) or holding only a regular `.DS_Store` (the folder goes to the Trash). A folder that holds a file the engine kept is not listed. Both are absent with `deleteFiles=false`. When the torrent left the queue but some file could not be checked, the response also carries `"filesError": "<mensagem para o usuário>"`; the app adds to it the files and folders that did not reach the Trash. A file the app cannot inspect (no permission, for example) counts as not moved; only a file that is already gone is skipped silently.
+- With `deleteFiles=true`, the engine checks the destination before touching the queue, including an actual read of the folder, and the volume of each file of the torrent and of its `.part`, following a symbolic link to its target. A missing folder on a present disk passes (there is nothing to delete), after a second check that the volume is still mounted. A broken symbolic link in the destination path counts as a disconnected disk. A disconnected volume, for the destination or for any file, an unreadable destination, or a file or link the engine cannot inspect (no permission on a subfolder, for example) refuses the call and keeps the torrent in the queue and in `state.json`.
 - **Errors**:
   - `404 not_found` if `infoHash` is unknown.
-  - `409 files_unreachable` with `deleteFiles=true` when the destination disk is disconnected or unreadable. The torrent stays in the queue; the message is ready to show to the user.
+  - `409 files_unreachable` with `deleteFiles=true` when the destination disk, or the disk of any file of the torrent, is disconnected, or the destination is unreadable. The torrent stays in the queue; the message is ready to show to the user.
 
 ---
 

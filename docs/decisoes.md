@@ -167,3 +167,13 @@ Segue a regra comum de versões do gestao (painel-gestao.md, seção "Versões",
 ## 08/12/2026, Gui: changelog do Maré
 
 O Maré mantém um `CHANGELOG.md` na raiz, em português. Cada merge na `main` com mudança visível ao usuário acrescenta uma linha na seção "Ainda não lançado"; conserto sem efeito na tela e documentação ficam de fora. Na rodada de produção, essa seção ganha o número da versão e a data.
+
+## 09/12/2026, Gui: apagar com os arquivos manda para a Lixeira
+
+Depois de quatro leituras do Codex seguidas achando um caso novo de apagar dado que não era do torrent, o Gui escolheu a opção A: "Apagar com os arquivos" manda os arquivos para a Lixeira do macOS em vez de apagar de vez. Qualquer erro que reste na conferência vira recuperável.
+
+- O motor não apaga arquivo. Com `deleteFiles=true`, ele lista o que conferiu como do torrent (`trashFiles`) e as pastas da árvore que podem sair se ficarem vazias (`trashDirs`); o app chama `FileManager.trashItem` em cada arquivo. Pasta vazia sai por `rmdir`; pasta só com o `.DS_Store` vai para a Lixeira.
+- A conferência continua: só entra o que o motor abriu nesta execução e conferiu no banco de peças, fora o que outro item da fila usa e o que fica atrás de link.
+- Os nomes dos botões ("Tirar da lista" e "Apagar com os arquivos") não mudaram.
+- Com a Lixeira, as corridas entre conferir e mover e os casos de autoria de arquivo homônimo descem para espera (docs/a-construir.md).
+

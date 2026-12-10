@@ -465,12 +465,14 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 		t.Fatalf("expected 404 for unknown verify, got %d", respVerifyMissing.StatusCode)
 	}
 
-	// Create dummy downloaded folder and delete with deleteFiles=true
+	// Um arquivo que aparece no destino depois da abertura, sem peça conferida
+	// pelo motor, não é do torrent: apagar com arquivos o deixa no disco. A
+	// exclusão do que o motor conferiu está em internal/manager/remove_files_test.go.
 	dummyDir := filepath.Join(saveDir, "test-bundle")
 	if err := os.MkdirAll(dummyDir, 0o755); err != nil {
 		t.Fatalf("mkdir dummyDir: %v", err)
 	}
-	_ = os.WriteFile(filepath.Join(dummyDir, "alpha.bin"), []byte("hello"), 0o644)
+	_ = os.WriteFile(filepath.Join(dummyDir, "alpha.bin"), bytes.Repeat([]byte("h"), 1024), 0o644)
 
 	respDel := authedRequest(t, http.MethodDelete, ts2.URL+"/api/v1/torrents/"+added.InfoHash+"?deleteFiles=true", nil, "")
 	if respDel.StatusCode != http.StatusOK {
@@ -480,11 +482,15 @@ func TestTorrentLifecyclePersistenceAndSSE(t *testing.T) {
 	var delRes model.DeleteTorrentResponse
 	_ = json.NewDecoder(respDel.Body).Decode(&delRes)
 	respDel.Body.Close()
-	if !delRes.Deleted || !delRes.DeletedFiles {
-		t.Fatalf("expected deleted=true and deletedFiles=true, got %+v", delRes)
+	if !delRes.Deleted || len(delRes.TrashFiles) != 0 {
+		t.Fatalf("expected deleted=true and no trashFiles, got %+v", delRes)
 	}
-	if _, err := os.Stat(dummyDir); !os.IsNotExist(err) {
-		t.Fatalf("expected %s to be deleted", dummyDir)
+	// O motor pode ter passado o arquivo para alpha.bin.part ao conferir a peça;
+	// os dois nomes contam como o mesmo arquivo que devia ficar.
+	_, errFinal := os.Stat(filepath.Join(dummyDir, "alpha.bin"))
+	_, errPart := os.Stat(filepath.Join(dummyDir, "alpha.bin.part"))
+	if errFinal != nil && errPart != nil {
+		t.Fatalf("o arquivo sem peça conferida devia ficar: %v / %v", errFinal, errPart)
 	}
 }
 

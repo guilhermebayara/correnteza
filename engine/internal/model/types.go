@@ -188,10 +188,16 @@ type UpdateFilesRequest struct {
 
 // DeleteTorrentResponse is returned by DELETE /api/v1/torrents/{infoHash}.
 type DeleteTorrentResponse struct {
-	Deleted      bool   `json:"deleted"`
-	InfoHash     string `json:"infoHash"`
-	DeletedFiles bool   `json:"deletedFiles"`
-	// FilesError explica quando o torrent saiu da lista mas apagar os arquivos falhou.
+	Deleted  bool   `json:"deleted"`
+	InfoHash string `json:"infoHash"`
+	// TrashFiles são os arquivos do torrent que o motor conferiu, para o app
+	// mandar para a Lixeira. O motor não apaga nada.
+	TrashFiles []string `json:"trashFiles,omitempty"`
+	// TrashDirs são as pastas da árvore do torrent, da mais funda para a mais
+	// rasa, que o app tira depois se ficarem vazias ou só com o .DS_Store.
+	TrashDirs []string `json:"trashDirs,omitempty"`
+	// FilesError explica quando o torrent saiu da lista mas nem todos os
+	// arquivos puderam ser conferidos.
 	FilesError string `json:"filesError,omitempty"`
 }
 

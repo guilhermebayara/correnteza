@@ -1,0 +1,29 @@
+#!/bin/sh
+# Protege a homologação e mantém a produção no histórico aprovado da main.
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$remote_ref" in
+        refs/heads/main)
+            printf '%s\n' 'Push recusado para main. Abra um PR de uma branch tst-<assunto>.' >&2
+            exit 1
+            ;;
+        refs/heads/producao)
+            if [ "${MARE_PRODUCAO_OK:-}" != 1 ]; then
+                printf '%s\n' 'Push recusado para producao. Use MARE_PRODUCAO_OK=1 no comando quando o avanço for autorizado.' >&2
+                exit 1
+            fi
+            if [ "$local_ref" = '(delete)' ]; then
+                printf '%s\n' 'Push recusado. A branch producao não pode ser apagada.' >&2
+                exit 1
+            fi
+            if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+                printf '%s\n' 'Push recusado. O avanço de producao precisa ser fast-forward a partir do commit atual no remoto.' >&2
+                exit 1
+            fi
+            if ! git merge-base --is-ancestor "$local_sha" refs/remotes/origin/main 2>/dev/null; then
+                printf '%s\n' 'Push recusado. O commit enviado para producao precisa estar em origin/main. Confira com git fetch origin.' >&2
+                exit 1
+            fi
+            ;;
+    esac
+done
