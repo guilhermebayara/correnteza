@@ -8,8 +8,10 @@ struct TorrentRowView: View {
     let selected: Bool
     let hasAnySelection: Bool
     let expanded: Bool
+    var source: AddSource? = nil
     let onSelect: (Bool) -> Void
     let onExpand: () -> Void
+    var onChoose: () -> Void = {}
 
     @State private var hovered = false
 
@@ -39,8 +41,9 @@ struct TorrentRowView: View {
             .buttonStyle(.plain)
             .help(expanded ? "Ocultar arquivos" : "Mostrar arquivos")
             .accessibilityLabel(expanded ? "Ocultar arquivos de \(torrent.name)" : "Mostrar arquivos de \(torrent.name)")
-            .opacity(torrent.files.isEmpty ? 0 : 1)
-            .disabled(torrent.files.isEmpty)
+            // Na espera, a escolha é feita na folha; a lista de arquivos da linha só aparece depois.
+            .opacity(torrent.files.isEmpty || torrent.isAwaitingChoice ? 0 : 1)
+            .disabled(torrent.files.isEmpty || torrent.isAwaitingChoice)
 
             TorrentGlyphView(torrent: torrent, size: compact ? 22 : 28).equatable()
 
@@ -51,7 +54,7 @@ struct TorrentRowView: View {
                     HStack(spacing: 8) {
                         name
                         Spacer(minLength: 4)
-                        if hovered {
+                        if hovered || torrent.isAwaitingChoice {
                             HStack(spacing: 6) { rowActions }
                                 .frame(height: 18)
                         } else {
@@ -102,7 +105,19 @@ struct TorrentRowView: View {
 
     private var statusText: String {
         if torrent.status == .error {
-            return error?.short ?? "Parou com erro"
+            let short = error?.short ?? "Parou com erro"
+            // Na pasta que sumiu, o progresso continua à vista (Ambas-Erro).
+            if torrent.error?.canLocate == true, torrent.hasMetadata, torrent.totalBytes > 0 {
+                return "\(short) · \(Formatters.percent(torrent.progress)) de \(Formatters.bytes(torrent.totalBytes))"
+            }
+            return short
+        }
+        if torrent.isAwaitingChoice {
+            let total = torrent.files.reduce(Int64(0)) { $0 + $1.length }
+            let details = "\(FileChoicePlan.countText(torrent.files.count)) · \(Formatters.bytes(total))"
+            return source == .watched
+                ? "Da pasta vigiada · escolha o que baixar · \(details)"
+                : "Escolha o que baixar · \(details)"
         }
 
         switch torrent.cycleStage {
@@ -111,6 +126,9 @@ struct TorrentRowView: View {
             switch torrent.status {
             case .metadata:
                 return "Buscando informações do torrent"
+            case .moving:
+                // Decisão C de 10/12: diz para onde os arquivos estão indo.
+                return "Passando para \(FolderDisplay.name(torrent.savePath))"
             case .paused:
                 return "Pausado · \(progress) de \(Formatters.bytes(torrent.totalBytes))"
             case .verifying:
@@ -155,23 +173,19 @@ struct TorrentRowView: View {
 
     @ViewBuilder
     private var rowActions: some View {
+        if torrent.isAwaitingChoice {
+            Button("Escolher arquivos", action: onChoose)
+                .buttonStyle(WindowButtonStyle(height: 26, fontSize: 12, weight: .semibold, horizontalPadding: 12,
+                                               fill: WindowColor.primaryButton, ink: WindowColor.primaryButtonText))
+        }
         if showsOpenButton {
             Button("Abrir") { TorrentLocation.open(torrent) }
                 .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
         }
-        if hovered {
-            Button {
-                TorrentLocation.reveal(torrent)
-            } label: {
-                Image(systemName: "folder")
-                    .font(.system(size: 13))
-                    .foregroundStyle(WindowColor.buttonText)
-                    .frame(width: 26, height: 26)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Mostrar no Finder")
-            .accessibilityLabel("Mostrar no Finder")
+        if hovered && !torrent.isAwaitingChoice {
+            Button("Mostrar no Finder") { TorrentLocation.reveal(torrent) }
+                .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
+                .help(TorrentLocation.revealHelp(torrent))
         }
     }
 }
@@ -202,18 +216,22 @@ enum TorrentLocation {
             return
         }
 
-        let destination = base(for: torrent)
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory),
-           isDirectory.boolValue {
-            select([destination])
-        } else {
-            open(destination)
-        }
+        // Sem arquivo nem pasta, abre a pasta existente mais próxima do destino (decisão de 10/12).
+        open(FolderDisplay.nearestExisting(torrent.savePath))
     }
 
+    /// Dica do botão quando ainda não há nada no disco: diz qual pasta abre.
+    static func revealHelp(_ torrent: Torrent) -> String {
+        if let target = target(for: torrent), FileManager.default.fileExists(atPath: target.path) {
+            return "Mostrar no Finder"
+        }
+        let folder = FolderDisplay.nearestExisting(torrent.savePath)
+        return "Abre \(FolderDisplay.name(folder.path)), onde ele vai ficar"
+    }
+
+    /// Os arquivos ficam em Incompletos enquanto baixam lá, e no destino depois.
     private static func base(for torrent: Torrent) -> URL {
-        URL(fileURLWithPath: torrent.savePath, isDirectory: true)
+        URL(fileURLWithPath: torrent.filesPath, isDirectory: true)
     }
 
     private static func container(for torrent: Torrent) -> URL? {

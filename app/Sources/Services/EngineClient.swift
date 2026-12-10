@@ -66,15 +66,15 @@ struct EngineClient: Sendable {
         return try await perform(req)
     }
 
-    func addMagnet(uri: String, savePath: String? = nil, paused: Bool = false) async throws -> Torrent {
+    func addMagnet(uri: String, savePath: String? = nil, paused: Bool = false, awaitSelection: Bool = false) async throws -> Torrent {
         var req = try authorizedRequest(path: "/api/v1/torrents/magnet", method: "POST")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let payload = AddMagnetRequest(uri: uri, savePath: savePath, paused: paused)
+        let payload = AddMagnetRequest(uri: uri, savePath: savePath, paused: paused, awaitSelection: awaitSelection)
         req.httpBody = try JSONEncoder().encode(payload)
         return try await perform(req)
     }
 
-    func addTorrentFile(fileURL: URL, savePath: String? = nil, paused: Bool = false) async throws -> Torrent {
+    func addTorrentFile(fileURL: URL, savePath: String? = nil, paused: Bool = false, awaitSelection: Bool = false) async throws -> Torrent {
         let fileData = try Data(contentsOf: fileURL)
         let boundary = "Boundary-\(UUID().uuidString)"
         var req = try authorizedRequest(path: "/api/v1/torrents/file", method: "POST")
@@ -96,6 +96,12 @@ struct EngineClient: Sendable {
         if paused {
             append("--\(boundary)\r\n")
             append("Content-Disposition: form-data; name=\"paused\"\r\n\r\n")
+            append("true\r\n")
+        }
+
+        if awaitSelection {
+            append("--\(boundary)\r\n")
+            append("Content-Disposition: form-data; name=\"awaitSelection\"\r\n\r\n")
             append("true\r\n")
         }
 
@@ -129,6 +135,14 @@ struct EngineClient: Sendable {
         var req = try authorizedRequest(path: "/api/v1/torrents/\(infoHash)/files", method: "PUT")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONEncoder().encode(UpdateFilesRequest(files: updates))
+        return try await perform(req)
+    }
+
+    /// Localizar pasta: troca a pasta que sumiu pela escolhida no Finder.
+    func locate(infoHash: String, savePath: String) async throws -> Torrent {
+        var req = try authorizedRequest(path: "/api/v1/torrents/\(infoHash)/location", method: "PUT")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(LocationRequest(savePath: savePath))
         return try await perform(req)
     }
 

@@ -5,6 +5,10 @@ import Foundation
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let engineManager = EngineManager()
     let store = TorrentStore(windowVisible: false)
+    lazy var watchFolder = WatchFolder { [weak self] url in
+        guard let self else { return false }
+        return await self.store.addTorrentFile(url: url, source: .watched)
+    }
     private var openMainWindowHandler: (@MainActor () -> Void)?
 
     func registerOpenMainWindow(_ handler: @escaping @MainActor () -> Void) {
@@ -20,7 +24,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NotificationManager.shared.configure()
         engineManager.start { [weak self] url, token in
-            self?.store.connect(baseURL: url, token: token)
+            guard let self else { return }
+            self.store.connect(baseURL: url, token: token)
+            // Com o motor pronto, a pasta vigiada pega o que chegou com o app fechado.
+            if self.watchFolder.isRunning {
+                self.watchFolder.scan()
+            } else {
+                self.watchFolder.start()
+            }
         }
         #if DEBUG
         registerDebugWindowTestHooks()
@@ -44,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        watchFolder.stop()
         store.disconnect()
         engineManager.stopSync()
     }

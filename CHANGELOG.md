@@ -5,6 +5,7 @@ O que muda para quem usa o Maré, versão a versão. Numeração MAIOR.MENOR.COR
 ## Ainda não lançado
 
 - Apagar com os arquivos manda os arquivos para a Lixeira do macOS, de onde dá para recuperar, e só leva o que o Maré baixou e conferiu.
+- Adicionar mostra os arquivos antes de baixar: o torrent entra em Chegando esperando a escolha, com grupos que marcam inteiros ou um por um. Arrastar para a janela, Cmd-V com um link magnet e a pasta vigiada dos Ajustes (Cmd-vírgula) também entram assim. Uma pasta que sumiu se localiza pelo Finder na caixa de erro.
 
 ## 0.1.0 (08/12/2026)
 

@@ -10,9 +10,8 @@ struct ContentView: View {
 
     @AppStorage("torrentSort") private var sort: TorrentSort = .recent
     @State private var sidebarHidden = false
-    @State private var isAddMagnetPresented = false
+    @State private var linkSheet: LinkSheetRequest?
     @State private var isCleanupPresented = false
-    @State private var isDropTargeted = false
     @State private var selectionAnchor: String?
     @FocusState private var searchFocused: Bool
 
@@ -34,6 +33,7 @@ struct ContentView: View {
                     TorrentSelectionBar()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(DropVeil())
             }
             .overlay(alignment: .topLeading) {
                 if !compact {
@@ -63,10 +63,14 @@ struct ContentView: View {
         .background(WindowColor.content)
         .foregroundStyle(WindowColor.text)
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $isAddMagnetPresented) {
-            AddMagnetSheet(defaultSavePath: store.defaultSavePath) { uri, savePath in
-                Task { await store.addMagnet(uri: uri, savePath: savePath) }
+        .sheet(item: $linkSheet) { request in
+            AddLinkSheet(initialLink: request.link) { uri in
+                Task { await store.addMagnet(uri: uri, source: .pasted) }
             }
+        }
+        .sheet(item: choosingBinding) { item in
+            ChooseFilesSheet(torrent: item.torrent, source: store.sources[item.torrent.id])
+                .environment(store)
         }
         .sheet(isPresented: $isCleanupPresented) {
             CleanupSheet(torrents: store.returnedTorrents(sortedBy: sort)) { actions in
@@ -92,7 +96,17 @@ struct ContentView: View {
             )
             .frame(width: 0, height: 0)
         }
-        .modifier(ExistingTorrentDrop(isTargeted: $isDropTargeted))
+    }
+
+    private var choosingBinding: Binding<ChoosingItem?> {
+        Binding(
+            get: {
+                guard let id = store.choosingTorrentID,
+                      let torrent = store.torrents.first(where: { $0.id == id && $0.isAwaitingChoice }) else { return nil }
+                return ChoosingItem(torrent: torrent)
+            },
+            set: { if $0 == nil { store.choosingTorrentID = nil } }
+        )
     }
 
     private func header(compact: Bool, showsSidebar: Bool) -> some View {
@@ -115,7 +129,7 @@ struct ContentView: View {
             if !compact { searchField }
 
             Button {
-                isAddMagnetPresented = true
+                linkSheet = LinkSheetRequest(link: "")
             } label: {
                 if compact {
                     Image(systemName: "plus").accessibilityLabel("Adicionar")
@@ -184,8 +198,18 @@ struct ContentView: View {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard !isAddMagnetPresented, !isCleanupPresented else { return false }
+        guard linkSheet == nil, !isCleanupPresented, store.choosingTorrentID == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // Cmd-V fora de um campo de texto abre a folha com o link: a área de transferência
+        // só é lida por ação da pessoa (decisão de 10/12).
+        if modifiers == .command, event.charactersIgnoringModifiers == "v",
+           !(event.window?.firstResponder is NSTextView), engineManager.state.isRunning {
+            if let link = PasteShortcut.magnet(in: .general) {
+                linkSheet = LinkSheetRequest(link: link)
+                return true
+            }
+            return false
+        }
         if modifiers == .command, event.charactersIgnoringModifiers == "f", store.isSearchAvailable {
             searchFocused = true
             return true
@@ -204,6 +228,17 @@ struct ContentView: View {
         }
         return false
     }
+}
+
+private struct LinkSheetRequest: Identifiable {
+    let id = UUID()
+    let link: String
+}
+
+/// A folha de arquivos guarda uma foto do torrent ao abrir; muda só quando ele muda de id.
+private struct ChoosingItem: Identifiable {
+    let torrent: Torrent
+    var id: String { torrent.id }
 }
 
 private struct WindowVisibilityBridge: NSViewRepresentable {

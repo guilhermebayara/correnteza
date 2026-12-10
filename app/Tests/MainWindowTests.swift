@@ -266,8 +266,17 @@ final class MainWindowTests: XCTestCase {
         var selected: [URL] = []
         var opened: [URL] = []
         TorrentLocation.reveal(item, select: { selected = $0 }, open: { opened.append($0) })
-        XCTAssertEqual(selected, [folder])
-        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(selected.isEmpty)
+        XCTAssertEqual(opened.map(\.standardizedFileURL.path), [folder.standardizedFileURL.path])
+
+        // Destino que ainda não existe: abre a pasta existente mais próxima (decisão de 10/12).
+        let missing = try torrent(.downloading, savePath: folder.appendingPathComponent("Séries/Nova").path, files: [file])
+        opened.removeAll()
+        TorrentLocation.reveal(missing, select: { selected = $0 }, open: { opened.append($0) })
+        XCTAssertTrue(selected.isEmpty)
+        XCTAssertEqual(opened.map(\.standardizedFileURL.path), [folder.standardizedFileURL.path])
+        XCTAssertTrue(TorrentLocation.revealHelp(missing).hasSuffix(", onde ele vai ficar"))
+        opened.removeAll()
 
         let target = folder.appendingPathComponent(file.path)
         try Data().write(to: target)
@@ -319,11 +328,11 @@ final class MainWindowTests: XCTestCase {
         let offline = TorrentErrorText(error: TorrentError(code: .volumeOffline, message: ""),
                                        savePath: "/Volumes/Acervo/Pasta")
         XCTAssertEqual(offline.short, "Disco desconectado")
-        XCTAssertEqual(offline.explanation, "A pasta dele fica no disco “Acervo”, que não está conectado. Conecte o disco e tente de novo.")
+        XCTAssertEqual(offline.explanation, "O disco “Acervo” foi desconectado. Conecte o disco de novo, ou mostre onde a pasta está agora.")
 
         let folder = TorrentErrorText(error: TorrentError(code: .missingFolder, message: ""), savePath: "/tmp/Pasta")
         XCTAssertEqual(folder.short, "Pasta não encontrada")
-        XCTAssertEqual(folder.explanation, "A pasta dele (/tmp/Pasta) não existe mais. Recrie a pasta ou mova os arquivos de volta e tente de novo.")
+        XCTAssertEqual(folder.explanation, "A pasta “Pasta” não está mais onde estava. Mostre onde ela está agora, ou crie a pasta de novo e tente de novo.")
 
         let diskError = TorrentError(code: .diskFull, message: "")
         let full = TorrentErrorText(error: diskError, savePath: "/tmp", missingBytes: 2_100_000_000)
