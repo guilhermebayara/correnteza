@@ -92,42 +92,23 @@ func (j *moveJob) paths(f model.MoveFile) (string, string) {
 	return src, dst
 }
 
-func (j *moveJob) prepare(m *Manager, e *entry) error {
+func (j *moveJob) prepareSource(m *Manager, e *entry) error {
 	info := e.t.Info()
 	if info == nil {
 		return ErrNoMetadata
 	}
-	for _, base := range []string{j.source, j.target} {
-		if err := checkStoragePaths(m.volumesRoot, m.protectedRoots, base, info, e.infoHash); err != nil {
-			return err
-		}
+	if err := checkStoragePaths(m.volumesRoot, m.protectedRoots, j.source, info, e.infoHash); err != nil {
+		return err
 	}
 	var err error
 	j.files, err = (torrentFiles{savePath: j.source, info: info, infoHash: e.infoHash}).files()
 	if err != nil {
 		return err
 	}
-	j.dest, err = (torrentFiles{savePath: j.target, info: info, infoHash: e.infoHash}).files()
-	if err != nil {
-		return err
-	}
-	others, err := m.otherTorrentFilesLocked(e.infoHash)
-	if err != nil {
-		return err
-	}
-	j.taken = collectClaims(others)
 	j.sourceDir, err = os.Stat(j.source)
 	if err != nil {
 		return err
 	}
-	j.targetDir, err = os.Stat(j.target)
-	if err != nil {
-		return err
-	}
-	if os.SameFile(j.sourceDir, j.targetDir) {
-		return errors.New("as pastas de origem e destino coincidem")
-	}
-
 	if e.move != nil {
 		j.plan.Files = append([]model.MoveFile(nil), e.move.Files...)
 	} else {
@@ -137,11 +118,9 @@ func (j *moveJob) prepare(m *Manager, e *entry) error {
 		for i, file := range j.files {
 			for _, part := range []bool{false, true} {
 				f := model.MoveFile{Index: i, Part: part}
-				src, dst := j.paths(f)
-				if _, err := os.Lstat(dst); err == nil {
-					return moveConflict(dst)
-				} else if !errors.Is(err, os.ErrNotExist) {
-					return err
+				src := file.path
+				if part {
+					src += ".part"
 				}
 				fi, err := os.Lstat(src)
 				if errors.Is(err, os.ErrNotExist) {
@@ -181,6 +160,31 @@ func (j *moveJob) prepare(m *Manager, e *entry) error {
 				j.plan.Files = append(j.plan.Files, f)
 			}
 		}
+	}
+	return nil
+}
+
+func (j *moveJob) prepareTarget(m *Manager, e *entry) error {
+	info := e.t.Info()
+	if err := checkStoragePaths(m.volumesRoot, m.protectedRoots, j.target, info, e.infoHash); err != nil {
+		return err
+	}
+	var err error
+	j.dest, err = (torrentFiles{savePath: j.target, info: info, infoHash: e.infoHash}).files()
+	if err != nil {
+		return err
+	}
+	others, err := m.otherTorrentFilesLocked(e.infoHash)
+	if err != nil {
+		return err
+	}
+	j.taken = collectClaims(others)
+	j.targetDir, err = os.Stat(j.target)
+	if err != nil {
+		return err
+	}
+	if os.SameFile(j.sourceDir, j.targetDir) {
+		return errors.New("as pastas de origem e destino coincidem")
 	}
 	return j.validate()
 }
@@ -269,16 +273,25 @@ func (m *Manager) runMove(e *entry) {
 	defer m.wg.Done()
 	m.mu.Lock()
 	job := moveJob{source: e.downloadPath, target: e.savePath}
+	failedPath := job.source
 	var err error
 	if !e.deferredStorage {
 		e.moveSourceOpened = e.storageRef.wasOpened()
 		err = m.rebindLocked(e, job.source, false)
 	}
 	if err == nil {
-		err = job.prepare(m, e)
+		err = job.prepareSource(m, e)
 	}
 	if err == nil {
-		err = job.save(m, e)
+		failedPath = job.target
+		err = job.prepareTarget(m, e)
+		// O diário precisa dos arquivos já conferidos mesmo quando
+		// o destino só puder ser escolhido depois.
+		if e.move == nil && (err == nil || canLocate(m.storageError(job.target, err))) {
+			if saveErr := job.save(m, e); saveErr != nil {
+				err = saveErr
+			}
+		}
 	}
 	m.mu.Unlock()
 	if err == nil {
@@ -326,10 +339,13 @@ func (m *Manager) runMove(e *entry) {
 		}
 	}
 	if err != nil && m.ctx.Err() == nil {
-		e.err = m.storageError(job.target, err)
+		e.err = m.storageError(failedPath, err)
 		if te := checkSavePath(m.volumesRoot, job.source); te != nil {
-			e.err = te
+			e.err = errorAt(te, job.source)
 		}
+	}
+	if e.err != nil && m.ctx.Err() == nil {
+		m.scheduleSaveLocked()
 	}
 	if m.ctx.Err() == nil {
 		m.emitSnapshotIfSubscribedLocked()

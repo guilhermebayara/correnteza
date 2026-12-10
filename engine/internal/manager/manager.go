@@ -1516,6 +1516,7 @@ func (m *Manager) addSpec(
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: invalid savePath: %v", ErrBadRequest, err)
 	}
+	pathErr = errorAt(pathErr, cleanedDir)
 
 	if !usableInfoHashes(spec) {
 		return model.Torrent{}, fmt.Errorf("%w: unusable info hash", ErrBadRequest)
@@ -1572,7 +1573,7 @@ func (m *Manager) addSpec(
 				return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, makeErr)
 			}
 			if pathErr == nil {
-				pathErr = te
+				pathErr = errorAt(te, pt.DownloadPath)
 			}
 			pt.PrivateDirectory = &model.DiskIdentity{}
 		} else {
@@ -1583,7 +1584,7 @@ func (m *Manager) addSpec(
 		// Se o volume voltou entre sessões, a primeira abertura pode criar a subpasta.
 		id, err := m.recoverPrivateDirectory(pt.DownloadPath)
 		if err != nil {
-			pathErr = m.storageError(filepath.Dir(pt.DownloadPath), err)
+			pathErr = m.storageError(pt.DownloadPath, err)
 		} else {
 			pt.PrivateDirectory = id
 			if id != nil {
@@ -1593,6 +1594,13 @@ func (m *Manager) addSpec(
 	}
 
 	activeDir := activePath(pt.DownloadPath, pt.SavePath)
+	if pt.Move != nil && activeDir != cleanedDir && pt.ErrorPath == activeDir {
+		// Se as duas pastas sumiram, preserve a origem que já estava
+		// indicada no erro enquanto ela continuar indisponível.
+		if te := checkSavePath(volumesRoot, activeDir); te != nil {
+			pathErr = errorAt(te, activeDir)
+		}
+	}
 	managedStor := m.storageFor(ih, activeDir, cleanedDir)
 	spec.DeferStorageOpen = pt.AwaitingSelection || pt.Move != nil || pt.VerifyLocation
 	if pt.DownloadPath != "" && pt.Move == nil {
@@ -2615,8 +2623,11 @@ func buildTorrentModelWithStats(e *entry, stats torrent.TorrentStats) model.Torr
 	receivedBytes, sentBytes := entryTransferTotals(e, stats)
 	ratio := computeTorrentRatio(sentBytes, receivedBytes, downloadedBytes)
 	var errCopy *model.TorrentError
+	lastKnownPath := e.activePath()
 	if e.err != nil {
 		cp := *e.err
+		cp.Path = e.errorPath()
+		lastKnownPath = cp.Path
 		errCopy = &cp
 	}
 
@@ -2640,7 +2651,7 @@ func buildTorrentModelWithStats(e *entry, stats torrent.TorrentStats) model.Torr
 		ActivePeers:       stats.ActivePeers,
 		TotalPeers:        stats.TotalPeers,
 		SavePath:          e.savePath,
-		LastKnownPath:     e.activePath(),
+		LastKnownPath:     lastKnownPath,
 		DownloadPath:      e.downloadPath,
 		AwaitingSelection: e.awaitingSelection,
 		AddedAt:           e.addedAt.UTC().Format(time.RFC3339),
@@ -2826,6 +2837,7 @@ func persistedTorrent(e *entry) model.PersistedTorrent {
 		DownloadPath:      e.downloadPath,
 		AwaitingSelection: e.awaitingSelection,
 		Move:              e.move,
+		ErrorPath:         e.errorPath(),
 		VerifyLocation:    e.verifyLocation,
 		PrivateDirectory:  e.privateDirectory,
 		Paused:            e.paused,
@@ -3157,7 +3169,7 @@ func copySelectedMap(src map[int]bool) map[int]bool {
 
 func checkStoragePaths(volumesRoot string, protected []string, savePath string, info *metainfo.Info, hash string) error {
 	if pathErr := checkSavePath(volumesRoot, savePath); pathErr != nil {
-		return &destinationError{te: pathErr}
+		return &destinationError{te: errorAt(pathErr, savePath)}
 	}
 	// Cada arquivo e o parcial dele, que o storage abre para escrita,
 	// precisam cair fora das pastas do Maré e num volume montado.
@@ -3189,7 +3201,7 @@ func checkStoragePaths(volumesRoot string, protected []string, savePath string, 
 				return errSharedInode
 			}
 			if volErr := guard.checkVolume(c); volErr != nil {
-				return &destinationError{te: volErr}
+				return &destinationError{te: errorAt(volErr, savePath)}
 			}
 		}
 	}

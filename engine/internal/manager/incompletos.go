@@ -58,7 +58,7 @@ func (m *Manager) prepareReservedDirectory(e *entry) *model.TorrentError {
 	}
 	id, err := m.recoverPrivateDirectory(e.downloadPath)
 	if err != nil {
-		return m.storageError(filepath.Dir(e.downloadPath), err)
+		return m.storageError(e.downloadPath, err)
 	}
 	e.privateDirectory = id
 	m.scheduleSaveLocked()

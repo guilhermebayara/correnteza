@@ -18,14 +18,37 @@ func activePath(downloadPath, savePath string) string {
 }
 func (e *entry) activePath() string { return activePath(e.downloadPath, e.savePath) }
 
+func (e *entry) errorPath() string {
+	if e.err == nil {
+		return ""
+	}
+	if e.err.Path != "" {
+		return e.err.Path
+	}
+	return e.activePath()
+}
+
+func errorAt(te *model.TorrentError, path string) *model.TorrentError {
+	if te == nil || te.Path != "" {
+		return te
+	}
+	at := *te
+	at.Path = path
+	return &at
+}
+
+func canLocate(te *model.TorrentError) bool {
+	return te != nil && (te.Code == model.TorrentErrorMissingFolder || te.Code == model.TorrentErrorVolumeOffline)
+}
+
 func (m *Manager) storageError(path string, err error) *model.TorrentError {
 	if err == nil {
 		return nil
 	}
 	if te := retryableOpenError(m.volumesRoot, path, err); te != nil {
-		return te
+		return errorAt(te, path)
 	}
-	return &model.TorrentError{Code: model.TorrentErrorOther, Message: "Não foi possível usar os arquivos deste torrent: " + err.Error()}
+	return &model.TorrentError{Code: model.TorrentErrorOther, Message: "Não foi possível usar os arquivos deste torrent: " + err.Error(), Path: path}
 }
 
 func (m *Manager) checkWaitingPath(e *entry) *model.TorrentError {
@@ -114,7 +137,7 @@ func (m *Manager) Location(infoHash, path string) (model.Torrent, error) {
 	if e == nil {
 		return model.Torrent{}, ErrNotFound
 	}
-	if e.moving || e.verifying || e.err == nil || (e.err.Code != model.TorrentErrorMissingFolder && e.err.Code != model.TorrentErrorVolumeOffline) {
+	if e.moving || e.verifying || !canLocate(e.err) {
 		return model.Torrent{}, ErrConflict
 	}
 	cleaned, err := validateAndEnsureDir(path, m.volumesRoot, m.protectedRoots)
@@ -124,29 +147,45 @@ func (m *Manager) Location(infoHash, path string) (model.Torrent, error) {
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	oldFinal, oldActive := e.savePath, e.downloadPath
-	oldPrivate := e.privateDirectory
-	e.privateDirectory = nil
-	oldPaused, oldVerify := e.paused, e.verifyLocation
-	e.paused = false
-	e.verifyLocation = e.move == nil
-	if e.downloadPath != "" {
-		e.downloadPath = cleaned
-	} else {
-		e.savePath = cleaned
+	replaceFinal := e.errorPath() == e.savePath
+	retryFinalMove := e.move != nil && replaceFinal
+	if retryFinalMove {
+		// Se parte da mudança já foi publicada, a nova pasta tem de
+		// conservar esses arquivos ou a origem precisa continuar inteira.
+		job := moveJob{source: e.downloadPath, target: cleaned}
+		if err := job.prepareSource(m, e); err != nil {
+			return model.Torrent{}, fmt.Errorf("%w: %v", ErrConflict, err)
+		}
+		if err := job.prepareTarget(m, e); err != nil {
+			return model.Torrent{}, fmt.Errorf("%w: %v", ErrConflict, err)
+		}
 	}
-	if err = m.saveStateLocked(); err != nil {
-		e.savePath, e.downloadPath = oldFinal, oldActive
-		e.paused, e.verifyLocation = oldPaused, oldVerify
-		e.privateDirectory = oldPrivate
-		return model.Torrent{}, err
+	oldFinal, oldDownload := e.savePath, e.downloadPath
+	oldPrivate := e.privateDirectory
+	oldErr := e.err
+	oldPaused, oldVerify := e.paused, e.verifyLocation
+	if !retryFinalMove {
+		e.paused = false
+		e.verifyLocation = e.move == nil
+	}
+	if replaceFinal {
+		e.savePath = cleaned
+	} else {
+		e.downloadPath = cleaned
+		e.privateDirectory = nil
 	}
 	e.err = nil
-	e.moveSourceOpened = false
+	if err = m.saveStateLocked(); err != nil {
+		e.savePath, e.downloadPath = oldFinal, oldDownload
+		e.paused, e.verifyLocation = oldPaused, oldVerify
+		e.privateDirectory = oldPrivate
+		e.err = oldErr
+		return model.Torrent{}, err
+	}
 	if e.move != nil {
 		m.startMoveLocked(e)
-	} else if err = m.rebindLocked(e, cleaned, false); err != nil {
-		e.err = m.storageError(cleaned, err)
+	} else if err = m.rebindLocked(e, e.activePath(), false); err != nil {
+		e.err = m.storageError(e.activePath(), err)
 	} else if e.metadataReady && !e.awaitingSelection {
 		e.err = m.openDeferredLocked(e)
 		if e.err == nil {

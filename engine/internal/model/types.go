@@ -38,6 +38,7 @@ const (
 type TorrentError struct {
 	Code    TorrentErrorCode `json:"code"`
 	Message string           `json:"message"`
+	Path    string           `json:"path,omitempty"`
 }
 
 // FilePriority enumerates per-file download priority values.
@@ -224,6 +225,7 @@ type PersistedTorrent struct {
 	AwaitingSelection bool                 `json:"awaitingSelection"`
 	DownloadPath      string               `json:"downloadPath"`
 	Move              *MovePlan            `json:"move,omitempty"`
+	ErrorPath         string               `json:"errorPath,omitempty"`
 	InfoHash          string               `json:"infoHash"`
 	Name              string               `json:"name"`
 	MagnetURI         string               `json:"magnetUri,omitempty"`

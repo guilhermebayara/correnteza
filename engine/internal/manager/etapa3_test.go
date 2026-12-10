@@ -29,17 +29,19 @@ import (
 
 func NewOfflineForTest(t *testing.T, data, save string) *Manager {
 	t.Helper()
-	return testManager(t, data, save, nil)
+	return testManager(t, data, Options{DefaultSavePath: save}, nil)
 }
 
-func testManager(t *testing.T, data, save string, web http.RoundTripper) *Manager {
+func testManager(t *testing.T, data string, opts Options, web http.RoundTripper) *Manager {
 	t.Helper()
-	m, err := NewWithOptions(data, Options{DefaultSavePath: save, TickerInterval: 10 * time.Millisecond, newClient: func(cfg *torrent.ClientConfig) (*torrent.Client, error) {
+	opts.TickerInterval = 10 * time.Millisecond
+	opts.newClient = func(cfg *torrent.ClientConfig) (*torrent.Client, error) {
 		cfg.DisableTCP, cfg.DisableUTP, cfg.NoDHT = true, true, true
 		cfg.DisableTrackers, cfg.NoDefaultPortForwarding = true, true
 		cfg.WebTransport = web
 		return torrent.NewClient(cfg)
-	}}, log.New(io.Discard, "", 0))
+	}
+	m, err := NewWithOptions(data, opts, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,6 +252,102 @@ func TestEtapa3Localizar(t *testing.T) {
 				t.Fatalf("localizar: %+v %v", item, err)
 			}
 			waitTorrent(t, m, item.InfoHash, func(g model.Torrent) bool { return g.Status == model.StatusSeeding && g.ReceivedBytes == 0 })
+		})
+	}
+}
+
+func TestEtapa3LocalizarDestinoDesconectado(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprint("reinicio=", restart), func(t *testing.T) {
+			data, save, volumes := t.TempDir(), t.TempDir(), t.TempDir()
+			disk := filepath.Join(volumes, "Filmes")
+			target := filepath.Join(disk, "Downloads")
+			if err := os.MkdirAll(target, 0755); err != nil {
+				t.Fatal(err)
+			}
+			opts := Options{DefaultSavePath: save, VolumesRoot: volumes}
+			m := testManager(t, data, opts, nil)
+			raw, mi := stageTorrent(t)
+			item, err := m.AddTorrentBytes(raw, target, false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selectData(t, m, item)
+			// Uma raiz de volumes isolada permite simular a desconexão
+			// antes da última peça sem montar um disco nem abrir portas.
+			if err := os.Rename(disk, filepath.Join(t.TempDir(), "desconectado")); err != nil {
+				t.Fatal(err)
+			}
+			tor, _ := m.client.Torrent(mi.HashInfoBytes())
+			piece := tor.Piece(0)
+			if _, err := piece.Storage().WriteAt([]byte("mare"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := piece.VerifyData(); err != nil {
+				t.Fatal(err)
+			}
+			failed := waitTorrent(t, m, item.InfoHash, func(g model.Torrent) bool { return g.Status == model.StatusError })
+			assertTargetError := func(g model.Torrent) {
+				t.Helper()
+				if g.Error == nil || g.Error.Code != model.TorrentErrorVolumeOffline || g.Error.Path != target ||
+					g.LastKnownPath != target || g.DownloadPath != item.DownloadPath {
+					t.Fatalf("erro do destino final: %+v erro=%+v", g, g.Error)
+				}
+			}
+			assertTargetError(failed)
+			source := filepath.Join(item.DownloadPath, "Album", "dados")
+			before, err := os.Stat(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if restart {
+				if err := m.Close(); err != nil {
+					t.Fatal(err)
+				}
+				stateBytes, err := os.ReadFile(filepath.Join(data, "state.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var state model.PersistedState
+				if err = json.Unmarshal(stateBytes, &state); err != nil {
+					t.Fatal(err)
+				}
+				if len(state.Torrents) != 1 || state.Torrents[0].ErrorPath != target || state.Torrents[0].Move == nil {
+					t.Fatal("caminho do erro ou diário ausente no estado salvo")
+				}
+				m = testManager(t, data, opts, nil)
+				failed, err = m.GetTorrent(item.InfoHash)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertTargetError(failed)
+			}
+			closedSource, _ := m.client.Torrent(mi.HashInfoBytes())
+			newTarget := t.TempDir()
+			moving, err := m.Location(item.InfoHash, newTarget)
+			if err != nil || moving.Status != model.StatusMoving || moving.SavePath != newTarget ||
+				moving.DownloadPath != item.DownloadPath {
+				t.Fatalf("localizar destino: %+v %v", moving, err)
+			}
+			got := waitTorrent(t, m, item.InfoHash, func(g model.Torrent) bool { return g.Status == model.StatusSeeding })
+			if !got.IsCompleted || got.ReceivedBytes != failed.ReceivedBytes || got.DownloadPath != "" ||
+				got.LastKnownPath != newTarget {
+				t.Fatalf("conclusão: %+v", got)
+			}
+			if sameTorrent, _ := m.client.Torrent(mi.HashInfoBytes()); sameTorrent != closedSource {
+				t.Fatal("a localização religou o torrent antes de concluir a mudança")
+			}
+			dest := filepath.Join(newTarget, "Album", "dados")
+			after, err := os.Stat(dest)
+			if err != nil || !os.SameFile(before, after) {
+				t.Fatalf("o arquivo original não chegou ao destino: %v", err)
+			}
+			if content, err := os.ReadFile(dest); err != nil || string(content) != "mare" {
+				t.Fatalf("conteúdo no destino: %q %v", content, err)
+			}
+			if _, err := os.Stat(source); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("origem depois da mudança: %v", err)
+			}
 		})
 	}
 }
@@ -533,7 +631,7 @@ func (seed *testWebSeed) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestEtapa3TransferenciaAposEscolha(t *testing.T) {
 	save := t.TempDir()
 	seed := &testWebSeed{payload: bytes.Repeat([]byte("mare"), 16384)}
-	m := testManager(t, t.TempDir(), save, seed)
+	m := testManager(t, t.TempDir(), Options{DefaultSavePath: save}, seed)
 	const pieceSize = 16 << 10
 	info := metainfo.Info{Name: "mare.bin", PieceLength: pieceSize, Length: int64(len(seed.payload))}
 	for pos := 0; pos < len(seed.payload); pos += pieceSize {
