@@ -50,9 +50,20 @@ func TestEtapa3ContratoHTTP(t *testing.T) {
 		t.Fatal("PATCH recusado alterou a opção")
 	}
 	var magnet model.Torrent
-	call("POST", "torrents/magnet", "application/json", strings.NewReader(`{"uri":"magnet:?xt=urn:btih:1111111111111111111111111111111111111111","awaitSelection":true}`), 201, &magnet)
-	if magnet.Status != model.StatusMetadata || !magnet.AwaitingSelection || magnet.DownloadPath == "" {
+	call("POST", "torrents/magnet", "application/json", strings.NewReader(`{"uri":"magnet:?xt=urn:btih:1111111111111111111111111111111111111111","awaitSelection":true,"sequential":true}`), 201, &magnet)
+	if magnet.Status != model.StatusMetadata || !magnet.AwaitingSelection || !magnet.Sequential || magnet.DownloadPath == "" {
 		t.Fatalf("magnet: %+v", magnet)
+	}
+	magnetTarget := t.TempDir()
+	magnetPath := "torrents/" + magnet.InfoHash + "/files"
+	downloadPath := magnet.DownloadPath
+	magnetBody, err := json.Marshal(map[string]string{"savePath": magnetTarget})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("PUT", magnetPath, "application/json", bytes.NewReader(magnetBody), 200, &magnet)
+	if magnet.SavePath != magnetTarget || magnet.DownloadPath != downloadPath || !magnet.AwaitingSelection || !magnet.Sequential {
+		t.Fatalf("troca antes dos metadados: %+v", magnet)
 	}
 	call("PATCH", "settings", "application/json", strings.NewReader(`{"useIncompletePath":false}`), 200, nil)
 	var form bytes.Buffer
@@ -67,12 +78,15 @@ func TestEtapa3ContratoHTTP(t *testing.T) {
 	if err = writer.WriteField("awaitSelection", "true"); err != nil {
 		t.Fatal(err)
 	}
+	if err = writer.WriteField("sequential", "true"); err != nil {
+		t.Fatal(err)
+	}
 	if err = writer.Close(); err != nil {
 		t.Fatal(err)
 	}
 	var file model.Torrent
 	call("POST", "torrents/file", writer.FormDataContentType(), &form, 201, &file)
-	if !file.AwaitingSelection || file.DownloadPath != "" || file.Files[0].Selected || file.Status != model.StatusAwaitingSelection {
+	if !file.AwaitingSelection || !file.Sequential || file.DownloadPath != "" || file.Files[0].Selected || file.Status != model.StatusAwaitingSelection {
 		t.Fatalf("arquivo: %+v", file)
 	}
 	path := "torrents/" + file.InfoHash
@@ -80,13 +94,22 @@ func TestEtapa3ContratoHTTP(t *testing.T) {
 	if !file.AwaitingSelection {
 		t.Fatal("seleção vazia encerrou a espera")
 	}
-	call("PUT", path+"/files", "application/json", strings.NewReader(`{"files":[{"index":0,"selected":true}]}`), 200, &file)
-	if file.AwaitingSelection || !file.Files[0].Selected {
+	chosen := t.TempDir()
+	selection, err := json.Marshal(model.UpdateFilesRequest{
+		SavePath: &chosen, Sequential: new(false),
+		Files: []model.FileSelectionUpdate{{Index: new(0), Selected: new(true)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("PUT", path+"/files", "application/json", bytes.NewReader(selection), 200, &file)
+	if file.AwaitingSelection || file.Sequential || file.SavePath != chosen || !file.Files[0].Selected {
 		t.Fatal("seleção recusada")
 	}
+	call("PUT", path+"/files", "application/json", bytes.NewReader(selection), 409, nil)
 	call("PUT", path+"/location", "application/json", strings.NewReader(`{"savePath":""}`), 409, nil)
 	moved := filepath.Join(t.TempDir(), "localizado")
-	if err = os.Rename(save, moved); err != nil {
+	if err = os.Rename(chosen, moved); err != nil {
 		t.Fatal(err)
 	}
 	call("POST", path+"/resume", "", nil, 200, &file)

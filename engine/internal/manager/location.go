@@ -52,9 +52,6 @@ func (m *Manager) storageError(path string, err error) *model.TorrentError {
 }
 
 func (m *Manager) checkWaitingPath(e *entry) *model.TorrentError {
-	if e.t.Info() == nil {
-		return checkSavePath(m.volumesRoot, e.activePath())
-	}
 	return m.storageError(e.activePath(), e.storageRef.precheck(e.t.Info(), e.t.InfoHash()))
 }
 
@@ -114,6 +111,7 @@ func (m *Manager) rebindLocked(e *entry, path string, verifyExisting bool) error
 	e.lastSampleAt = time.Now()
 	e.deferredStorage = true
 	e.selectedProgress = nil
+	e.sequence = nil
 	m.bindWriteErrors(t, stor)
 	if t.Info() == nil {
 		ctx, cancel := context.WithCancel(m.ctx)
@@ -161,7 +159,7 @@ func (m *Manager) Location(infoHash, path string) (model.Torrent, error) {
 		}
 	}
 	oldFinal, oldDownload := e.savePath, e.downloadPath
-	oldPrivate := e.privateDirectory
+	oldPrivate, oldWaiting := e.privateDirectory, e.waitingDirectory
 	oldErr := e.err
 	oldPaused, oldVerify := e.paused, e.verifyLocation
 	if !retryFinalMove {
@@ -170,6 +168,9 @@ func (m *Manager) Location(infoHash, path string) (model.Torrent, error) {
 	}
 	if replaceFinal {
 		e.savePath = cleaned
+		if cleaned != oldFinal {
+			e.waitingDirectory = nil
+		}
 	} else {
 		e.downloadPath = cleaned
 		e.privateDirectory = nil
@@ -179,6 +180,7 @@ func (m *Manager) Location(infoHash, path string) (model.Torrent, error) {
 		e.savePath, e.downloadPath = oldFinal, oldDownload
 		e.paused, e.verifyLocation = oldPaused, oldVerify
 		e.privateDirectory = oldPrivate
+		e.waitingDirectory = oldWaiting
 		e.err = oldErr
 		return model.Torrent{}, err
 	}

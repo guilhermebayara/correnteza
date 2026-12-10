@@ -13,7 +13,7 @@ import (
 // Depois de criada a pasta, sua ausência é erro e depende de resume ou location.
 func (m *Manager) createPrivateDirectory(path string) (*model.DiskIdentity, error) {
 	root := filepath.Dir(path)
-	if _, te, err := prepareTorrentSavePath(m.volumesRoot, m.protectedRoots, root, true, false); err != nil {
+	if _, te, _, err := prepareTorrentSavePath(m.volumesRoot, m.protectedRoots, root, true, false); err != nil {
 		return nil, err
 	} else if te != nil {
 		return nil, &destinationError{te}
