@@ -4,13 +4,7 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. Etapa 3, conceito de 10/12 em docs/decisoes.md. O motor entrou no PR 24; falta o app (docs/briefs/app-etapa3.md).
-
-## Etapa 3: Adicionar
-
-- Folha Adicionar com escolha por grupo, magnet esperando a escolha, pasta de incompletos com mover ao concluir, "Localizar pasta" na caixa de erro e "Mostrar no Finder" sem alvo. https://linear.app/gui-bayara/issue/GUI-299/pasta-ao-adicionar-e-mover-ao-concluir
-- Arrastar e soltar, e magnet copiado. https://linear.app/gui-bayara/issue/GUI-298/arrastar-e-soltar-e-magnet-copiado
-- Janela de Ajustes e pasta vigiada. https://linear.app/gui-bayara/issue/GUI-306/pasta-vigiada
+1. Etapa 4. Antes, desenhar no projeto de chats a etiqueta do Dock e conferir se ela troca o ícone de vidro por uma imagem do app.
 
 ## Etapa 4: Fora da janela
 
@@ -39,6 +33,8 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Pendências técnicas
 
+- Na altura padrão da janela (680), a folha Adicionar ocupa a janela inteira; numa janela mais baixa a lista encolhe e nada some, mas a folha fica justa (PR 26, 10/12).
+- O véu de arrastar não tem captura: só aparece com um arraste de verdade do Finder. Conferir no uso (PR 26, 10/12).
 - Depois da mudança de incompletos, um `.part` de arquivo não escolhido e sem nenhuma peça completa fica na subpasta de incompletos, que não sai. Só ocupa disco (revisão do PR 24, 10/12).
 - A cópia entre volumes ao mover para o destino confere só o tamanho antes de publicar. A próxima verificação pega um erro de cópia (revisão do PR 24, 10/12).
 - Sem nenhum arquivo selecionado, a linha de Chegando diz "0% de 0 B". Falta o texto do conceito para esse caso; sem dado errado (revisão COR-18).
