@@ -44,6 +44,7 @@ final class EngineManagerTests: XCTestCase {
         let script = try writeExecutableScript("stub-healthy.sh", contents: """
         #!/bin/sh
         printf '%s\\n' "$@" > "\(argsFile.path)"
+        IFS= read -r token && [ -n "$token" ] || exit 2
         printf '{"event":"ready","port":51234}\\n'
         cat >/dev/null
         exit 0
@@ -71,15 +72,47 @@ final class EngineManagerTests: XCTestCase {
         let becameRunning = await waitUntil { manager.state == .running(port: 51234) }
         XCTAssertTrue(becameRunning, "Expected running(port: 51234), got \(manager.state)")
         XCTAssertEqual(readyURL?.absoluteString, "http://127.0.0.1:51234")
-        XCTAssertEqual(readyToken, manager.token)
+        XCTAssertTrue(readyToken == manager.token, "O callback deve devolver o token da sessão")
 
         let argsText = try String(contentsOf: argsFile, encoding: .utf8)
         XCTAssertTrue(argsText.contains("--listen-port\n0"))
         XCTAssertFalse(argsText.contains("--persist-listen-port"))
+        XCTAssertFalse(argsText.contains("--token"))
+        XCTAssertFalse(argsText.contains(manager.token))
 
         manager.stopSync()
         XCTAssertEqual(manager.state, .stopped)
         XCTAssertNil(manager.baseURL)
+    }
+
+    func testBundledEngineAuthenticatesWithStdinToken() async throws {
+        let binary = try XCTUnwrap(Bundle.main.url(forResource: "mare-engine", withExtension: nil))
+        let dataDir = tempRoot.appendingPathComponent("data", isDirectory: true)
+        let saveDir = tempRoot.appendingPathComponent("downloads", isDirectory: true)
+        let manager = EngineManager(
+            binaryURLProvider: { binary },
+            dataDirectoryProvider: {
+                try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+                return dataDir
+            },
+            defaultSavePathProvider: { saveDir },
+            isDebugProvider: { true }
+        )
+        defer { manager.stopSync() }
+
+        manager.start { _, _ in }
+        let becameRunning = await waitUntil { manager.state.isRunning }
+        XCTAssertTrue(becameRunning, "O motor do bundle não ficou pronto")
+        let url = try XCTUnwrap(manager.baseURL).appending(path: "api/v1/health")
+        var request = URLRequest(url: url, timeoutInterval: 5)
+
+        request.setValue("Bearer \(manager.token)", forHTTPHeaderField: "Authorization")
+        let (_, validResponse) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((validResponse as? HTTPURLResponse)?.statusCode, 200)
+
+        request.setValue("Bearer token-incorreto-de-teste", forHTTPHeaderField: "Authorization")
+        let (_, invalidResponse) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((invalidResponse as? HTTPURLResponse)?.statusCode, 401)
     }
 
     func testCrashRecoveryThenRestartSuccess() async throws {
@@ -91,6 +124,7 @@ final class EngineManagerTests: XCTestCase {
           touch "\(marker.path)"
           exit 2
         fi
+        IFS= read -r token && [ -n "$token" ] || exit 2
         printf '{"event":"ready","port":52222}\\n'
         cat >/dev/null
         exit 0

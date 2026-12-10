@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,6 @@ func main() {
 	signal.Ignore(syscall.SIGPIPE)
 
 	port := flag.Int("port", 8080, "TCP port to listen on 127.0.0.1 (0 for ephemeral)")
-	token := flag.String("token", "", "Bearer token for API authentication (required)")
 	dataDir := flag.String("data-dir", "./data", "Directory for persistent state and cache")
 	defaultSavePath := flag.String("default-save-path", "", "Initial default download folder when no persisted setting exists")
 	listenPort := flag.Int("listen-port", 0, "BitTorrent peer listen port (0 for ephemeral)")
@@ -35,10 +35,6 @@ func main() {
 	// for the single-line JSON readiness event.
 	logger := log.New(os.Stderr, "[mare-engine] ", log.LstdFlags)
 
-	if *token == "" {
-		logger.Println("error: --token is required and cannot be empty")
-		os.Exit(2)
-	}
 	if *port < 0 || *port > 65535 {
 		logger.Printf("error: invalid --port %d", *port)
 		os.Exit(2)
@@ -47,6 +43,22 @@ func main() {
 		logger.Printf("error: invalid --listen-port %d", *listenPort)
 		os.Exit(2)
 	}
+
+	const maxTokenBytes = 256
+	stdin := bufio.NewReaderSize(os.Stdin, maxTokenBytes+1) // Inclui espaço para o LF.
+	tokenLine, err := stdin.ReadSlice('\n')
+	switch {
+	case errors.Is(err, bufio.ErrBufferFull):
+		logger.Println("erro: o token em stdin excede 256 bytes")
+		os.Exit(2)
+	case err != nil:
+		logger.Println("erro: faltou uma linha completa de token em stdin")
+		os.Exit(2)
+	case len(tokenLine) == 1:
+		logger.Println("erro: o token em stdin está vazio")
+		os.Exit(2)
+	}
+	token := string(tokenLine[:len(tokenLine)-1])
 
 	mgr, err := manager.NewWithOptions(*dataDir, manager.Options{
 		DefaultSavePath:   *defaultSavePath,
@@ -68,7 +80,7 @@ func main() {
 
 	boundPort := ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{
-		Handler:           api.NewHandler(mgr, *token, logger),
+		Handler:           api.NewHandler(mgr, token, logger),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -97,8 +109,10 @@ func main() {
 
 	stdinEOFCh := make(chan struct{})
 	if *exitOnStdinEOF {
+		// Roda sozinho: bloqueia até o EOF mesmo com a janela fechada. Usa o mesmo
+		// leitor para consumir os bytes que chegaram junto com a linha do token.
 		go func() {
-			_, _ = io.Copy(io.Discard, os.Stdin)
+			_, _ = io.Copy(io.Discard, stdin)
 			close(stdinEOFCh)
 		}()
 	}
