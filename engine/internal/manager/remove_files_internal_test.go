@@ -2,6 +2,10 @@ package manager
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"github.com/anacrolix/torrent/bencode"
 	"io"
 	"log"
 	"os"
@@ -183,5 +187,74 @@ func TestPlanSkipsDirectoryInPlaceOfFile(t *testing.T) {
 	writeTestFile(t, filepath.Join(save, "um.bin", "pessoal.txt"), []byte("x"))
 	if plan := planTrash(conferido(save, &metainfo.Info{Name: "um.bin", Length: 4}, "a"), nil, quiet); len(plan.files) != 0 {
 		t.Fatalf("a pasta no lugar do arquivo entrou: %+v", plan)
+	}
+}
+
+// Quinta leitura: a falha de leitura de uma peça só vira aviso quando segura
+// o arquivo dela. O parcial que outra peça conferida já autoriza entra sem
+// aviso; o final que dependia da peça ilegível fica, com aviso.
+func TestPlanPieceReadErrorCountsPerFile(t *testing.T) {
+	readFail := errors.New("banco fechado")
+	withErr := func(tf torrentFiles) torrentFiles {
+		tf.pieceDone = func(i int) bool { return i == 0 }
+		tf.pieceErr = func(i int) error {
+			if i == 1 {
+				return readFail
+			}
+			return nil
+		}
+		return tf
+	}
+	info := &metainfo.Info{Name: "um.bin", Length: 8, PieceLength: 4}
+
+	save := t.TempDir()
+	writeTestFile(t, filepath.Join(save, "um.bin.part"), []byte("1234"))
+	plan := planTrash(withErr(conferido(save, info, "a")), nil, quiet)
+	if len(plan.files) != 1 || plan.firstErr != nil {
+		t.Fatalf("o parcial com peça conferida devia entrar sem aviso: %+v", plan)
+	}
+
+	save = t.TempDir()
+	writeTestFile(t, filepath.Join(save, "um.bin"), []byte("12345678"))
+	plan = planTrash(withErr(conferido(save, info, "a")), nil, quiet)
+	if len(plan.files) != 0 || plan.firstErr == nil || !strings.Contains(plan.firstErr.Error(), "registro de peças") {
+		t.Fatalf("o final devia ficar com aviso da leitura: %+v", plan)
+	}
+}
+
+// Quinta leitura: o .torrent guardado de um item só v2 é reconhecido pelo
+// hash v2 truncado que a fila usa; um hash de outro item continua recusado.
+func TestCachedInfoAcceptsV2Key(t *testing.T) {
+	m, err := NewWithOptions(t.TempDir(), Options{DefaultSavePath: t.TempDir(), VolumesRoot: t.TempDir()}, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	info := metainfo.Info{Name: "v2.bin", Length: 4, PieceLength: 16384, Pieces: make([]byte, 20)}
+	infoBytes, err := bencode.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi := metainfo.MetaInfo{InfoBytes: infoBytes}
+	sum := sha256.Sum256(infoBytes)
+	key := hex.EncodeToString(sum[:20])
+	write := func(k string) {
+		f, err := os.Create(m.torrentCachePath(k))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := mi.Write(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(key)
+	if got, err := m.cachedInfo(key); err != nil || got == nil || got.Name != "v2.bin" {
+		t.Fatalf("o cache v2 devia valer: %+v %v", got, err)
+	}
+	other := strings.Repeat("ab", 20)
+	write(other)
+	if _, err := m.cachedInfo(other); err == nil {
+		t.Fatalf("o cache de outro hash devia ser recusado")
 	}
 }

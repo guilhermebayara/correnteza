@@ -14,37 +14,95 @@ struct FileTrasher: Sendable {
     /// Devolve o texto do que não foi para a Lixeira, ou nil quando foi tudo.
     func trash(files: [String], dirs: [String]) -> String? {
         let manager = FileManager.default
-        var failed = 0
+        var failedFiles = 0
+        var failedDirs = 0
         var firstError: String?
+        func note(_ message: String) {
+            if firstError == nil { firstError = message }
+        }
         for path in files {
-            // Arquivo que já sumiu não conta como falha.
-            guard (try? manager.attributesOfItem(atPath: path)) != nil else { continue }
+            // Só o arquivo que já sumiu fica de fora sem aviso; não conseguir
+            // consultar (sem permissão, por exemplo) conta como falha.
+            switch Self.lstatType(path) {
+            case .failure(let e) where e.code == ENOENT:
+                continue
+            case .failure(let e):
+                failedFiles += 1
+                note(String(cString: strerror(e.code)))
+                continue
+            case .success:
+                break
+            }
             do {
                 try trashItem(URL(fileURLWithPath: path))
             } catch {
-                failed += 1
-                if firstError == nil { firstError = error.localizedDescription }
+                failedFiles += 1
+                note(error.localizedDescription)
             }
         }
         for dir in dirs {
-            guard
-                let attributes = try? manager.attributesOfItem(atPath: dir),
-                attributes[.type] as? FileAttributeType == .typeDirectory,
-                let names = try? manager.contentsOfDirectory(atPath: dir)
-            else { continue }
+            switch Self.lstatType(dir) {
+            case .failure(let e) where e.code == ENOENT:
+                continue
+            case .failure(let e):
+                failedDirs += 1
+                note(String(cString: strerror(e.code)))
+                continue
+            case .success(let type):
+                guard type == S_IFDIR else { continue }
+            }
+            let names: [String]
+            do {
+                names = try manager.contentsOfDirectory(atPath: dir)
+            } catch {
+                failedDirs += 1
+                note(error.localizedDescription)
+                continue
+            }
             if names.isEmpty {
-                _ = Darwin.rmdir(dir)
+                if Darwin.rmdir(dir) != 0 {
+                    // Pasta que ganhou conteúdo nesse meio tempo fica, sem aviso.
+                    let code = errno
+                    if code != ENOENT, code != ENOTEMPTY, code != EEXIST {
+                        failedDirs += 1
+                        note(String(cString: strerror(code)))
+                    }
+                }
             } else if names == [".DS_Store"] {
                 // Só o .DS_Store que o Finder cria ao abrir a pasta: a pasta vai
                 // inteira para a Lixeira.
                 let ds = (dir as NSString).appendingPathComponent(".DS_Store")
-                if (try? manager.attributesOfItem(atPath: ds))?[.type] as? FileAttributeType == .typeRegular {
-                    try? trashItem(URL(fileURLWithPath: dir, isDirectory: true))
+                guard case .success(let type) = Self.lstatType(ds), type == S_IFREG else { continue }
+                do {
+                    try trashItem(URL(fileURLWithPath: dir, isDirectory: true))
+                } catch {
+                    failedDirs += 1
+                    note(error.localizedDescription)
                 }
             }
         }
-        guard failed > 0 else { return nil }
-        let count = failed == 1 ? "1 arquivo não foi" : "\(failed) arquivos não foram"
-        return "Saiu da lista, mas \(count) para a Lixeira: \(firstError ?? "erro desconhecido")"
+        guard failedFiles > 0 || failedDirs > 0 else { return nil }
+        var parts: [String] = []
+        if failedFiles > 0 {
+            parts.append(failedFiles == 1 ? "1 arquivo" : "\(failedFiles) arquivos")
+        }
+        if failedDirs > 0 {
+            parts.append(failedDirs == 1 ? "1 pasta" : "\(failedDirs) pastas")
+        }
+        let verb = failedFiles + failedDirs == 1 ? "não foi" : "não foram"
+        return "Saiu da lista, mas \(parts.joined(separator: " e ")) \(verb) para a Lixeira: \(firstError ?? "erro desconhecido")"
     }
+
+    /// O tipo do item sem seguir link, ou o errno de lstat.
+    static func lstatType(_ path: String) -> Result<mode_t, Int32Error> {
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0 else { return .failure(Int32Error(errno)) }
+        return .success(st.st_mode & S_IFMT)
+    }
+}
+
+/// errno embrulhado para caber em Result.
+struct Int32Error: Error, Equatable {
+    let code: Int32
+    init(_ code: Int32) { self.code = code }
 }

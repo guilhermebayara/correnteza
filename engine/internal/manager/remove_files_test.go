@@ -540,3 +540,37 @@ func TestRemoveWithFilesPendingWithoutTrustedCache(t *testing.T) {
 		})
 	}
 }
+
+// Quinta leitura: só o .part está num disco que saiu (o parcial é link para
+// ele). O DELETE com arquivos recusa com 409 e a fila continua intacta.
+func TestRemoveWithFilesRefusesWhenPartVolumeOffline(t *testing.T) {
+	volRoot := filepath.Join(t.TempDir(), "Vols")
+	if err := os.MkdirAll(filepath.Join(volRoot, "ExtDisk"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	save := t.TempDir()
+	content := bytes.Repeat([]byte("p"), 16384)
+	added := addVerified(t, mgr, buildTestTorrent(t, "parcial.bin", "", content), save, map[string][]byte{"parcial.bin": content}, 1)
+	for _, n := range []string{"parcial.bin", "parcial.bin.part"} {
+		_ = os.Rename(filepath.Join(save, n), filepath.Join(save, n+".antes"))
+	}
+	if err := os.Symlink(filepath.Join(volRoot, "ExtDisk", "parcial.bin.part"), filepath.Join(save, "parcial.bin.part")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(volRoot, "ExtDisk")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = mgr.Remove(added.InfoHash, true)
+	if !errors.Is(err, manager.ErrFilesUnreachable) {
+		t.Fatalf("esperava ErrFilesUnreachable, veio %v", err)
+	}
+	if _, err := mgr.GetTorrent(added.InfoHash); err != nil {
+		t.Fatalf("o torrent devia continuar na lista: %v", err)
+	}
+}

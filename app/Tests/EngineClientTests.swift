@@ -345,6 +345,58 @@ final class EngineClientTests: XCTestCase {
         XCTAssertEqual(store.torrents.map(\.id), [keepID])
     }
 
+    /// O aviso do motor e o da Lixeira chegam juntos ao texto do store, sem
+    /// tocar na Lixeira de verdade.
+    @MainActor
+    func testRemoveJoinsEngineAndTrashWarnings() async throws {
+        let id = String(repeating: "8", count: 40)
+        let present = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        try Data("x".utf8).write(to: URL(fileURLWithPath: present))
+        defer { try? FileManager.default.removeItem(atPath: present) }
+        let initialData = try JSONSerialization.data(withJSONObject: [
+            "torrents": [sampleTorrentJSON(infoHash: id, status: "seeding")],
+        ])
+        StubURLProtocol.setHandler { request in
+            let url = try XCTUnwrap(request.url)
+            let data: Data
+            if request.httpMethod == "DELETE" {
+                data = try JSONEncoder().encode(DeleteTorrentResponse(
+                    deleted: true, infoHash: id, trashFiles: ["/nao/existe/de/verdade/\(UUID().uuidString)", present],
+                    filesError: "Saiu da lista, mas não deu para conferir alguns arquivos"
+                ))
+            } else {
+                switch url.lastPathComponent {
+                case "torrents": data = initialData
+                case "settings": data = Data(#"{"defaultSavePath":"/tmp"}"#.utf8)
+                case "speed-history": data = Data(#"{"samples":[]}"#.utf8)
+                default: data = Data()
+                }
+            }
+            return (try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                  headerFields: ["Content-Type": "application/json"])), data)
+        }
+        let attempts = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let store = TorrentStore(
+            session: StubURLProtocol.makeSession(),
+            trasher: FileTrasher { url in
+                attempts.withLock { $0.append(url.path) }
+                throw CocoaError(.fileWriteNoPermission)
+            }
+        )
+        store.connect(baseURL: baseURL, token: token)
+        defer { store.disconnect() }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while store.torrents.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let torrent = try XCTUnwrap(store.torrents.first)
+
+        let message = try XCTUnwrap(await store.remove(torrent, deleteFiles: true))
+        XCTAssertTrue(message.contains("não deu para conferir alguns arquivos"), message)
+        XCTAssertTrue(message.contains("1 arquivo não foi para a Lixeira"), message)
+        XCTAssertEqual(attempts.withLock { $0 }, [present])
+    }
+
     @MainActor
     func testCleanupReportsEveryFailureByNameAndRechecksStage() async throws {
         let offlineID = String(repeating: "4", count: 40)

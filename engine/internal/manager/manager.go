@@ -2030,7 +2030,7 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 	if deleteFiles && info != nil {
 		hash := metainfo.NewHashFromHex(key)
 		pc := m.pieceCompletion
-		var readErr error
+		readErrs := map[int]error{}
 		target := torrentFiles{
 			savePath: pending.SavePath,
 			info:     info,
@@ -2038,16 +2038,14 @@ func (m *Manager) Remove(infoHash string, deleteFiles bool) (model.DeleteTorrent
 			opened:   opened,
 			pieceDone: func(i int) bool {
 				c, err := pc.Get(metainfo.PieceKey{InfoHash: hash, Index: i})
-				if err != nil && readErr == nil {
-					readErr = err
+				if err != nil {
+					readErrs[i] = err
 				}
 				return err == nil && c.Ok && c.Complete
 			},
+			pieceErr: func(i int) error { return readErrs[i] },
 		}
 		plan := planTrash(target, others, m.logger)
-		if readErr != nil && plan.firstErr == nil {
-			plan.firstErr = fmt.Errorf("leitura do registro de peças: %w", readErr)
-		}
 		resp.TrashFiles = plan.files
 		resp.TrashDirs = plan.dirs
 		resp.FilesError = plan.userMessage()

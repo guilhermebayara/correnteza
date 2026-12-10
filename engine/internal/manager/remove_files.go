@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,8 +24,22 @@ import (
 // num disco presente passa, porque ali não há o que apagar. A pasta precisa
 // ser lida de verdade: Stat aceita uma pasta sem permissão de leitura.
 func filesReachable(volumesRoot, savePath string, filePaths ...string) *model.TorrentError {
+	// Confere o final e o .part de cada arquivo, e o alvo de cada um que for
+	// link: basta o parcial estar num disco que saiu para a fila ficar.
+	var candidates []string
 	for _, p := range filePaths {
-		if volErr := checkVolumePath(volumesRoot, p); volErr != nil && volErr.Code == model.TorrentErrorVolumeOffline {
+		for _, c := range []string{p, p + ".part"} {
+			candidates = append(candidates, c)
+			if target, err := os.Readlink(c); err == nil {
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(c), target)
+				}
+				candidates = append(candidates, target)
+			}
+		}
+	}
+	for _, c := range candidates {
+		if volErr := checkVolumePath(volumesRoot, c); volErr != nil && volErr.Code == model.TorrentErrorVolumeOffline {
 			return &model.TorrentError{
 				Code:    volErr.Code,
 				Message: "Os arquivos estão num disco desconectado. Conecte o disco para apagar com os arquivos, ou tire só da lista.",
@@ -109,6 +125,8 @@ type torrentFiles struct {
 	// biblioteca só marca concluída a peça conferida pelo hash, ou a do
 	// arquivo final que já estava no disco com o tamanho exato ao abrir.
 	pieceDone func(int) bool
+	// pieceErr devolve o erro de leitura do banco para a peça, se houve.
+	pieceErr func(int) error
 	// opened diz se o storage do torrent chegou a abrir nesta execução.
 	opened bool
 }
@@ -148,15 +166,19 @@ func (tf torrentFiles) files() ([]dataFile, error) {
 	return out, nil
 }
 
-// donePieces conta as peças concluídas do arquivo e o total delas.
-func (tf torrentFiles) donePieces(f dataFile) (done, total int) {
+// donePieces conta as peças concluídas do arquivo e o total delas, e devolve
+// o primeiro erro de leitura do banco numa peça do arquivo.
+func (tf torrentFiles) donePieces(f dataFile) (done, total int, readErr error) {
 	for i := f.begin; i < f.end; i++ {
 		total++
 		if tf.pieceDone != nil && tf.pieceDone(i) {
 			done++
 		}
+		if readErr == nil && tf.pieceErr != nil {
+			readErr = tf.pieceErr(i)
+		}
 	}
-	return done, total
+	return done, total, readErr
 }
 
 // checkPathClaims repete checkTorrentFilePaths do storage (file-paths.go):
@@ -254,7 +276,10 @@ func (m *Manager) cachedInfo(infoHash string) (*metainfo.Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	if got := mi.HashInfoBytes().HexString(); !strings.EqualFold(got, infoHash) {
+	// A fila usa o hash v1, ou o v2 truncado em 20 bytes num torrent só v2.
+	v2 := sha256.Sum256(mi.InfoBytes)
+	got := mi.HashInfoBytes().HexString()
+	if !strings.EqualFold(got, infoHash) && !strings.EqualFold(hex.EncodeToString(v2[:20]), infoHash) {
 		return nil, fmt.Errorf("o .torrent guardado não é deste item (%s)", got)
 	}
 	info, err := mi.UnmarshalInfo()
@@ -407,7 +432,7 @@ func planTrash(target torrentFiles, others []torrentFiles, logger *log.Logger) t
 			logger.Printf("warning: %s passa por um link e fica fora da Lixeira", link)
 			continue
 		}
-		done, total := target.donePieces(f)
+		done, total, readErr := target.donePieces(f)
 		for _, candidate := range []struct {
 			path    string
 			partial bool
@@ -431,6 +456,10 @@ func planTrash(target torrentFiles, others []torrentFiles, logger *log.Logger) t
 				default:
 					ours = fi.Size() == f.length && done == total
 				}
+			}
+			if !ours && readErr != nil && fi.Mode().IsRegular() && !taken.has(candidate.path, fi) {
+				// Só avisa quando a falha de leitura segurou este arquivo.
+				fail(fmt.Errorf("leitura do registro de peças de %s: %w", candidate.path, readErr))
 			}
 			if !ours {
 				// O que fica segura a pasta dele, para a limpeza não levar

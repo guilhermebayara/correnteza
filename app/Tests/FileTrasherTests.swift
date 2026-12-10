@@ -48,6 +48,36 @@ final class FileTrasherTests: XCTestCase {
         XCTAssertTrue(problem?.contains("1 arquivo não foi para a Lixeira") == true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: album + "/cd1/a.flac"))
     }
+
+    /// Sem permissão para consultar o arquivo, ele fica e o texto conta a falha;
+    /// só o arquivo que já sumiu passa sem aviso.
+    func testPermissionErrorIsNotTreatedAsMissing() throws {
+        let root = try makeTree()
+        let locked = root.appendingPathComponent("Album/cd1")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        let trashed = OSAllocatedUnfairLockBox()
+        let trasher = FileTrasher { url in trashed.append(url.path) }
+        let album = root.appendingPathComponent("Album").path
+        let problem = trasher.trash(files: [album + "/cd1/a.flac", album + "/sumiu.bin"], dirs: [])
+        XCTAssertTrue(problem?.contains("1 arquivo não foi para a Lixeira") == true, problem ?? "nil")
+        XCTAssertEqual(trashed.values, [])
+    }
+
+    /// Falha ao mandar para a Lixeira a pasta com só o .DS_Store entra no texto.
+    func testReportsFolderThatStayed() throws {
+        let root = try makeTree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Album/capa/b.jpg"))
+        let trasher = FileTrasher { _ in throw CocoaError(.fileWriteNoPermission) }
+        let album = root.appendingPathComponent("Album").path
+        let problem = trasher.trash(files: [], dirs: [album + "/capa"])
+        XCTAssertTrue(problem?.contains("1 pasta não foi para a Lixeira") == true, problem ?? "nil")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: album + "/capa/.DS_Store"))
+    }
 }
 
 /// Lista protegida para o teste juntar o que foi para a Lixeira.
