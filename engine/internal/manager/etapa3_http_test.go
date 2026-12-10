@@ -126,3 +126,40 @@ func TestEtapa3ContratoHTTP(t *testing.T) {
 		t.Fatalf("pasta localizada: %+v", file)
 	}
 }
+
+func TestSequentialOrderHTTP(t *testing.T) {
+	m := manager.NewOfflineForTest(t, t.TempDir(), t.TempDir())
+	item, err := m.AddTorrentBytes(buildTestTorrent(t, "item", "", []byte("mare")), "", true,
+		manager.AddOptions{AwaitSelection: true, Sequential: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := api.NewHandler(m, "teste", nil)
+	put := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest("PUT", "http://localhost/api/v1/torrents/"+item.InfoHash+"/files", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer teste")
+		req.Header.Set("Content-Type", "application/json")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		return res
+	}
+	for _, order := range []string{`[0]`, `[]`} {
+		if res := put(`{"order":` + order + `}`); res.Code != 200 {
+			t.Fatalf("order %s: %d %s", order, res.Code, res.Body)
+		}
+	}
+	for _, order := range []string{`[-1]`, `[1]`, `[0,0]`, `null`, `[null]`} {
+		t.Run(order, func(t *testing.T) {
+			res := put(`{"order":` + order + `,"sequential":false,"files":[{"index":0,"selected":true}]}`)
+			var apiErr model.ErrorResponse
+			if err := json.Unmarshal(res.Body.Bytes(), &apiErr); err != nil || res.Code != 400 || apiErr.Error != "bad_request" {
+				t.Fatalf("order %s: %d %s", order, res.Code, res.Body)
+			}
+			got, err := m.GetTorrent(item.InfoHash)
+			if err != nil || !got.AwaitingSelection || !got.Sequential || got.Files[0].Selected {
+				t.Fatalf("PUT recusado alterou o torrent: %+v, %v", got, err)
+			}
+		})
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -86,6 +87,7 @@ type entry struct {
 	downloadPath      string
 	awaitingSelection bool
 	sequential        bool
+	fileOrder         []int
 	sequence          *downloadSequence
 	moving            bool
 	moveSourceOpened  bool
@@ -1699,6 +1701,7 @@ func (m *Manager) addSpec(
 		paused:            pt.Paused,
 		awaitingSelection: pt.AwaitingSelection,
 		sequential:        pt.Sequential,
+		fileOrder:         pt.Order,
 		downloadPath:      pt.DownloadPath,
 		move:              pt.Move,
 		deferredStorage:   spec.DeferStorageOpen,
@@ -2325,15 +2328,27 @@ func (m *Manager) ConfigureFiles(infoHash string, req model.UpdateFilesRequest) 
 	if !ok {
 		return model.Torrent{}, ErrNotFound
 	}
-	if e.move != nil || e.moving || req.SavePath != nil && !e.awaitingSelection {
-		return model.Torrent{}, ErrConflict
-	}
-	if !e.metadataReady && (len(req.Files) != 0 || req.SavePath == nil && req.Sequential == nil) {
-		return model.Torrent{}, ErrNoMetadata
-	}
 	var files []*torrent.File
 	if e.metadataReady {
 		files = e.t.Files()
+	}
+	if len(req.Order) > 0 {
+		seen := make(map[int]bool, len(req.Order))
+		for _, index := range req.Order {
+			if index < 0 || index >= len(files) {
+				return model.Torrent{}, fmt.Errorf("%w: índice %d de order fora da lista de arquivos", ErrInvalidIndices, index)
+			}
+			if seen[index] {
+				return model.Torrent{}, fmt.Errorf("%w: índice %d repetido em order", ErrInvalidIndices, index)
+			}
+			seen[index] = true
+		}
+	}
+	if e.move != nil || e.moving || req.SavePath != nil && !e.awaitingSelection {
+		return model.Torrent{}, ErrConflict
+	}
+	if !e.metadataReady && (len(req.Files) != 0 || req.SavePath == nil && req.Sequential == nil && req.Order == nil) {
+		return model.Torrent{}, ErrNoMetadata
 	}
 	for _, u := range req.Files {
 		if u.Index == nil {
@@ -2362,6 +2377,9 @@ func (m *Manager) ConfigureFiles(infoHash string, req model.UpdateFilesRequest) 
 	}
 	if req.Sequential != nil {
 		e.sequential = *req.Sequential
+	}
+	if req.Order != nil {
+		e.fileOrder = slices.Clone(req.Order)
 	}
 	if e.awaitingSelection && len(req.Files) > 0 {
 		e.selectedFiles = copySelectedMap(e.selectedFiles)
@@ -2904,6 +2922,7 @@ func persistedTorrent(e *entry) model.PersistedTorrent {
 		DownloadPath:      e.downloadPath,
 		AwaitingSelection: e.awaitingSelection,
 		Sequential:        e.sequential,
+		Order:             e.fileOrder,
 		Move:              e.move,
 		ErrorPath:         e.errorPath(),
 		VerifyLocation:    e.verifyLocation,

@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
 
 // EngineVersion is reported by GET /api/v1/health.
 const EngineVersion = "0.1.0"
@@ -199,6 +203,29 @@ type UpdateFilesRequest struct {
 	Files      []FileSelectionUpdate `json:"files"`
 	SavePath   *string               `json:"savePath,omitempty"`
 	Sequential *bool                 `json:"sequential,omitempty"`
+	Order      FileOrder             `json:"order,omitzero"`
+}
+
+// FileOrder distingue uma ordem omitida de uma lista vazia que apaga a ordem.
+type FileOrder []int
+
+func (o *FileOrder) UnmarshalJSON(data []byte) error {
+	var indices []*int
+	if err := json.Unmarshal(data, &indices); err != nil {
+		return err
+	}
+	if indices == nil {
+		return errors.New("order precisa ser uma lista de índices")
+	}
+	order := make(FileOrder, len(indices))
+	for i, index := range indices {
+		if index == nil {
+			return errors.New("order não aceita índices nulos")
+		}
+		order[i] = *index
+	}
+	*o = order
+	return nil
 }
 
 // DeleteTorrentResponse is returned by DELETE /api/v1/torrents/{infoHash}.
@@ -229,6 +256,7 @@ type PersistedTorrent struct {
 	VerifyLocation    bool                 `json:"verifyLocation,omitempty"`
 	AwaitingSelection bool                 `json:"awaitingSelection"`
 	Sequential        bool                 `json:"sequential"`
+	Order             []int                `json:"order,omitempty"`
 	DownloadPath      string               `json:"downloadPath"`
 	Move              *MovePlan            `json:"move,omitempty"`
 	ErrorPath         string               `json:"errorPath,omitempty"`

@@ -158,7 +158,7 @@ Field definitions:
 - `error` (`TorrentError | null`): `null` quando o torrent está sem erro. Quando há erro, contém `code` (`missing_folder`, `volume_offline`, `disk_full` ou `other`), `message` em português e `path` com a pasta base afetada (`savePath` ou `downloadPath`).
 - `isCompleted` (`bool`) indica que há seleção concluída no destino final. Durante a espera ou a mudança vale `false`.
 - `awaitingSelection` (`bool`) aparece em todas as respostas, inclusive nos snapshots SSE.
-- `sequential` (`bool`) indica se o download segue a ordem de caminhos. Aparece em todas as respostas com o torrent, inclusive nos snapshots SSE.
+- `sequential` (`bool`) indica se o download segue a sequência descrita em `PUT /files`. Aparece em todas as respostas com o torrent, inclusive nos snapshots SSE.
 - `downloadPath` (`string`) identifica a subpasta exclusiva em Incompletos. A string vazia indica que o armazenamento usa `savePath`, o destino final.
 - `lastKnownPath` (`string`) indica onde abrir o Finder. Em erro, vale `error.path`, inclusive se o disco do destino final sumiu com os arquivos ainda em Incompletos. Sem erro, vale `downloadPath` quando preenchido e `savePath` nos demais casos.
 - `progress` (`float64`): `0.0` to `1.0`, computed as `downloadedBytes / totalBytes` over **selected** files (`0.0` if `totalBytes == 0`), or piece verification progress while `status == "verifying"`.
@@ -368,28 +368,32 @@ Triggers background piece re-hashing (`status: "verifying"` with `progress` from
 
 Atualiza a seleção, a prioridade ou a ordem de download. Durante a espera pela escolha, aceita também o destino final. Cada campo é opcional. Quando presente, `files` aceita `selected` e `priority` juntos ou separados para cada índice.
 
-- **Request Body**:
+**Corpo da requisição**
+
 ```json
 {
   "savePath": "/Users/alice/Downloads/Séries",
   "sequential": true,
+  "order": [1, 0],
   "files": [
     { "index": 0, "selected": true, "priority": "high" },
-    { "index": 1, "selected": false }
+    { "index": 1, "selected": true }
   ]
 }
 ```
-- **Response `200 OK`**: `<Torrent>`
-- **Errors**:
-  - `404 not_found` if `infoHash` is unknown.
-  - `400 bad_request` quando uma edição de arquivos chega antes dos metadados, quando um `index` está ausente, é `null` ou está fora da lista, ou quando `priority` ou `savePath` é inválido. Antes dos metadados, a requisição precisa conter `savePath` ou `sequential` e pode omitir `files` ou mandar a lista vazia. Uma requisição rejeitada preserva o estado do torrent.
+- **Resposta `200 OK`** com `<Torrent>`.
+- **Erros**
+  - `404 not_found` quando o `infoHash` é desconhecido.
+  - `400 bad_request` quando uma edição de arquivos chega antes dos metadados, quando um `index` está ausente, é `null` ou está fora da lista, ou quando `priority`, `savePath` ou `order` é inválido. Antes dos metadados, a requisição precisa conter `savePath`, `sequential` ou `order: []` e pode omitir `files` ou mandar a lista vazia. Uma requisição rejeitada preserva o estado do torrent.
   - `409 conflict` quando a requisição inclui `savePath` depois da primeira escolha ou quando há uma mudança de Incompletos em andamento ou pendente.
 
 Com `awaitingSelection: true`, uma lista vazia, mudanças apenas de prioridade ou uma seleção inteiramente desmarcada mantêm a espera. O primeiro PUT que deixa um arquivo selecionado grava a escolha antes de abrir o armazenamento. Um torrent pausado aguarda `resume` para transferir. Desmarcar tudo depois da primeira escolha conserva as regras de seleção existentes.
 
 `savePath` segue as conferências da inclusão. Texto vazio usa a pasta padrão. Um destino indisponível fica registrado no torrent com seu erro. Com Incompletos, `downloadPath` continua apontando para a subpasta reservada e o novo destino é usado na publicação. No download direto, o armazenamento abre na pasta nova quando a seleção é confirmada. Ao trocar a pasta direta, o motor tenta liberar a reserva anterior se ela estiver vazia, tiver sido criada por essa espera e continuar sem uso pelos demais itens ou ajustes. A troca é gravada antes de liberar a reserva.
 
-`sequential: true` baixa um arquivo selecionado por vez. A ordem da folha é a ordem lexicográfica do campo `files[].path` completo, sensível a maiúsculas, com desempate pelo índice. O arquivo atual só dá lugar ao próximo depois da verificação de todas as suas peças. A primeira peça pendente recebe a maior prioridade da biblioteca, e as demais peças do mesmo arquivo podem ser pedidas em paralelo. Uma peça compartilhada pode adiantar bytes de outro arquivo. As prioridades manuais ficam guardadas e voltam a valer com `sequential: false`. Se o campo for omitido, a opção atual é preservada.
+`order` é a lista opcional de índices na ordem em que os arquivos aparecem na folha do app. Só este PUT atualiza a lista. Omitir o campo preserva a ordem guardada. Enviar `[]` apaga a ordem. O motor rejeita `null` no campo ou em um elemento, índices repetidos e índices fora da lista de arquivos.
+
+`sequential: true` baixa um arquivo selecionado por vez. Se `order` cobrir todos os arquivos selecionados, o motor segue essa ordem. Sem uma lista completa para a seleção, segue a ordem lexicográfica do campo `files[].path` completo, sensível a maiúsculas, com desempate pelo índice. Arquivos de tamanho zero ficam fora da sequência. O arquivo atual só dá lugar ao próximo depois da verificação de todas as suas peças. A primeira peça pendente recebe a maior prioridade da biblioteca, e as demais peças do mesmo arquivo podem ser pedidas em paralelo. Uma peça compartilhada pode adiantar bytes de outro arquivo. As prioridades manuais ficam guardadas e voltam a valer com `sequential: false`. Omitir `sequential` preserva a opção atual.
 
 #### Mudança ao concluir
 
@@ -513,6 +517,7 @@ Na abertura, o motor eleva limites salvos entre 1 e 63.999 B/s para 64.000 B/s e
       "downloadPath": "",
       "awaitingSelection": false,
       "sequential": false,
+      "order": [0],
       "paused": false,
       "addedAt": "2026-12-04T22:30:00Z",
       "selectedFiles": {
@@ -533,13 +538,13 @@ Na abertura, o motor eleva limites salvos entre 1 e 63.999 B/s para 64.000 B/s e
 Campos omitidos quando não têm valor:
 
 - Na raiz, `listenPort` aparece quando há porta fixa salva. `downloadLimit`, `uploadLimit`, `archivedReceivedBytes` e `archivedSentBytes` aparecem quando são diferentes de zero. `lightMode` aparece quando está ativo. Arquivos de versões anteriores podem omitir `lightDownloadLimit` e `lightUploadLimit`; nesse caso o motor usa os padrões. Uma gravação atual guarda ambos, inclusive quando valem zero.
-- Em cada torrent, `magnetUri` aparece quando há um link. `selectedFiles` e `filePriorities` aparecem quando os mapas têm entradas. `receivedBytes` e `sentBytes` aparecem quando diferentes de zero. `returned` aparece quando verdadeiro, e `returnedAt` quando existe um instante registrado. Um estado antigo pode ter `returned` sem `returnedAt`.
+- Em cada torrent, `magnetUri` aparece quando há um link. `selectedFiles` e `filePriorities` aparecem quando os mapas têm entradas. `order` aparece quando há uma lista de índices guardada. `receivedBytes` e `sentBytes` aparecem quando diferentes de zero. `returned` aparece quando verdadeiro, e `returnedAt` quando existe um instante registrado. Um estado antigo pode ter `returned` sem `returnedAt`.
 
 Quando `hasTorrentFile` é verdadeiro, o cache em `<data-dir>/torrents/<infoHash>.torrent` guarda os metadados do arquivo importado ou do magnet resolvido. O motor restaura esses torrents sem esperar uma nova busca de metadados.
 
 A raiz conserva `incompletePath` e `useIncompletePath`, inclusive quando a opção vale `false`. A ausência desses campos em um estado antigo ativa os padrões para novas inclusões. Cada item antigo continua baixando diretamente em seu `savePath`. A ausência de `awaitingSelection` ou `sequential` equivale a `false` e a ausência de `downloadPath` equivale a `""`. O motor calcula `lastKnownPath` na resposta. Ao restaurar um download em ordem, o motor encontra o primeiro arquivo selecionado com peça pendente a partir da conclusão das peças no armazenamento.
 
-A alteração de `sequential` usa o mesmo debounce da seleção. A troca de destino durante a espera e a primeira confirmação da seleção são gravadas antes da resposta. O campo opcional `waitingDirectory` guarda o dispositivo e o inode da pasta de destino criada pelo motor durante a espera de um download direto. A identidade permite conferir a reserva antes de removê-la vazia após a troca de destino, inclusive depois de reiniciar.
+As alterações de `sequential` e `order` usam o mesmo debounce da seleção. Ao reiniciar, o motor restaura a ordem guardada. A troca de destino durante a espera e a primeira confirmação da seleção são gravadas antes da resposta. O campo opcional `waitingDirectory` guarda o dispositivo e o inode da pasta de destino criada pelo motor durante a espera de um download direto. A identidade permite conferir a reserva antes de removê-la vazia após a troca de destino, inclusive depois de reiniciar.
 
 O campo opcional `errorPath` registra a pasta associada ao erro do item. Na abertura, o motor confere a disponibilidade das pastas. Quando uma mudança pendente registrou erro na origem e ela continua indisponível, o erro continua apontando para a origem.
 

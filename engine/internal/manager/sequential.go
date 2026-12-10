@@ -13,17 +13,43 @@ type downloadSequence struct {
 }
 
 func (e *entry) startSequence(files []*torrent.File) {
-	seq := &downloadSequence{piece: -1}
-	for i, f := range files {
-		if isFileSelected(e.selectedFiles, i) && f.Length() > 0 {
-			seq.files = append(seq.files, f)
+	seq := &downloadSequence{piece: -1, files: e.sequenceInFileOrder(files)}
+	if seq.files == nil {
+		for i, f := range files {
+			if isFileSelected(e.selectedFiles, i) && f.Length() > 0 {
+				seq.files = append(seq.files, f)
+			}
 		}
+		slices.SortStableFunc(seq.files, func(a, b *torrent.File) int {
+			return cmp.Compare(a.DisplayPath(), b.DisplayPath())
+		})
 	}
-	slices.SortStableFunc(seq.files, func(a, b *torrent.File) int {
-		return cmp.Compare(a.DisplayPath(), b.DisplayPath())
-	})
 	e.sequence = seq
 	e.advanceSequence()
+}
+
+func (e *entry) sequenceInFileOrder(files []*torrent.File) []*torrent.File {
+	if e.selectedFileCount == 0 || len(e.fileOrder) < e.selectedFileCount {
+		return nil
+	}
+	ordered := make([]*torrent.File, 0, e.selectedFileCount)
+	remaining := e.selectedFileCount
+	for _, index := range e.fileOrder {
+		if index < 0 || index >= len(files) {
+			return nil
+		}
+		if !isFileSelected(e.selectedFiles, index) {
+			continue
+		}
+		remaining--
+		if f := files[index]; f.Length() > 0 {
+			ordered = append(ordered, f)
+		}
+	}
+	if remaining != 0 {
+		return nil
+	}
+	return ordered
 }
 
 func (e *entry) clearSequence() {
