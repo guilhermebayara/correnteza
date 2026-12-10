@@ -4,7 +4,7 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. **Ícone Nácar no Icon Composer**, abaixo em "Montar o ícone Nácar"; exige o Mac.
+1. Etapa 3, a começar pela pasta ao adicionar e mover ao concluir.
 
 ## Etapa 3: Adicionar
 
@@ -32,14 +32,10 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 - Busca de mídia dentro do app. https://linear.app/gui-bayara/issue/GUI-312/busca-de-midia-dentro-do-app-expansao-depois-do-core
 - Baixar link direto (HTTP) e tirar o Folx do Mac. O momento e o jeito ainda são decisão do Gui. https://linear.app/gui-bayara/issue/GUI-334/correnteza-baixa-link-direto-e-substitui-o-folx
 
-## Montar o ícone Nácar no Icon Composer (trabalho no Mac)
-
-Decisão de 07/12 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app/Resources/icone-nacar/`: `mare-nacar-1_agua.svg` (água, cobalto) e `mare-nacar-2_lua.svg` (lua, nácar), em um grupo só, modo Combined, sem translucidez, com fundo em gradiente linear de #12161E a #05070A. Depois conferir os modos escuro, claro, tingido e transparente e ajustar o que sumir ou perder o brilho. As camadas novas entram em `Mare.icon/Assets` no lugar de `agua.svg` e `lua.svg`. Exige o Mac (Remote Control, de preferência à noite).
-
 ## Em espera
 
 - Eventos de uso do Maré para o Analise: esperando o cliente Swift comum do Analise (brief no PR 14 do repositório analise). Quando existir, listar com o Gui os eventos, só nomes de tela e de ação, e ligar o cliente. Até lá, nada de telemetria própria (docs/decisoes.md, 07/12).
-- Paleta da interface e o ícone Nácar: decidir se o luar (#EADCBC) e o azul (#86A8F5) passam a acompanhar o nácar e o cobalto. Ficam como estão até o Gui ver o ícone montado no app.
+- Paleta da interface e o ícone Nácar: decidir se o luar (#EADCBC) e o azul (#86A8F5) passam a acompanhar o nácar e o cobalto. O ícone montado entrou em 10/12 (PR 21) e o Gui aprovou as prévias; as cores da interface ficam como estão até ele pedir a troca.
 
 ## Pendências técnicas
 
