@@ -439,12 +439,22 @@ func (m *Manager) storageFor(infoHash, savePath string) *managedStorage {
 			// Cada arquivo e o parcial dele, que o storage abre para escrita,
 			// precisam cair fora das pastas do Maré e num volume montado.
 			guard := newPathGuard(volumesRoot, protected)
+			realBase := resolvePath(savePath)
 			// O nome do arquivo único sem nome usável vem do hash que a
 			// biblioteca passa ao storage, que pode não ser o da fila.
 			for _, p := range storageFilePaths(savePath, info, openHash.HexString()) {
 				for _, c := range []string{p, p + ".part"} {
-					if guard.insideProtected(c) || guard.sharesProtectedInode(c) {
+					if guard.insideProtected(c) {
 						return errProtectedPath
+					}
+					// A mesma regra da biblioteca na abertura (nenhum link leva
+					// para fora do destino), repetida aqui para valer também
+					// ao retomar um storage já aberto.
+					if !within(realBase, resolvePath(c)) {
+						return errOutsideDestination
+					}
+					if sharedInode(c) {
+						return errSharedInode
 					}
 					if volErr := guard.checkVolume(c); volErr != nil {
 						return &destinationError{te: volErr}
@@ -2765,11 +2775,17 @@ func prepareTorrentSavePath(volumesRoot string, protected []string, targetDir st
 		}
 		return cleaned, nil, nil
 	}
+	if isPermanentPathError(statErr) {
+		return "", nil, fmt.Errorf("invalid path: %w", statErr)
+	}
 	if !errors.Is(statErr, os.ErrNotExist) {
 		return cleaned, checkSavePath(volumesRoot, cleaned), nil
 	}
 	parent := filepath.Dir(cleaned)
 	pInfo, pErr := os.Stat(parent)
+	if isPermanentPathError(pErr) {
+		return "", nil, fmt.Errorf("invalid path: %w", pErr)
+	}
 	if pErr != nil && !errors.Is(pErr, os.ErrNotExist) {
 		return cleaned, &model.TorrentError{
 			Code:    model.TorrentErrorOther,
@@ -2778,6 +2794,9 @@ func prepareTorrentSavePath(volumesRoot string, protected []string, targetDir st
 	}
 	if pErr == nil && pInfo.IsDir() {
 		if mkErr := os.Mkdir(cleaned, 0o755); mkErr != nil {
+			if isPermanentPathError(mkErr) {
+				return "", nil, fmt.Errorf("invalid path: %w", mkErr)
+			}
 			return cleaned, &model.TorrentError{
 				Code:    model.TorrentErrorOther,
 				Message: fmt.Sprintf("Não foi possível criar a pasta de destino: %v", mkErr),

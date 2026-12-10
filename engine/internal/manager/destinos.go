@@ -3,7 +3,6 @@ package manager
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,6 +36,13 @@ func protectedRoots(dataDir string) []string {
 // errProtectedPath é a recusa de gravar dentro de uma pasta do próprio Maré.
 var errProtectedPath = errors.New(protectedPathMessage)
 
+// errOutsideDestination: um arquivo do torrent passa por um link que sai da
+// pasta de destino.
+var errOutsideDestination = errors.New("um arquivo deste torrent passa por um link que sai da pasta de destino")
+
+// errSharedInode: um arquivo do torrent já existe com outro nome no disco.
+var errSharedInode = errors.New("um arquivo deste torrent já existe com outro nome no disco (link físico), e o Maré não grava em arquivo compartilhado")
+
 // destinationError é a falha de abertura causada pelo destino (disco fora do
 // ar, pasta ausente, erro de leitura ou escrita no disco). A inclusão fica na
 // fila com o erro, para retomar quando o destino voltar.
@@ -55,15 +61,11 @@ func retryableOpenError(volumesRoot, savePath string, err error) *model.TorrentE
 	if errors.As(err, &dest) {
 		return dest.te
 	}
-	if errors.Is(err, errProtectedPath) {
+	if errors.Is(err, errProtectedPath) || errors.Is(err, errOutsideDestination) || errors.Is(err, errSharedInode) {
 		return nil
 	}
-	// Erro que reconectar o disco não resolve (nome longo demais, nome
-	// inválido, laço de links) é recusa, e não entra na fila.
-	for _, permanent := range []syscall.Errno{syscall.ENAMETOOLONG, syscall.EILSEQ, syscall.EINVAL, syscall.ELOOP} {
-		if errors.Is(err, permanent) {
-			return nil
-		}
+	if isPermanentPathError(err) {
+		return nil
 	}
 	var pathErr *os.PathError
 	var linkErr *os.LinkError
@@ -72,6 +74,17 @@ func retryableOpenError(volumesRoot, savePath string, err error) *model.TorrentE
 		return classifyStorageError(volumesRoot, savePath, err)
 	}
 	return nil
+}
+
+// isPermanentPathError diz se o erro é um que reconectar o disco não resolve
+// (nome longo demais, nome inválido, laço de links).
+func isPermanentPathError(err error) bool {
+	for _, permanent := range []syscall.Errno{syscall.ENAMETOOLONG, syscall.EILSEQ, syscall.EINVAL, syscall.ELOOP} {
+		if errors.Is(err, permanent) {
+			return true
+		}
+	}
+	return false
 }
 
 // resolvePath segue os links de cada parte do caminho que existe, inclusive
@@ -128,9 +141,6 @@ type pathGuard struct {
 	systemVolumes bool
 	protected     []os.FileInfo
 	stats         map[string]os.FileInfo
-	// protectedPaths e protectedFiles servem à conferência de link físico.
-	protectedPaths []string
-	protectedFiles map[fileKey]bool
 }
 
 func newPathGuard(volumesRoot string, protected []string) *pathGuard {
@@ -139,7 +149,6 @@ func newPathGuard(volumesRoot string, protected []string) *pathGuard {
 	if sys := g.stat("/Volumes"); sys != nil && g.rootInfo != nil && os.SameFile(sys, g.rootInfo) {
 		g.systemVolumes = true
 	}
-	g.protectedPaths = protected
 	for _, r := range protected {
 		if fi := g.stat(r); fi != nil {
 			g.protected = append(g.protected, fi)
@@ -246,38 +255,27 @@ func (g *pathGuard) checkVolumeNamed(volName string) *model.TorrentError {
 	return nil
 }
 
-// sharesProtectedInode diz se o arquivo em p, quando existe e tem mais de um
-// nome (link físico), é o mesmo objeto que um arquivo de uma pasta protegida.
-// Só percorre as pastas protegidas quando encontra um arquivo assim.
-func (g *pathGuard) sharesProtectedInode(p string) bool {
+// sharedInode diz se o arquivo em p existe com mais de um nome (link
+// físico). Gravar nele mudaria os bytes do outro nome, que pode ser um
+// arquivo pessoal ou do Maré em qualquer lugar do disco, sem volta pela
+// Lixeira. Sem como saber onde fica o outro nome, o motor não grava.
+func sharedInode(p string) bool {
 	fi, err := os.Stat(p)
 	if err != nil || !fi.Mode().IsRegular() {
 		return false
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || st.Nlink <= 1 {
-		return false
-	}
-	if g.protectedFiles == nil {
-		g.protectedFiles = map[fileKey]bool{}
-		for _, root := range g.protectedPaths {
-			_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-				if err != nil || !d.Type().IsRegular() {
-					return nil
-				}
-				if info, err := d.Info(); err == nil {
-					if s, ok := info.Sys().(*syscall.Stat_t); ok && s.Nlink > 1 {
-						g.protectedFiles[fileKey{uint64(s.Dev), uint64(s.Ino)}] = true
-					}
-				}
-				return nil
-			})
-		}
-	}
-	return g.protectedFiles[fileKey{uint64(st.Dev), uint64(st.Ino)}]
+	return ok && st.Nlink > 1
 }
 
-type fileKey struct{ dev, ino uint64 }
+// within diz se p é base ou fica dentro dela.
+func within(base, p string) bool {
+	rel, err := filepath.Rel(base, p)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
 
 // insideProtected é a conferência avulsa de um caminho.
 func insideProtected(p string, roots []string) bool {

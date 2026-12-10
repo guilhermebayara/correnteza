@@ -577,3 +577,78 @@ func TestPartHardLinkToProtectedFileRejected(t *testing.T) {
 		t.Fatalf("o arquivo protegido mudou: %q", raw)
 	}
 }
+
+// Quinta leitura: durante a pausa o parcial vira link para uma pasta fora do
+// destino (sem ser a pasta de dados); retomar recusa e não grava lá.
+func TestResumeRefusesLinkOutsideDestination(t *testing.T) {
+	parent := t.TempDir()
+	f := newLocalFixture(t, t.TempDir())
+	status, added := f.upload(t, multiFile(t, "Album", map[string]int{"a.bin": 1024}), parent)
+	if status != http.StatusCreated || added.Error != nil {
+		t.Fatalf("upload: %d %+v", status, added.Error)
+	}
+	if err := os.MkdirAll(filepath.Join(parent, "Album"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "pessoal.txt")
+	if err := os.WriteFile(outside, []byte("pessoal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(parent, "Album", "a.bin.part")); err != nil {
+		t.Fatal(err)
+	}
+	status, raw := f.do(t, http.MethodPost, "/api/v1/torrents/"+added.InfoHash+"/resume", "")
+	if status != http.StatusOK {
+		t.Fatalf("resume: %d %s", status, raw)
+	}
+	var resumed model.Torrent
+	if err := json.Unmarshal(raw, &resumed); err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Error == nil {
+		t.Fatalf("esperava erro ao retomar com link para fora do destino")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got, _ := os.ReadFile(outside); string(got) != "pessoal" {
+		t.Fatalf("o arquivo de fora mudou: %q", got)
+	}
+}
+
+// Quinta leitura: um parcial que é link físico para um arquivo pessoal fora
+// da pasta de dados é recusado, porque o motor não acha todos os nomes de um
+// inode.
+func TestPartHardLinkToPersonalFileRejected(t *testing.T) {
+	parent := t.TempDir()
+	f := newLocalFixture(t, t.TempDir())
+	if err := os.MkdirAll(filepath.Join(parent, "Album"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	personal := filepath.Join(t.TempDir(), "pessoal.txt")
+	if err := os.WriteFile(personal, []byte("pessoal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(personal, filepath.Join(parent, "Album", "a.bin.part")); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := f.upload(t, multiFile(t, "Album", map[string]int{"a.bin": 1024}), parent)
+	if status != http.StatusBadRequest {
+		t.Fatalf("esperava 400, veio %d", status)
+	}
+	if raw, _ := os.ReadFile(personal); string(raw) != "pessoal" {
+		t.Fatalf("o arquivo pessoal mudou: %q", raw)
+	}
+}
+
+// Quinta leitura: um destino com uma parte de nome longo demais é recusado
+// com 400, sem ficar na fila esperando um disco.
+func TestSavePathNameTooLongReturns400(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	savePath := filepath.Join(t.TempDir(), strings.Repeat("d", 300))
+	status, _ := f.upload(t, multiFile(t, "Album", map[string]int{"a.bin": 1024}), savePath)
+	if status != http.StatusBadRequest {
+		t.Fatalf("esperava 400, veio %d", status)
+	}
+	if list := f.mgr.ListTorrents(); len(list) != 0 {
+		t.Fatalf("a fila devia continuar vazia: %+v", list)
+	}
+}
