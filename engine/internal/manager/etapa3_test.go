@@ -92,7 +92,7 @@ func TestEtapa3Espera(t *testing.T) {
 			var item model.Torrent
 			var err error
 			if magnet {
-				item, err = m.AddMagnet("magnet:?xt=urn:btih:"+mi.HashInfoBytes().HexString(), "", false, true)
+				item, err = m.AddMagnet("magnet:?xt=urn:btih:"+mi.HashInfoBytes().HexString(), "", false, AddOptions{AwaitSelection: true})
 				if err != nil || item.Status != model.StatusMetadata || !item.AwaitingSelection {
 					t.Fatalf("magnet: %+v %v", item, err)
 				}
@@ -101,7 +101,7 @@ func TestEtapa3Espera(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				item, err = m.AddTorrentBytes(raw, "", false, true)
+				item, err = m.AddTorrentBytes(raw, "", false, AddOptions{AwaitSelection: true})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -148,7 +148,7 @@ func TestEtapa3Espera(t *testing.T) {
 func readyToMove(t *testing.T, m *Manager, save string) model.Torrent {
 	t.Helper()
 	raw, _ := stageTorrent(t)
-	item, err := m.AddTorrentBytes(raw, save, false, true)
+	item, err := m.AddTorrentBytes(raw, save, false, AddOptions{AwaitSelection: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestEtapa3LocalizarDestinoDesconectado(t *testing.T) {
 			opts := Options{DefaultSavePath: save, VolumesRoot: volumes}
 			m := testManager(t, data, opts, nil)
 			raw, mi := stageTorrent(t)
-			item, err := m.AddTorrentBytes(raw, target, false, true)
+			item, err := m.AddTorrentBytes(raw, target, false, AddOptions{AwaitSelection: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -551,7 +551,7 @@ func TestEtapa3PecaCompartilhada(t *testing.T) {
 	if err = mi.Write(&raw); err != nil {
 		t.Fatal(err)
 	}
-	item, err := m.AddTorrentBytes(raw.Bytes(), save, true, true)
+	item, err := m.AddTorrentBytes(raw.Bytes(), save, true, AddOptions{AwaitSelection: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,14 +649,19 @@ func TestEtapa3TransferenciaAposEscolha(t *testing.T) {
 	}
 	events, cancel := m.SubscribeLifecycle()
 	defer cancel()
-	item, err := m.AddTorrentBytes(raw.Bytes(), "", false, true)
+	item, err := m.AddTorrentBytes(raw.Bytes(), "", false, AddOptions{AwaitSelection: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if seed.reads.Load() != 0 || item.ReceivedBytes != 0 {
 		t.Fatal("houve transferência durante a espera")
 	}
-	if _, err = m.UpdateFiles(item.InfoHash, []model.FileSelectionUpdate{{Index: new(0), Selected: new(true)}}); err != nil {
+	target := t.TempDir()
+	if _, err = m.ConfigureFiles(item.InfoHash, model.UpdateFilesRequest{
+		SavePath:   &target,
+		Sequential: new(true),
+		Files:      []model.FileSelectionUpdate{{Index: new(0), Selected: new(true)}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -669,10 +674,11 @@ func TestEtapa3TransferenciaAposEscolha(t *testing.T) {
 		t.Fatalf("sem conclusão: %+v, erro=%+v", got, got.Error)
 	}
 	got, err := m.GetTorrent(item.InfoHash)
-	if err != nil || got.Status != model.StatusSeeding || got.DownloadPath != "" || seed.reads.Load() == 0 || got.ReceivedBytes != info.Length {
+	if err != nil || got.Status != model.StatusSeeding || !got.Sequential || got.DownloadPath != "" || got.SavePath != target ||
+		seed.reads.Load() == 0 || got.ReceivedBytes != info.Length {
 		t.Fatalf("conclusão: %+v %v", got, err)
 	}
-	final, err := os.ReadFile(filepath.Join(save, "mare.bin"))
+	final, err := os.ReadFile(filepath.Join(target, "mare.bin"))
 	if err != nil || !bytes.Equal(final, seed.payload) {
 		t.Fatalf("conteúdo final: %v", err)
 	}

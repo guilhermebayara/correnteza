@@ -144,7 +144,9 @@ func (s *Server) handleAddMagnet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	t, err := s.mgr.AddMagnet(req.URI, req.SavePath, req.Paused, req.AwaitSelection)
+	t, err := s.mgr.AddMagnet(req.URI, req.SavePath, req.Paused, manager.AddOptions{
+		AwaitSelection: req.AwaitSelection, Sequential: req.Sequential,
+	})
 	if err != nil {
 		writeManagerError(w, err)
 		return
@@ -184,7 +186,14 @@ func (s *Server) handleAddFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "awaitSelection precisa ser true ou false")
 		return
 	}
-	t, err := s.mgr.AddTorrentBytes(data, savePath, paused, await == "true")
+	sequential := r.FormValue("sequential")
+	if sequential != "" && sequential != "true" && sequential != "false" {
+		writeError(w, http.StatusBadRequest, "bad_request", "sequential precisa ser true ou false")
+		return
+	}
+	t, err := s.mgr.AddTorrentBytes(data, savePath, paused, manager.AddOptions{
+		AwaitSelection: await == "true", Sequential: sequential == "true",
+	})
 	if err != nil {
 		writeManagerError(w, err)
 		return
@@ -229,7 +238,7 @@ func (s *Server) handleUpdateFiles(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	t, err := s.mgr.UpdateFiles(ih, req.Files)
+	t, err := s.mgr.ConfigureFiles(ih, req)
 	if err != nil {
 		writeManagerError(w, err)
 		return

@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"errors"
+	"time"
+)
 
 // EngineVersion is reported by GET /api/v1/health.
 const EngineVersion = "0.1.0"
@@ -63,6 +67,7 @@ type TorrentFile struct {
 // Torrent is the public REST & SSE representation of a torrent.
 type Torrent struct {
 	AwaitingSelection bool          `json:"awaitingSelection"`
+	Sequential        bool          `json:"sequential"`
 	DownloadPath      string        `json:"downloadPath"`
 	LastKnownPath     string        `json:"lastKnownPath"`
 	InfoHash          string        `json:"infoHash"`
@@ -177,6 +182,7 @@ type TorrentsListResponse struct {
 // AddMagnetRequest is the body for POST /api/v1/torrents/magnet.
 type AddMagnetRequest struct {
 	AwaitSelection bool   `json:"awaitSelection,omitempty"`
+	Sequential     bool   `json:"sequential,omitempty"`
 	URI            string `json:"uri"`
 	SavePath       string `json:"savePath,omitempty"`
 	Paused         bool   `json:"paused,omitempty"`
@@ -194,7 +200,32 @@ func FileIndex(i int) *int { return &i }
 
 // UpdateFilesRequest is the body for PUT /api/v1/torrents/{infoHash}/files.
 type UpdateFilesRequest struct {
-	Files []FileSelectionUpdate `json:"files"`
+	Files      []FileSelectionUpdate `json:"files"`
+	SavePath   *string               `json:"savePath,omitempty"`
+	Sequential *bool                 `json:"sequential,omitempty"`
+	Order      FileOrder             `json:"order,omitzero"`
+}
+
+// FileOrder distingue uma ordem omitida de uma lista vazia que apaga a ordem.
+type FileOrder []int
+
+func (o *FileOrder) UnmarshalJSON(data []byte) error {
+	var indices []*int
+	if err := json.Unmarshal(data, &indices); err != nil {
+		return err
+	}
+	if indices == nil {
+		return errors.New("order precisa ser uma lista de índices")
+	}
+	order := make(FileOrder, len(indices))
+	for i, index := range indices {
+		if index == nil {
+			return errors.New("order não aceita índices nulos")
+		}
+		order[i] = *index
+	}
+	*o = order
+	return nil
 }
 
 // DeleteTorrentResponse is returned by DELETE /api/v1/torrents/{infoHash}.
@@ -221,8 +252,11 @@ type ErrorResponse struct {
 // PersistedTorrent holds durable queue state saved in <data-dir>/state.json.
 type PersistedTorrent struct {
 	PrivateDirectory  *DiskIdentity        `json:"privateDirectory,omitempty"`
+	WaitingDirectory  *DiskIdentity        `json:"waitingDirectory,omitempty"`
 	VerifyLocation    bool                 `json:"verifyLocation,omitempty"`
 	AwaitingSelection bool                 `json:"awaitingSelection"`
+	Sequential        bool                 `json:"sequential"`
+	Order             []int                `json:"order,omitempty"`
 	DownloadPath      string               `json:"downloadPath"`
 	Move              *MovePlan            `json:"move,omitempty"`
 	ErrorPath         string               `json:"errorPath,omitempty"`

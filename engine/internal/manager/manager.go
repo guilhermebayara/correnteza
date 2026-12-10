@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -76,6 +77,7 @@ func (nonClosingPieceCompletion) Close() error { return nil }
 
 type entry struct {
 	privateDirectory  *model.DiskIdentity
+	waitingDirectory  *model.DiskIdentity
 	t                 *torrent.Torrent
 	infoHash          string
 	name              string
@@ -84,6 +86,9 @@ type entry struct {
 	savePath          string
 	downloadPath      string
 	awaitingSelection bool
+	sequential        bool
+	fileOrder         []int
+	sequence          *downloadSequence
 	moving            bool
 	moveSourceOpened  bool
 	move              *model.MovePlan
@@ -892,25 +897,19 @@ func (m *Manager) needsCompletionWatchLocked() bool {
 }
 
 func (m *Manager) syncCompletionWatchersLocked() {
-	if !m.needsCompletionWatchLocked() {
-		for _, e := range m.entries {
-			if e.cancelWatch != nil {
-				e.cancelWatch()
-				e.cancelWatch = nil
-			}
-		}
-		return
-	}
-
+	watchForSSE := m.needsCompletionWatchLocked()
+	closed := m.ctx.Err() != nil
 	for _, e := range m.entries {
-		if !e.metadataReady || e.awaitingSelection || e.moving || e.verifyLocation || e.selectedFileCount == 0 || e.paused || e.err != nil || e.verifying || e.wasCompleted {
+		eligible := e.metadataReady && !e.awaitingSelection && !e.moving && !e.verifyLocation &&
+			e.selectedFileCount > 0 && !e.paused && e.err == nil && !e.verifying
+		if closed || !eligible || e.sequence == nil && (!watchForSSE || e.wasCompleted) {
 			if e.cancelWatch != nil {
 				e.cancelWatch()
 				e.cancelWatch = nil
 			}
 			continue
 		}
-		if isEntryCompleted(e) && (e.downloadPath == "" || e.selectedVerified()) {
+		if e.sequence == nil && isEntryCompleted(e) && (e.downloadPath == "" || e.selectedVerified()) {
 			m.markCompletedLocked(e)
 			continue
 		}
@@ -1466,8 +1465,14 @@ func usableInfoHashes(spec *torrent.TorrentSpec) bool {
 	return spec.InfoHash != v2Short
 }
 
+// AddOptions configura a seleção inicial e a ordem de download.
+type AddOptions struct {
+	AwaitSelection bool
+	Sequential     bool
+}
+
 // AddMagnet adds a torrent from a magnet URI.
-func (m *Manager) AddMagnet(uri, savePath string, paused bool, awaitSelection ...bool) (model.Torrent, error) {
+func (m *Manager) AddMagnet(uri, savePath string, paused bool, opts ...AddOptions) (model.Torrent, error) {
 	trimmed := strings.TrimSpace(uri)
 	if trimmed == "" || !strings.HasPrefix(strings.ToLower(trimmed), "magnet:") {
 		return model.Torrent{}, fmt.Errorf("%w: invalid magnet URI", ErrBadRequest)
@@ -1479,12 +1484,15 @@ func (m *Manager) AddMagnet(uri, savePath string, paused bool, awaitSelection ..
 	if !usableInfoHashes(spec) {
 		return model.Torrent{}, fmt.Errorf("%w: invalid magnet URI: unusable info hash", ErrBadRequest)
 	}
-	return m.addSpec(spec, nil, model.PersistedTorrent{MagnetURI: trimmed, SavePath: savePath, Paused: paused,
-		AwaitingSelection: len(awaitSelection) > 0 && awaitSelection[0], AddedAt: time.Now().UTC()}, false)
+	pt := model.PersistedTorrent{MagnetURI: trimmed, SavePath: savePath, Paused: paused, AddedAt: time.Now().UTC()}
+	if len(opts) > 0 {
+		pt.AwaitingSelection, pt.Sequential = opts[0].AwaitSelection, opts[0].Sequential
+	}
+	return m.addSpec(spec, nil, pt, false)
 }
 
 // AddTorrentBytes adds a torrent from raw .torrent file bytes.
-func (m *Manager) AddTorrentBytes(data []byte, savePath string, paused bool, awaitSelection ...bool) (model.Torrent, error) {
+func (m *Manager) AddTorrentBytes(data []byte, savePath string, paused bool, opts ...AddOptions) (model.Torrent, error) {
 	mi, err := metainfo.Load(bytes.NewReader(data))
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: invalid .torrent file: %v", ErrBadRequest, err)
@@ -1493,14 +1501,20 @@ func (m *Manager) AddTorrentBytes(data []byte, savePath string, paused bool, awa
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: %v", ErrBadRequest, err)
 	}
-	return m.addSpec(spec, data, model.PersistedTorrent{SavePath: savePath, Paused: paused,
-		AwaitingSelection: len(awaitSelection) > 0 && awaitSelection[0], AddedAt: time.Now().UTC()}, false)
+	pt := model.PersistedTorrent{SavePath: savePath, Paused: paused, AddedAt: time.Now().UTC()}
+	if len(opts) > 0 {
+		pt.AwaitingSelection, pt.Sequential = opts[0].AwaitSelection, opts[0].Sequential
+	}
+	return m.addSpec(spec, data, pt, false)
 }
 
 func (m *Manager) addSpec(
 	spec *torrent.TorrentSpec,
 	rawTorrent []byte, pt model.PersistedTorrent, fromRestore bool,
 ) (model.Torrent, error) {
+	m.queueMu.Lock()
+	defer m.queueMu.Unlock()
+
 	savePath := pt.SavePath
 	m.mu.Lock()
 	targetDir := savePath
@@ -1512,7 +1526,7 @@ func (m *Manager) addSpec(
 	incomplete, useIncomplete := m.incompletePath, m.useIncompletePath
 	m.mu.Unlock()
 
-	cleanedDir, pathErr, err := prepareTorrentSavePath(volumesRoot, protected, targetDir, strings.TrimSpace(savePath) != "", fromRestore)
+	cleanedDir, pathErr, created, err := prepareTorrentSavePath(volumesRoot, protected, targetDir, strings.TrimSpace(savePath) != "", fromRestore)
 	if err != nil {
 		return model.Torrent{}, fmt.Errorf("%w: invalid savePath: %v", ErrBadRequest, err)
 	}
@@ -1525,8 +1539,6 @@ func (m *Manager) addSpec(
 	if spec.InfoHash.IsZero() {
 		ih = spec.InfoHashV2.Value.ToShort().HexString()
 	}
-	m.queueMu.Lock()
-	defer m.queueMu.Unlock()
 	m.mu.Lock()
 	if existing := m.entries[ih]; existing != nil {
 		// Preserve os pares e metadados trazidos por uma segunda entrada.
@@ -1557,11 +1569,19 @@ func (m *Manager) addSpec(
 		return model.Torrent{}, m.ctx.Err()
 	}
 	pt.SavePath = cleanedDir
+	if created && pt.AwaitingSelection && !useIncomplete {
+		pt.WaitingDirectory = directoryIdentity(cleanedDir)
+	}
 	createdDir := ""
 	keepDir := false
 	defer func() {
 		if createdDir != "" && !keepDir {
 			_ = syscall.Rmdir(createdDir)
+		}
+		if !fromRestore && !keepDir && pt.WaitingDirectory != nil {
+			m.mu.Lock()
+			m.releaseSelectionPathLocked(cleanedDir, pt.WaitingDirectory)
+			m.mu.Unlock()
 		}
 	}()
 	if !fromRestore && useIncomplete {
@@ -1680,11 +1700,14 @@ func (m *Manager) addSpec(
 		savePath:          cleanedDir,
 		paused:            pt.Paused,
 		awaitingSelection: pt.AwaitingSelection,
+		sequential:        pt.Sequential,
+		fileOrder:         pt.Order,
 		downloadPath:      pt.DownloadPath,
 		move:              pt.Move,
 		deferredStorage:   spec.DeferStorageOpen,
 		verifyLocation:    pt.VerifyLocation,
 		privateDirectory:  pt.PrivateDirectory,
+		waitingDirectory:  pt.WaitingDirectory,
 		addedAt:           pt.AddedAt,
 		selectedFiles:     copySelectedMap(pt.SelectedFiles),
 		filePriorities:    copyPriorityMap(pt.FilePriorities),
@@ -1809,28 +1832,29 @@ func (m *Manager) onMetadataReadyLocked(e *entry) {
 		if e.err == nil {
 			e.err = m.openDeferredLocked(e)
 		}
-		if e.err == nil && !e.paused && !e.verifyLocation {
-			e.t.AllowDataDownload()
-			e.t.AllowDataUpload()
-		}
 	}
 	e.syncSelectedProgress(files)
 	if e.verifyLocation && !e.awaitingSelection && !e.verifying && e.err == nil {
 		_, _ = m.beginVerifyLocked(e)
 	} else {
 		applyFilePriorities(e)
+		if !e.deferredStorage && e.move == nil && e.err == nil && !e.paused && !e.awaitingSelection {
+			e.t.AllowDataDownload()
+			e.t.AllowDataUpload()
+		}
 	}
 
-	e.wasCompleted = e.downloadPath == "" && isEntryCompleted(e)
+	e.wasCompleted = e.downloadPath == "" && e.sequence == nil && isEntryCompleted(e)
 	if e.move != nil && !m.restoring && e.err == nil {
 		m.startMoveLocked(e)
 	}
 	m.syncCompletionWatchersLocked()
 }
 
-// Roda sozinho: reage às mudanças de peça enquanto há inscrição lifecycle ou uma
-// inscrição full sem sampler. Com a janela fechada, termina quando a inscrição
-// lifecycle deixa de ser necessária ou o download conclui. A espera e a mudança ficam fora da assinatura.
+// Roda sozinho: reage à conclusão de peças para avançar downloads em ordem,
+// inclusive com a janela fechada e sem SSE. Nos demais downloads, acompanha a
+// conclusão para lifecycle ou full sem amostrador. Para ao concluir ou quando
+// o download fica impedido, inclusive durante a espera e a mudança de pasta.
 func (m *Manager) watchCompletion(ctx context.Context, infoHash string, t *torrent.Torrent) {
 	m.activeWatchers.Add(1)
 	defer func() {
@@ -1840,39 +1864,55 @@ func (m *Manager) watchCompletion(ctx context.Context, infoHash string, t *torre
 	psc := t.SubscribePieceStateChanges()
 	defer psc.Close()
 
+	// Depois de assinar, confira também o progresso feito entre a aplicação
+	// das prioridades e a assinatura.
+	if m.observeCompletion(ctx, infoHash, t, -1) {
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case change, ok := <-psc.Values:
-			if !ok {
+			if !ok || change.Complete && m.observeCompletion(ctx, infoHash, t, change.Index) {
 				return
 			}
-			if !change.Complete {
-				continue
-			}
-			m.mu.Lock()
-			if ctx.Err() != nil {
-				m.mu.Unlock()
-				return
-			}
-			e, exists := m.entries[infoHash]
-			if !exists {
-				m.mu.Unlock()
-				return
-			}
-			if isEntryCompleted(e) && !e.wasCompleted && (e.downloadPath == "" || e.selectedVerified()) {
-				m.markCompletedLocked(e)
-				m.emitSnapshotIfSubscribedLocked()
-				m.mu.Unlock()
-				return
-			}
-			m.mu.Unlock()
 		}
 	}
 }
 
+func (m *Manager) observeCompletion(ctx context.Context, infoHash string, t *torrent.Torrent, index int) (stop bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.entries[infoHash]
+	if ctx.Err() != nil || e == nil || e.t != t {
+		return true
+	}
+	if e.sequence != nil {
+		if index != -1 && index != e.sequence.piece {
+			return false
+		}
+		e.advanceSequence()
+		if e.sequence != nil {
+			return false
+		}
+		if !e.selectedVerified() {
+			// Uma peça anterior pode ter sido invalidada no disco.
+			e.startSequence(t.Files())
+			return false
+		}
+	} else if e.wasCompleted || !isEntryCompleted(e) || e.downloadPath != "" && !e.selectedVerified() {
+		return false
+	}
+	m.markCompletedLocked(e)
+	m.emitSnapshotIfSubscribedLocked()
+	return true
+}
+
 func (m *Manager) markCompletedLocked(e *entry) {
+	if e.sequence != nil {
+		return
+	}
 	if e.downloadPath != "" {
 		if !m.restoring && !e.moving && e.err == nil && e.selectedVerified() {
 			m.startMoveLocked(e)
@@ -1918,9 +1958,14 @@ func applyFilePriorities(e *entry) {
 		return
 	}
 	files := e.t.Files()
-	if e.paused || e.err != nil || e.verifying || e.awaitingSelection || e.moving || e.verifyLocation {
+	e.clearSequence()
+	blocked := e.paused || e.err != nil || e.verifying || e.awaitingSelection || e.moving || e.verifyLocation
+	if blocked || e.sequential {
 		for _, f := range files {
 			f.SetPriority(torrent.PiecePriorityNone)
+		}
+		if !blocked {
+			e.startSequence(files)
 		}
 		return
 	}
@@ -2269,7 +2314,13 @@ func (m *Manager) runVerify(ctx context.Context, infoHash string, t *torrent.Tor
 
 // UpdateFiles updates file selection inside a torrent.
 func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpdate) (model.Torrent, error) {
+	return m.ConfigureFiles(infoHash, model.UpdateFilesRequest{Files: updates})
+}
+
+func (m *Manager) ConfigureFiles(infoHash string, req model.UpdateFilesRequest) (model.Torrent, error) {
 	key := strings.ToLower(strings.TrimSpace(infoHash))
+	m.queueMu.Lock()
+	defer m.queueMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -2277,14 +2328,29 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 	if !ok {
 		return model.Torrent{}, ErrNotFound
 	}
-	if e.move != nil || e.moving {
+	var files []*torrent.File
+	if e.metadataReady {
+		files = e.t.Files()
+	}
+	if len(req.Order) > 0 {
+		seen := make(map[int]bool, len(req.Order))
+		for _, index := range req.Order {
+			if index < 0 || index >= len(files) {
+				return model.Torrent{}, fmt.Errorf("%w: índice %d de order fora da lista de arquivos", ErrInvalidIndices, index)
+			}
+			if seen[index] {
+				return model.Torrent{}, fmt.Errorf("%w: índice %d repetido em order", ErrInvalidIndices, index)
+			}
+			seen[index] = true
+		}
+	}
+	if e.move != nil || e.moving || req.SavePath != nil && !e.awaitingSelection {
 		return model.Torrent{}, ErrConflict
 	}
-	if !e.metadataReady {
+	if !e.metadataReady && (len(req.Files) != 0 || req.SavePath == nil && req.Sequential == nil && req.Order == nil) {
 		return model.Torrent{}, ErrNoMetadata
 	}
-	files := e.t.Files()
-	for _, u := range updates {
+	for _, u := range req.Files {
 		if u.Index == nil {
 			return model.Torrent{}, fmt.Errorf("%w: every file update needs an index", ErrInvalidIndices)
 		}
@@ -2295,23 +2361,31 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 			return model.Torrent{}, fmt.Errorf("%w: invalid file priority %q", ErrBadRequest, *u.Priority)
 		}
 	}
-	var priorPriorities map[int]model.FilePriority
-	if e.awaitingSelection {
-		priorPriorities = copyPriorityMap(e.filePriorities)
-	}
-	if e.selectedFiles == nil {
-		e.selectedFiles = make(map[int]bool, len(files))
-		for i := range files {
-			e.selectedFiles[i] = !e.awaitingSelection
+	var newDirectory *model.DiskIdentity
+	old := *e
+	if req.SavePath != nil {
+		path, id, pathErr, err := m.prepareSelectionPathLocked(e, *req.SavePath)
+		if err != nil {
+			return model.Torrent{}, err
 		}
-	}
-	if e.filePriorities == nil {
-		e.filePriorities = make(map[int]model.FilePriority, len(files))
-		for i := range files {
-			e.filePriorities[i] = model.FilePriorityNormal
+		newDirectory = id
+		e.err = pathErr
+		if e.downloadPath == "" && (path != e.savePath || id != nil) {
+			e.waitingDirectory = id
 		}
+		e.savePath = path
 	}
-	for _, u := range updates {
+	if req.Sequential != nil {
+		e.sequential = *req.Sequential
+	}
+	if req.Order != nil {
+		e.fileOrder = slices.Clone(req.Order)
+	}
+	if e.awaitingSelection && len(req.Files) > 0 {
+		e.selectedFiles = copySelectedMap(e.selectedFiles)
+		e.filePriorities = copyPriorityMap(e.filePriorities)
+	}
+	for _, u := range req.Files {
 		idx := *u.Index
 		if u.Selected != nil && *u.Selected != isFileSelected(e.selectedFiles, idx) {
 			e.setFileSelected(files[idx], idx, *u.Selected)
@@ -2320,25 +2394,30 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 			e.filePriorities[idx] = *u.Priority
 		}
 	}
-	if e.awaitingSelection && e.selectedFileCount > 0 {
+	confirming := e.awaitingSelection && e.selectedFileCount > 0
+	if confirming {
 		e.awaitingSelection = false
+		e.waitingDirectory = nil
+	}
+	if confirming || req.SavePath != nil {
 		if err := m.saveStateLocked(); err != nil {
-			e.awaitingSelection = true
-			e.filePriorities = priorPriorities
-			for i, f := range files {
-				if e.selectedFiles[i] {
-					e.setFileSelected(f, i, false)
-				}
-			}
+			newPath := e.savePath
+			*e = old
+			m.releaseSelectionPathLocked(newPath, newDirectory)
 			return model.Torrent{}, err
 		}
+		if e.savePath != old.savePath {
+			// O torrent segue com os mesmos metadados e peers. OpenStorage
+			// recebe o invólucro atualizado só quando a espera acabar.
+			e.storageRef = m.storageFor(e.infoHash, e.activePath(), e.savePath)
+			m.bindWriteErrors(e.t, e.storageRef)
+			m.releaseSelectionPathLocked(old.savePath, old.waitingDirectory)
+		}
+	}
+	if confirming && (req.SavePath == nil || e.err == nil || e.errorPath() == e.downloadPath) {
 		e.err = m.prepareReservedDirectory(e)
 		if e.err == nil {
 			e.err = m.openDeferredLocked(e)
-		}
-		if e.err == nil && !e.paused && !e.verifyLocation {
-			e.t.AllowDataDownload()
-			e.t.AllowDataUpload()
 		}
 	}
 	e.syncSelectedProgress(files)
@@ -2346,6 +2425,10 @@ func (m *Manager) UpdateFiles(infoHash string, updates []model.FileSelectionUpda
 		_, _ = m.beginVerifyLocked(e)
 	} else {
 		applyFilePriorities(e)
+		if confirming && e.err == nil && !e.paused {
+			e.t.AllowDataDownload()
+			e.t.AllowDataUpload()
+		}
 	}
 
 	res := m.buildAndTrackTorrentLocked(e, time.Now().UTC())
@@ -2578,7 +2661,8 @@ func buildTorrentModelWithStats(e *entry, stats torrent.TorrentStats) model.Torr
 			progress = 1.0
 		}
 	}
-	isCompleted := e.downloadPath == "" && !e.verifyLocation && hasMetadata && e.selectedFileCount > 0 && downloadedBytes >= totalBytes
+	isCompleted := e.downloadPath == "" && !e.verifyLocation && hasMetadata && e.sequence == nil &&
+		e.selectedFileCount > 0 && downloadedBytes >= totalBytes
 	if isCompleted && totalBytes == 0 {
 		progress = 1
 	}
@@ -2654,6 +2738,7 @@ func buildTorrentModelWithStats(e *entry, stats torrent.TorrentStats) model.Torr
 		LastKnownPath:     lastKnownPath,
 		DownloadPath:      e.downloadPath,
 		AwaitingSelection: e.awaitingSelection,
+		Sequential:        e.sequential,
 		AddedAt:           e.addedAt.UTC().Format(time.RFC3339),
 		HasMetadata:       hasMetadata,
 		Files:             filesOut,
@@ -2836,10 +2921,13 @@ func persistedTorrent(e *entry) model.PersistedTorrent {
 		SavePath:          e.savePath,
 		DownloadPath:      e.downloadPath,
 		AwaitingSelection: e.awaitingSelection,
+		Sequential:        e.sequential,
+		Order:             e.fileOrder,
 		Move:              e.move,
 		ErrorPath:         e.errorPath(),
 		VerifyLocation:    e.verifyLocation,
 		PrivateDirectory:  e.privateDirectory,
+		WaitingDirectory:  e.waitingDirectory,
 		Paused:            e.paused,
 		AddedAt:           e.addedAt,
 		SelectedFiles:     copySelectedMap(e.selectedFiles),
@@ -3021,70 +3109,70 @@ func (m *Manager) handleStorageError(source *managedStorage, storageErr error) {
 	m.syncCompletionWatchersLocked()
 }
 
-func prepareTorrentSavePath(volumesRoot string, protected []string, targetDir string, customPath, fromRestore bool) (string, *model.TorrentError, error) {
+func prepareTorrentSavePath(volumesRoot string, protected []string, targetDir string, customPath, fromRestore bool) (string, *model.TorrentError, bool, error) {
 	trimmed := strings.TrimSpace(targetDir)
 	if trimmed == "" {
-		return "", nil, errors.New("path cannot be empty")
+		return "", nil, false, errors.New("path cannot be empty")
 	}
 	abs, err := filepath.Abs(trimmed)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	cleaned := filepath.Clean(abs)
 	if fromRestore {
-		return cleaned, checkSavePath(volumesRoot, cleaned), nil
+		return cleaned, checkSavePath(volumesRoot, cleaned), false, nil
 	}
 	if insideProtected(cleaned, protected) {
-		return "", nil, errors.New(protectedPathMessage)
+		return "", nil, false, errors.New(protectedPathMessage)
 	}
 	// Um componente inválido pode ser a própria entrada em /Volumes.
 	// Preserve a causa antes de classificar um disco como indisponível.
 	info, statErr := os.Stat(cleaned)
 	if isPermanentPathError(statErr) {
-		return "", nil, fmt.Errorf("invalid path: %w", statErr)
+		return "", nil, false, fmt.Errorf("invalid path: %w", statErr)
 	}
 	if statErr == nil && !info.IsDir() {
-		return "", nil, errors.New("path is not a directory")
+		return "", nil, false, errors.New("path is not a directory")
 	}
 	if volErr := checkVolumePath(volumesRoot, cleaned); volErr != nil {
-		return cleaned, volErr, nil
+		return cleaned, volErr, false, nil
 	}
 	if !customPath {
-		return cleaned, checkSavePath(volumesRoot, cleaned), nil
+		return cleaned, checkSavePath(volumesRoot, cleaned), false, nil
 	}
 	if statErr == nil {
-		return cleaned, nil, nil
+		return cleaned, nil, false, nil
 	}
 	if !errors.Is(statErr, os.ErrNotExist) {
-		return cleaned, checkSavePath(volumesRoot, cleaned), nil
+		return cleaned, checkSavePath(volumesRoot, cleaned), false, nil
 	}
 	parent := filepath.Dir(cleaned)
 	pInfo, pErr := os.Stat(parent)
 	if isPermanentPathError(pErr) {
-		return "", nil, fmt.Errorf("invalid path: %w", pErr)
+		return "", nil, false, fmt.Errorf("invalid path: %w", pErr)
 	}
 	if pErr != nil && !errors.Is(pErr, os.ErrNotExist) {
 		return cleaned, &model.TorrentError{
 			Code:    model.TorrentErrorOther,
 			Message: fmt.Sprintf("Não foi possível acessar a pasta acima do destino: %v", pErr),
-		}, nil
+		}, false, nil
 	}
 	if pErr == nil && pInfo.IsDir() {
 		if mkErr := os.Mkdir(cleaned, 0o755); mkErr != nil {
 			if isPermanentPathError(mkErr) {
-				return "", nil, fmt.Errorf("invalid path: %w", mkErr)
+				return "", nil, false, fmt.Errorf("invalid path: %w", mkErr)
 			}
 			return cleaned, &model.TorrentError{
 				Code:    model.TorrentErrorOther,
 				Message: fmt.Sprintf("Não foi possível criar a pasta de destino: %v", mkErr),
-			}, nil
+			}, false, nil
 		}
-		return cleaned, nil, nil
+		return cleaned, nil, true, nil
 	}
 	return cleaned, &model.TorrentError{
 		Code:    model.TorrentErrorMissingFolder,
 		Message: "A pasta de destino deste torrent não foi encontrada.",
-	}, nil
+	}, false, nil
 }
 
 // checkVolumePath reconhece o volume pela identidade da raiz dos volumes, em
