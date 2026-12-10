@@ -211,3 +211,34 @@ Leitura do coordenador onde o conceito não diz, para o Gui corrigir se quiser: 
 - D. Cmd-V ou Adicionar sem torrent: um passo curto, com o campo do link já preenchido pelo Cmd-V, Cancelar e Adicionar. O magnet entra em Chegando buscando informações, e a escolha vem pelo "Escolher arquivos".
 - E. Linha de origem da folha: um texto para cada origem: "Link magnet do navegador", "Arquivo .torrent", "Da pasta vigiada", "Link colado".
 - F. Erro missing_folder: "A pasta “<nome>” não está mais onde estava. Mostre onde ela está agora, ou crie a pasta de novo e tente de novo."
+
+## 10/12/2026, Gui: conceito da etapa 4 (Fora da janela)
+
+Conceito escolhido no projeto de chats: https://claude.ai/artifact/9FChhGyjdeAAzDx6WJ7spi. Cópia das telas usadas em `docs/conceito-etapa4/`.
+
+1. Velocidade no Dock: selo do sistema (`badgeLabel`). O ícone de vidro fica sempre, em todos os modos.
+- O selo mostra só o que está se movendo: "↓9,8 ↑1,1" baixando e devolvendo, "↑1,1" só devolvendo. Sem transferência, não há selo.
+- O número é em MB/s, sem escrever a unidade, com uma casa decimal até 9,9 e inteiro a partir de 10. Abaixo de 0,1 aparece 0,1.
+- O selo só é atualizado quando o texto muda.
+- Conferir no Mac antes de construir: se o selo cortar o texto com os dois números, ele mostra só "↓9,8" enquanto baixa e só "↑1,1" quando só devolve.
+
+2. Barra de menus: o item e a opção vêm da proposta A, o painel vem da B (`A-Barra` e `B-Barra`).
+- O item é o glifo da lua com a linha d'água, em modelo do sistema, e fica sempre na barra.
+- Ao lado do glifo, a velocidade aparece em branco como o resto da barra, e só enquanto há transferência.
+- Esconder a velocidade se faz nos Ajustes. O painel não tem o interruptor "Velocidade na barra de menus" que aparece em `B-Barra`.
+- O painel mostra as velocidades, a linha d'água de 10 minutos e Chegando com as barras de progresso. Prontos e Devolvidos têm uma linha cada, e Devolvidos tem o botão "Fazer faxina".
+- Depois vêm o Modo leve e a linha do Mac acordado (só enquanto ele está sendo mantido acordado), e no fim "Abrir o Maré" e "Sair e parar de semear".
+- Clicar num item do painel abre a janela nele.
+
+3. Aviso de download concluído (`B-Aviso`).
+- Título "<nome> chegou". Corpo "<tamanho> em <pasta>. Começa a devolver."
+- Clicar no corpo abre a janela do Maré com o item marcado em Prontos, e a lista rola até ele. Se o item já foi apagado, a janela abre sem marca.
+- Dois botões: "Abrir" abre o arquivo no app padrão, ou no Finder se for pasta; "Mostrar no Finder" seleciona o item no próprio Finder.
+- Cada download tem o seu aviso. Item devolvido continua sem aviso.
+
+4. Ajustes (`A-Ajustes`): seção nova "Fora da janela", depois de Pasta vigiada.
+- "Abrir o Maré ao entrar no Mac": abre sem janela e volta a semear o que estava semeando.
+- "Velocidade ao lado do ícone na barra de menus".
+- "Manter o Mac acordado enquanto baixa": vale só enquanto algo está chegando. A tela pode apagar, e semear sozinho não segura o Mac acordado.
+- Os textos de apoio estão no artboard. O estado "Mantendo o Mac acordado até terminar de baixar" aparece só no painel da barra de menus.
+- Leitura do chat, mantida pelo coordenador para o Gui corrigir se quiser: os três interruptores começam ligados.
