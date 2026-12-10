@@ -1,5 +1,7 @@
 # Brief para o projeto de chats: conceito da etapa 3 (Adicionar)
 
+Resolvido em 10/12: conceito escolhido em https://claude.ai/artifact/B7ZzRCfuCwTWanoVY37BRb, decisões em docs/decisoes.md (10/12, "conceito da etapa 3").
+
 Para levar ao projeto "Gestão de projetos", nos chats. Recomendação de modelo para o chat: Fable com esforço alto, porque é conceito visual com muita decisão solta, o caso em que o ferramentas.md põe o Fable.
 
 ## O que já vale
