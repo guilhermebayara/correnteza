@@ -139,8 +139,9 @@ func TestIdleQueueEmitsOnlyDiscreteSnapshots(t *testing.T) {
 	logger := log.New(io.Discard, "", 0)
 
 	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, logger)
 	if err != nil {
 		t.Fatalf("NewWithOptions: %v", err)
@@ -302,8 +303,9 @@ func TestPieceCompletionWatchDemandDrivenAndLocalSwarm(t *testing.T) {
 	saveDir := t.TempDir()
 	logger := log.New(io.Discard, "", 0)
 	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, logger)
 	if err != nil {
 		t.Fatalf("NewWithOptions: %v", err)
@@ -582,8 +584,9 @@ func TestTransferCountersAccumulateAcrossRestarts(t *testing.T) {
 	logger := log.New(io.Discard, "", 0)
 
 	mgr1, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, logger)
 	if err != nil {
 		t.Fatalf("mgr1: %v", err)
@@ -610,8 +613,9 @@ func TestTransferCountersAccumulateAcrossRestarts(t *testing.T) {
 
 	// Reopen and attach a leecher so mgr2 uploads to it on top of persisted counters.
 	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, logger)
 	if err != nil {
 		t.Fatalf("mgr2: %v", err)
@@ -697,8 +701,9 @@ func TestRatioWithPreexistingFilesAndZeroReceived(t *testing.T) {
 	preClient.Close()
 
 	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatalf("NewWithOptions: %v", err)
@@ -802,8 +807,9 @@ func TestReturnedAtRatioOnePersistsAndEmitsOnce(t *testing.T) {
 	preClient.Close()
 
 	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatalf("NewWithOptions: %v", err)
@@ -918,8 +924,9 @@ drainLoop:
 
 	// Persistence across restart.
 	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatalf("mgr2: %v", err)
@@ -947,8 +954,9 @@ func TestLifetimeTotalsPersistAfterRemoval(t *testing.T) {
 	logger := log.New(io.Discard, "", 0)
 
 	mgr1, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, logger)
 	if err != nil {
 		t.Fatalf("mgr1: %v", err)
@@ -994,7 +1002,8 @@ func TestLifetimeTotalsPersistAfterRemoval(t *testing.T) {
 	}
 
 	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
 	}, logger)
 	if err != nil {
 		t.Fatalf("mgr2: %v", err)
@@ -1014,8 +1023,9 @@ func TestRateLimitsAndLightModeSwarm(t *testing.T) {
 	logger := log.New(io.Discard, "", 0)
 
 	mgr1, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  50 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    50 * time.Millisecond,
 	}, logger)
 	if err != nil {
 		t.Fatalf("mgr1: %v", err)
@@ -1047,8 +1057,9 @@ func TestRateLimitsAndLightModeSwarm(t *testing.T) {
 	}
 
 	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  100 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    100 * time.Millisecond,
 	}, logger)
 	if err != nil {
 		t.Fatalf("mgr2: %v", err)
@@ -1210,8 +1221,9 @@ func TestFilePriorityPersistsAndUnselectedNeverDownloads(t *testing.T) {
 	logger := log.New(io.Discard, "", 0)
 
 	mgr1, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, logger)
 	if err != nil {
 		t.Fatalf("mgr1: %v", err)
@@ -1253,8 +1265,9 @@ func TestFilePriorityPersistsAndUnselectedNeverDownloads(t *testing.T) {
 
 	// Restart and resume: persisted priorities must apply and unselected file 1 must stay at 0 bytes.
 	mgr2, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, logger)
 	if err != nil {
 		t.Fatalf("mgr2: %v", err)
@@ -1338,7 +1351,7 @@ func TestErrorCodesAndRecoveryOnResume(t *testing.T) {
 	if err := os.MkdirAll(saveMissing, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	m1, err := manager.NewWithOptions(dataMissing, manager.Options{DefaultSavePath: saveMissing}, logger)
+	m1, err := manager.NewWithOptions(dataMissing, manager.Options{UseIncompletePath: new(false), DefaultSavePath: saveMissing}, logger)
 	if err != nil {
 		t.Fatalf("m1: %v", err)
 	}
@@ -1351,7 +1364,7 @@ func TestErrorCodesAndRecoveryOnResume(t *testing.T) {
 	if err := os.RemoveAll(saveMissing); err != nil {
 		t.Fatalf("RemoveAll saveMissing: %v", err)
 	}
-	m2, err := manager.NewWithOptions(dataMissing, manager.Options{DefaultSavePath: t.TempDir()}, logger)
+	m2, err := manager.NewWithOptions(dataMissing, manager.Options{UseIncompletePath: new(false), DefaultSavePath: t.TempDir()}, logger)
 	if err != nil {
 		t.Fatalf("m2: %v", err)
 	}
@@ -1395,8 +1408,9 @@ func TestErrorCodesAndRecoveryOnResume(t *testing.T) {
 	}
 	dataVol := t.TempDir()
 	v1, err := manager.NewWithOptions(dataVol, manager.Options{
-		DefaultSavePath: t.TempDir(),
-		VolumesRoot:     volRoot,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   t.TempDir(),
+		VolumesRoot:       volRoot,
 	}, logger)
 	if err != nil {
 		t.Fatalf("v1: %v", err)
@@ -1411,8 +1425,9 @@ func TestErrorCodesAndRecoveryOnResume(t *testing.T) {
 		t.Fatalf("RemoveAll volDir: %v", err)
 	}
 	v2, err := manager.NewWithOptions(dataVol, manager.Options{
-		DefaultSavePath: t.TempDir(),
-		VolumesRoot:     volRoot,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   t.TempDir(),
+		VolumesRoot:       volRoot,
 	}, logger)
 	if err != nil {
 		t.Fatalf("v2: %v", err)
@@ -1436,7 +1451,8 @@ func TestErrorCodesAndRecoveryOnResume(t *testing.T) {
 	// 3. disk_full via WriteChunk error callback, then clear and recover on Resume.
 	var injDisk *errInjectStorage
 	mDisk, err := manager.NewWithOptions(t.TempDir(), manager.Options{
-		DefaultSavePath: t.TempDir(),
+		UseIncompletePath: new(false),
+		DefaultSavePath:   t.TempDir(),
 		WrapStorage: func(inner storage.ClientImplCloser) storage.ClientImplCloser {
 			injDisk = &errInjectStorage{ClientImplCloser: inner}
 			var e error = syscall.ENOSPC
@@ -1474,7 +1490,8 @@ func TestErrorCodesAndRecoveryOnResume(t *testing.T) {
 
 	// 4. other error via WriteChunk error callback.
 	mOther, err := manager.NewWithOptions(t.TempDir(), manager.Options{
-		DefaultSavePath: t.TempDir(),
+		UseIncompletePath: new(false),
+		DefaultSavePath:   t.TempDir(),
 		WrapStorage: func(inner storage.ClientImplCloser) storage.ClientImplCloser {
 			inj := &errInjectStorage{ClientImplCloser: inner}
 			e := errors.New("simulated io failure")
@@ -1515,8 +1532,9 @@ func TestVerifyTransitionsAndDetectsCorruption(t *testing.T) {
 
 	saveDir := t.TempDir()
 	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{
-		DefaultSavePath: saveDir,
-		TickerInterval:  20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
+		TickerInterval:    20 * time.Millisecond,
 	}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatalf("NewWithOptions: %v", err)
@@ -1655,6 +1673,7 @@ func TestSeedingIdleZeroPauseAndInstantWakeOnTransfer(t *testing.T) {
 	preClient.Close()
 
 	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
+		UseIncompletePath: new(false),
 		DefaultSavePath:   saveDir,
 		TickerInterval:    25 * time.Millisecond,
 		IdleZeroThreshold: 3,

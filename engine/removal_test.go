@@ -91,7 +91,9 @@ func TestSuccessfulDeleteSurvivesAbruptExit(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
-		if body != nil {
+		if method == http.MethodPatch {
+			req.Header.Set("Content-Type", "application/json")
+		} else if body != nil {
 			req.Header.Set("Content-Type", writer.FormDataContentType())
 		}
 		res, err := client.Do(req)
@@ -110,6 +112,7 @@ func TestSuccessfulDeleteSurvivesAbruptExit(t *testing.T) {
 	}
 
 	cmd, api := start()
+	request(http.MethodPatch, api+"/settings", strings.NewReader(`{"useIncompletePath":false}`), http.StatusOK, nil)
 	var added model.Torrent
 	request(http.MethodPost, api+"/torrents/file", &body, http.StatusCreated, &added)
 	torrentURL := api + "/torrents/" + added.InfoHash

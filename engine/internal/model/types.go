@@ -14,12 +14,14 @@ const (
 type TorrentStatus string
 
 const (
-	StatusMetadata    TorrentStatus = "metadata"
-	StatusDownloading TorrentStatus = "downloading"
-	StatusSeeding     TorrentStatus = "seeding"
-	StatusPaused      TorrentStatus = "paused"
-	StatusVerifying   TorrentStatus = "verifying"
-	StatusError       TorrentStatus = "error"
+	StatusAwaitingSelection TorrentStatus = "awaiting_selection"
+	StatusMoving            TorrentStatus = "moving"
+	StatusMetadata          TorrentStatus = "metadata"
+	StatusDownloading       TorrentStatus = "downloading"
+	StatusSeeding           TorrentStatus = "seeding"
+	StatusPaused            TorrentStatus = "paused"
+	StatusVerifying         TorrentStatus = "verifying"
+	StatusError             TorrentStatus = "error"
 )
 
 // TorrentErrorCode enumerates stable machine-readable torrent error codes.
@@ -36,6 +38,7 @@ const (
 type TorrentError struct {
 	Code    TorrentErrorCode `json:"code"`
 	Message string           `json:"message"`
+	Path    string           `json:"path,omitempty"`
 }
 
 // FilePriority enumerates per-file download priority values.
@@ -59,28 +62,31 @@ type TorrentFile struct {
 
 // Torrent is the public REST & SSE representation of a torrent.
 type Torrent struct {
-	InfoHash        string        `json:"infoHash"`
-	Name            string        `json:"name"`
-	Status          TorrentStatus `json:"status"`
-	Error           *TorrentError `json:"error"`
-	IsCompleted     bool          `json:"isCompleted"`
-	Progress        float64       `json:"progress"`
-	TotalBytes      int64         `json:"totalBytes"`
-	DownloadedBytes int64         `json:"downloadedBytes"`
-	ReceivedBytes   int64         `json:"receivedBytes"`
-	SentBytes       int64         `json:"sentBytes"`
-	Ratio           float64       `json:"ratio"`
-	Returned        bool          `json:"returned"`
-	ReturnedAt      *string       `json:"returnedAt"`
-	DownloadSpeed   int64         `json:"downloadSpeed"`
-	UploadSpeed     int64         `json:"uploadSpeed"`
-	ETASeconds      *int64        `json:"etaSeconds"`
-	ActivePeers     int           `json:"activePeers"`
-	TotalPeers      int           `json:"totalPeers"`
-	SavePath        string        `json:"savePath"`
-	AddedAt         string        `json:"addedAt"`
-	HasMetadata     bool          `json:"hasMetadata"`
-	Files           []TorrentFile `json:"files"`
+	AwaitingSelection bool          `json:"awaitingSelection"`
+	DownloadPath      string        `json:"downloadPath"`
+	LastKnownPath     string        `json:"lastKnownPath"`
+	InfoHash          string        `json:"infoHash"`
+	Name              string        `json:"name"`
+	Status            TorrentStatus `json:"status"`
+	Error             *TorrentError `json:"error"`
+	IsCompleted       bool          `json:"isCompleted"`
+	Progress          float64       `json:"progress"`
+	TotalBytes        int64         `json:"totalBytes"`
+	DownloadedBytes   int64         `json:"downloadedBytes"`
+	ReceivedBytes     int64         `json:"receivedBytes"`
+	SentBytes         int64         `json:"sentBytes"`
+	Ratio             float64       `json:"ratio"`
+	Returned          bool          `json:"returned"`
+	ReturnedAt        *string       `json:"returnedAt"`
+	DownloadSpeed     int64         `json:"downloadSpeed"`
+	UploadSpeed       int64         `json:"uploadSpeed"`
+	ETASeconds        *int64        `json:"etaSeconds"`
+	ActivePeers       int           `json:"activePeers"`
+	TotalPeers        int           `json:"totalPeers"`
+	SavePath          string        `json:"savePath"`
+	AddedAt           string        `json:"addedAt"`
+	HasMetadata       bool          `json:"hasMetadata"`
+	Files             []TorrentFile `json:"files"`
 }
 
 // SpeedSample represents a 1-second aggregate transfer speed sample.
@@ -140,6 +146,8 @@ type HealthResponse struct {
 
 // Settings is returned by GET/PATCH /api/v1/settings.
 type Settings struct {
+	UseIncompletePath  bool   `json:"useIncompletePath"`
+	IncompletePath     string `json:"incompletePath"`
 	DefaultSavePath    string `json:"defaultSavePath"`
 	ListenPort         int    `json:"listenPort"`
 	DownloadLimit      int64  `json:"downloadLimit"`
@@ -151,6 +159,8 @@ type Settings struct {
 
 // PatchSettingsRequest is the body for PATCH /api/v1/settings.
 type PatchSettingsRequest struct {
+	UseIncompletePath  *bool   `json:"useIncompletePath,omitempty"`
+	IncompletePath     *string `json:"incompletePath,omitempty"`
 	DefaultSavePath    *string `json:"defaultSavePath,omitempty"`
 	DownloadLimit      *int64  `json:"downloadLimit,omitempty"`
 	UploadLimit        *int64  `json:"uploadLimit,omitempty"`
@@ -166,9 +176,10 @@ type TorrentsListResponse struct {
 
 // AddMagnetRequest is the body for POST /api/v1/torrents/magnet.
 type AddMagnetRequest struct {
-	URI      string `json:"uri"`
-	SavePath string `json:"savePath,omitempty"`
-	Paused   bool   `json:"paused,omitempty"`
+	AwaitSelection bool   `json:"awaitSelection,omitempty"`
+	URI            string `json:"uri"`
+	SavePath       string `json:"savePath,omitempty"`
+	Paused         bool   `json:"paused,omitempty"`
 }
 
 // FileSelectionUpdate specifies selection state and/or priority for one file index.
@@ -209,23 +220,31 @@ type ErrorResponse struct {
 
 // PersistedTorrent holds durable queue state saved in <data-dir>/state.json.
 type PersistedTorrent struct {
-	InfoHash       string               `json:"infoHash"`
-	Name           string               `json:"name"`
-	MagnetURI      string               `json:"magnetUri,omitempty"`
-	HasTorrentFile bool                 `json:"hasTorrentFile"`
-	SavePath       string               `json:"savePath"`
-	Paused         bool                 `json:"paused"`
-	AddedAt        time.Time            `json:"addedAt"`
-	SelectedFiles  map[int]bool         `json:"selectedFiles,omitempty"`
-	FilePriorities map[int]FilePriority `json:"filePriorities,omitempty"`
-	ReceivedBytes  int64                `json:"receivedBytes,omitempty"`
-	SentBytes      int64                `json:"sentBytes,omitempty"`
-	Returned       bool                 `json:"returned,omitempty"`
-	ReturnedAt     *time.Time           `json:"returnedAt,omitempty"`
+	PrivateDirectory  *DiskIdentity        `json:"privateDirectory,omitempty"`
+	VerifyLocation    bool                 `json:"verifyLocation,omitempty"`
+	AwaitingSelection bool                 `json:"awaitingSelection"`
+	DownloadPath      string               `json:"downloadPath"`
+	Move              *MovePlan            `json:"move,omitempty"`
+	ErrorPath         string               `json:"errorPath,omitempty"`
+	InfoHash          string               `json:"infoHash"`
+	Name              string               `json:"name"`
+	MagnetURI         string               `json:"magnetUri,omitempty"`
+	HasTorrentFile    bool                 `json:"hasTorrentFile"`
+	SavePath          string               `json:"savePath"`
+	Paused            bool                 `json:"paused"`
+	AddedAt           time.Time            `json:"addedAt"`
+	SelectedFiles     map[int]bool         `json:"selectedFiles,omitempty"`
+	FilePriorities    map[int]FilePriority `json:"filePriorities,omitempty"`
+	ReceivedBytes     int64                `json:"receivedBytes,omitempty"`
+	SentBytes         int64                `json:"sentBytes,omitempty"`
+	Returned          bool                 `json:"returned,omitempty"`
+	ReturnedAt        *time.Time           `json:"returnedAt,omitempty"`
 }
 
 // PersistedState is the root JSON schema for <data-dir>/state.json.
 type PersistedState struct {
+	UseIncompletePath     *bool              `json:"useIncompletePath,omitempty"`
+	IncompletePath        string             `json:"incompletePath"`
 	DefaultSavePath       string             `json:"defaultSavePath"`
 	ListenPort            int                `json:"listenPort,omitempty"`
 	DownloadLimit         int64              `json:"downloadLimit,omitempty"`
@@ -236,4 +255,21 @@ type PersistedState struct {
 	ArchivedReceivedBytes int64              `json:"archivedReceivedBytes,omitempty"`
 	ArchivedSentBytes     int64              `json:"archivedSentBytes,omitempty"`
 	Torrents              []PersistedTorrent `json:"torrents"`
+}
+
+// MovePlan guarda as identidades antes de publicar qualquer arquivo no destino.
+type MovePlan struct {
+	Files []MoveFile `json:"files"`
+}
+type MoveFile struct {
+	Index    int           `json:"index"`
+	Part     bool          `json:"part,omitempty"`
+	Size     int64         `json:"size"`
+	Source   DiskIdentity  `json:"source"`
+	TempName string        `json:"tempName,omitempty"`
+	Copy     *DiskIdentity `json:"copy,omitempty"`
+}
+type DiskIdentity struct {
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
 }

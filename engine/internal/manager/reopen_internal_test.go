@@ -16,7 +16,7 @@ import (
 
 func TestResumeReopensStorageAfterWrite(t *testing.T) {
 	save := t.TempDir()
-	m, err := NewWithOptions(t.TempDir(), Options{DefaultSavePath: save, VolumesRoot: t.TempDir()}, log.New(io.Discard, "", 0))
+	m, err := NewWithOptions(t.TempDir(), Options{UseIncompletePath: new(false), DefaultSavePath: save, VolumesRoot: t.TempDir()}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}

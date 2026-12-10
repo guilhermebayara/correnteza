@@ -256,13 +256,12 @@ func (g *pathGuard) checkVolumeNamed(volName string) *model.TorrentError {
 	return nil
 }
 
-// sharedInode diz se o arquivo em p existe com mais de um nome (link
+// hasSharedInode diz se o arquivo existe com mais de um nome (link
 // físico). Gravar nele mudaria os bytes do outro nome, que pode ser um
 // arquivo pessoal ou do Maré em qualquer lugar do disco, sem volta pela
 // Lixeira. Sem como saber onde fica o outro nome, o motor não grava.
-func sharedInode(p string) bool {
-	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() {
+func hasSharedInode(fi os.FileInfo) bool {
+	if !fi.Mode().IsRegular() {
 		return false
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)

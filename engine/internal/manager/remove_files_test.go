@@ -33,8 +33,9 @@ func TestRemoveWithFilesRefusesWhenVolumeOffline(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{
-		DefaultSavePath: t.TempDir(),
-		VolumesRoot:     volRoot,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   t.TempDir(),
+		VolumesRoot:       volRoot,
 	}, logger)
 	if err != nil {
 		t.Fatalf("manager: %v", err)
@@ -75,7 +76,7 @@ func TestRemoveWithFilesMissingFolderStillRemoves(t *testing.T) {
 	if err := os.MkdirAll(saveDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{DefaultSavePath: t.TempDir()}, logger)
+	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{UseIncompletePath: new(false), DefaultSavePath: t.TempDir()}, logger)
 	if err != nil {
 		t.Fatalf("manager: %v", err)
 	}
@@ -126,7 +127,7 @@ func buildMultiFileTorrent(t *testing.T, name string, files []fileSpec) []byte {
 
 func newRemoveManager(t *testing.T) *manager.Manager {
 	t.Helper()
-	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{DefaultSavePath: t.TempDir()}, log.New(io.Discard, "", 0))
+	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{UseIncompletePath: new(false), DefaultSavePath: t.TempDir()}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatalf("manager: %v", err)
 	}
@@ -499,7 +500,7 @@ func TestRemoveWithFilesRefusesWhenFileVolumeOffline(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(volRoot, "ExtDisk"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, log.New(io.Discard, "", 0))
+	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{UseIncompletePath: new(false), DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,7 +555,7 @@ func TestRemoveWithFilesRefusesWhenPartVolumeOffline(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(volRoot, "ExtDisk"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, log.New(io.Discard, "", 0))
+	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{UseIncompletePath: new(false), DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}

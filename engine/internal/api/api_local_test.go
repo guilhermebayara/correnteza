@@ -39,7 +39,7 @@ func newLocalFixture(t *testing.T, dataDir string) *localFixture {
 	t.Helper()
 	logger := log.New(io.Discard, "", 0)
 	volRoot := t.TempDir()
-	mgr, err := manager.NewWithOptions(dataDir, manager.Options{DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, logger)
+	mgr, err := manager.NewWithOptions(dataDir, manager.Options{UseIncompletePath: new(false), DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,8 +448,9 @@ func TestDestinationLostDuringOpenKeepsEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{
-		DefaultSavePath: t.TempDir(),
-		VolumesRoot:     volRoot,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   t.TempDir(),
+		VolumesRoot:       volRoot,
 		WrapStorage: func(inner storage.ClientImplCloser) storage.ClientImplCloser {
 			return &dropVolumeStorage{ClientImplCloser: inner, volDir: volDir}
 		},
