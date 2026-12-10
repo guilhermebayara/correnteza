@@ -2779,20 +2779,22 @@ func prepareTorrentSavePath(volumesRoot string, protected []string, targetDir st
 	if insideProtected(cleaned, protected) {
 		return "", nil, errors.New(protectedPathMessage)
 	}
-	if volErr := checkVolumePath(volumesRoot, cleaned); volErr != nil {
-		return cleaned, volErr, nil
-	}
+	// Um componente inválido pode ser a própria entrada em /Volumes.
+	// Preserve a causa antes de classificar um disco como indisponível.
 	info, statErr := os.Stat(cleaned)
 	if isPermanentPathError(statErr) {
 		return "", nil, fmt.Errorf("invalid path: %w", statErr)
+	}
+	if statErr == nil && !info.IsDir() {
+		return "", nil, errors.New("path is not a directory")
+	}
+	if volErr := checkVolumePath(volumesRoot, cleaned); volErr != nil {
+		return cleaned, volErr, nil
 	}
 	if !customPath {
 		return cleaned, checkSavePath(volumesRoot, cleaned), nil
 	}
 	if statErr == nil {
-		if !info.IsDir() {
-			return "", nil, errors.New("path is not a directory")
-		}
 		return cleaned, nil, nil
 	}
 	if !errors.Is(statErr, os.ErrNotExist) {

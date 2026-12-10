@@ -686,3 +686,26 @@ func TestPermanentDestinationErrorsReturn400(t *testing.T) {
 		t.Fatalf("a fila devia continuar vazia: %+v", list)
 	}
 }
+
+func TestInvalidVolumeEntryReturns400(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	link := filepath.Join(f.volRoot, "Laco")
+	if err := os.Symlink(link, link); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(f.volRoot, "Arquivo")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []string{link, file} {
+		t.Run(filepath.Base(entry), func(t *testing.T) {
+			status, _ := f.upload(t, multiFile(t, "Album", map[string]int{"a.bin": 1024}), filepath.Join(entry, "destino"))
+			if status != http.StatusBadRequest {
+				t.Fatalf("esperava 400, veio %d", status)
+			}
+			if list := f.mgr.ListTorrents(); len(list) != 0 {
+				t.Fatalf("a fila devia continuar vazia: %+v", list)
+			}
+		})
+	}
+}
