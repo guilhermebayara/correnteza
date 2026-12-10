@@ -391,7 +391,8 @@ final class EngineClientTests: XCTestCase {
         }
         let torrent = try XCTUnwrap(store.torrents.first)
 
-        let message = try XCTUnwrap(await store.remove(torrent, deleteFiles: true))
+        let removed = await store.remove(torrent, deleteFiles: true)
+        let message = try XCTUnwrap(removed)
         XCTAssertTrue(message.contains("não deu para conferir alguns arquivos"), message)
         XCTAssertTrue(message.contains("1 arquivo não foi para a Lixeira"), message)
         XCTAssertEqual(attempts.withLock { $0 }, [present])
