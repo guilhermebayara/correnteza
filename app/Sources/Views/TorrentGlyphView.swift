@@ -47,6 +47,8 @@ struct TorrentGlyphState: Equatable {
     enum Kind: Equatable {
         case error
         case metadata(returned: Bool)
+        /// Lista conhecida, esperando a escolha dos arquivos (B-Lista).
+        case awaiting
         case arriving(progress: Double, paused: Bool, returned: Bool)
         case ready(ratio: Double, paused: Bool)
         case returned
@@ -54,9 +56,17 @@ struct TorrentGlyphState: Equatable {
 
     let kind: Kind
 
+    init(kind: Kind) {
+        self.kind = kind
+    }
+
     init(torrent: Torrent) {
         if torrent.status == .error {
             kind = .error
+            return
+        }
+        if torrent.isAwaitingChoice {
+            kind = .awaiting
             return
         }
         let stage = torrent.cycleStage
@@ -121,6 +131,17 @@ struct TorrentGlyphView: View, Equatable {
                     .rotationEffect(.degrees(-90))
                     .frame(width: ringDiameter, height: ringDiameter)
                 arrivingCenter(scale: scale, paused: false, returned: returned)
+
+            case .awaiting:
+                Circle()
+                    .stroke(WindowColor.glyphTrack, lineWidth: ringStroke)
+                    .frame(width: ringDiameter, height: ringDiameter)
+                Circle()
+                    .stroke(WindowColor.receive, lineWidth: 1.5 * scale)
+                    .frame(width: 13 * scale, height: 13 * scale)
+                Circle()
+                    .fill(WindowColor.receive)
+                    .frame(width: 5 * scale, height: 5 * scale)
 
             case .arriving(let progress, let paused, let returned):
                 Circle()

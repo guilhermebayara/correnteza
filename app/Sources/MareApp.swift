@@ -29,5 +29,10 @@ struct MareApp: App {
                 }
             }
         }
+
+        Settings {
+            SettingsView(watchFolder: appDelegate.watchFolder)
+                .environment(appDelegate.store)
+        }
     }
 }

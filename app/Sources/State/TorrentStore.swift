@@ -12,7 +12,12 @@ struct CycleSection: Identifiable {
         switch stage {
         case .arriving:
             let remaining = torrents.reduce(Int64(0)) { $0 + $1.remainingBytes }
-            return remaining > 0 ? "\(count) · faltam \(Formatters.bytes(remaining))" : count
+            var text = remaining > 0 ? "\(count) · faltam \(Formatters.bytes(remaining))" : count
+            let waiting = torrents.filter(\.isAwaitingChoice).count
+            if waiting > 0 {
+                text += waiting == 1 ? " · 1 espera escolha" : " · \(waiting) esperam escolha"
+            }
+            return text
         case .ready:
             let remaining = torrents.reduce(Int64(0)) { $0 + $1.remainingToReturnBytes }
             return "\(count) · falta devolver \(Formatters.bytes(remaining))"
@@ -66,6 +71,10 @@ final class TorrentStore {
         let savePath: String
     }
     var lastError: String?
+    /// Torrent cuja folha de arquivos está aberta.
+    var choosingTorrentID: String?
+    /// Origem de cada inclusão, para a linha e a folha dizerem de onde veio.
+    private(set) var sources: [String: AddSource] = [:]
     private(set) var isWindowVisible: Bool = true
     private(set) var activeStreamMode: StreamMode = .none
     private(set) var isEngineAvailable: Bool = true
@@ -222,7 +231,8 @@ final class TorrentStore {
         }
     }
 
-    func addMagnet(uri: String, savePath: String? = nil) async {
+    /// Toda entrada espera a escolha dos arquivos antes de baixar (decisão de 10/12).
+    func addMagnet(uri: String, savePath: String? = nil, source: AddSource = .other) async {
         guard let client else {
             lastError = "Motor ainda não está pronto."
             return
@@ -231,8 +241,10 @@ final class TorrentStore {
             let trimmedSave = savePath?.trimmingCharacters(in: .whitespacesAndNewlines)
             let torrent = try await client.addMagnet(
                 uri: uri,
-                savePath: (trimmedSave?.isEmpty == false) ? trimmedSave : nil
+                savePath: (trimmedSave?.isEmpty == false) ? trimmedSave : nil,
+                awaitSelection: true
             )
+            noteSource(source, for: torrent)
             upsert(torrent)
             selectedTorrentIDs = isVisible(torrent, matching: searchQuery) ? [torrent.id] : []
             lastError = nil
@@ -244,10 +256,11 @@ final class TorrentStore {
         }
     }
 
-    func addTorrentFile(url: URL, savePath: String? = nil) async {
+    @discardableResult
+    func addTorrentFile(url: URL, savePath: String? = nil, source: AddSource = .other) async -> Bool {
         guard let client else {
-            pendingURLs.append(url)
-            return
+            if source != .watched { pendingURLs.append(url) }
+            return false
         }
         let scoped = url.startAccessingSecurityScopedResource()
         defer {
@@ -257,14 +270,70 @@ final class TorrentStore {
             let trimmedSave = savePath?.trimmingCharacters(in: .whitespacesAndNewlines)
             let torrent = try await client.addTorrentFile(
                 fileURL: url,
-                savePath: (trimmedSave?.isEmpty == false) ? trimmedSave : nil
+                savePath: (trimmedSave?.isEmpty == false) ? trimmedSave : nil,
+                awaitSelection: true
             )
+            noteSource(source, for: torrent)
             upsert(torrent)
             selectedTorrentIDs = isVisible(torrent, matching: searchQuery) ? [torrent.id] : []
             lastError = nil
             if !isWindowVisible {
                 syncStreamsForVisibility()
             }
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func noteSource(_ source: AddSource, for torrent: Torrent) {
+        // Um torrent que já estava na fila mantém a origem da primeira inclusão.
+        guard sources[torrent.id] == nil, torrent.awaitingSelection == true else { return }
+        sources[torrent.id] = source
+    }
+
+    /// Baixar da folha: manda a seleção inteira, marcados e desmarcados, num PUT só.
+    /// A pasta só vai quando mudou; a ordem da folha vai sempre, para o "Baixar em ordem"
+    /// seguir o que a pessoa viu (decisão de 10/12).
+    func chooseFiles(
+        _ torrent: Torrent,
+        selected: Set<Int>,
+        savePath: String? = nil,
+        sequential: Bool = false,
+        order: [Int] = []
+    ) async -> Bool {
+        guard let client, !selected.isEmpty else { return false }
+        let request = Self.choiceRequest(torrent, selected: selected, savePath: savePath, sequential: sequential, order: order)
+        do {
+            upsert(try await client.updateFiles(infoHash: torrent.id, request: request))
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    nonisolated static func choiceRequest(
+        _ torrent: Torrent,
+        selected: Set<Int>,
+        savePath: String?,
+        sequential: Bool,
+        order: [Int]
+    ) -> UpdateFilesRequest {
+        UpdateFilesRequest(
+            files: torrent.files.map { FileSelectionUpdate(index: $0.index, selected: selected.contains($0.index)) },
+            savePath: savePath.flatMap { $0 == torrent.savePath ? nil : $0 },
+            sequential: sequential,
+            order: order
+        )
+    }
+
+    /// Localizar pasta: o motor troca a pasta que sumiu, confere o que já baixou e retoma.
+    func locate(_ torrent: Torrent, at path: String) async {
+        guard let client else { return }
+        do {
+            upsert(try await client.locate(infoHash: torrent.id, savePath: path))
         } catch {
             lastError = error.localizedDescription
         }
@@ -324,6 +393,7 @@ final class TorrentStore {
         do {
             let response = try await client.remove(infoHash: torrent.infoHash, deleteFiles: deleteFiles)
             torrents.removeAll { $0.id == torrent.infoHash }
+            sources.removeValue(forKey: torrent.infoHash)
             knownCompletion.removeValue(forKey: torrent.infoHash)
             returnedTransitions.remove(torrent.infoHash)
             selectedTorrentIDs.remove(torrent.id)
@@ -630,9 +700,9 @@ final class TorrentStore {
     private func processURLs(_ urls: [URL]) async {
         for url in urls {
             if url.scheme?.lowercased() == "magnet" {
-                await addMagnet(uri: url.absoluteString)
+                await addMagnet(uri: url.absoluteString, source: .browser)
             } else if url.isFileURL && url.pathExtension.lowercased() == "torrent" {
-                await addTorrentFile(url: url)
+                await addTorrentFile(url: url, source: .torrentFile)
             }
         }
     }
@@ -672,6 +742,12 @@ final class TorrentStore {
         }
         let updated = returnedTransitions.isEmpty ? incoming : incoming.map(preservingReturned)
         if torrents != updated { torrents = updated }
+        if !sources.isEmpty {
+            // A origem só importa enquanto o torrent espera a escolha.
+            let waiting = Set(updated.lazy.filter { $0.awaitingSelection == true }.map(\.id))
+            let kept = sources.filter { waiting.contains($0.key) }
+            if kept.count != sources.count { sources = kept }
+        }
         if isWindowVisible { refreshErrors(updated) }
     }
 
@@ -693,16 +769,17 @@ final class TorrentStore {
             errorSources.removeValue(forKey: torrent.id)
             return
         }
-        let source = ErrorSource(error: error, savePath: torrent.savePath)
+        let errorPath = error.path.flatMap { $0.isEmpty ? nil : $0 } ?? torrent.filesPath
+        let source = ErrorSource(error: error, savePath: errorPath)
         guard errorSources[torrent.id] != source else { return }
         errorSources[torrent.id] = source
         var missingBytes: Int64?
         if error.code == .diskFull,
-           let space = try? FileManager.default.attributesOfFileSystem(forPath: torrent.savePath),
+           let space = try? FileManager.default.attributesOfFileSystem(forPath: errorPath),
            let free = (space[.systemFreeSize] as? NSNumber)?.int64Value {
             missingBytes = max(0, torrent.totalBytes - torrent.downloadedBytes - free)
         }
-        let nextText = TorrentErrorText(error: error, savePath: torrent.savePath, missingBytes: missingBytes)
+        let nextText = TorrentErrorText(error: error, savePath: errorPath, missingBytes: missingBytes)
         if errorText[torrent.id] != nextText { errorText[torrent.id] = nextText }
     }
 
@@ -715,6 +792,26 @@ final class TorrentStore {
             torrents[idx] = preservingReturned(torrent)
         } else {
             torrents.append(preservingReturned(torrent))
+        }
+    }
+}
+
+/// De onde veio uma inclusão. A folha e a linha em espera dizem a origem.
+enum AddSource: Equatable, Sendable {
+    case browser
+    case torrentFile
+    case watched
+    case pasted
+    case other
+
+    /// Linha de origem da folha (decisão E de 10/12).
+    var label: String? {
+        switch self {
+        case .browser: return "Link magnet do navegador"
+        case .torrentFile: return "Arquivo .torrent"
+        case .watched: return "Da pasta vigiada"
+        case .pasted: return "Link colado"
+        case .other: return nil
         }
     }
 }

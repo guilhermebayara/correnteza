@@ -204,3 +204,10 @@ Conceito escolhido no projeto de chats: https://claude.ai/artifact/B7ZzRCfuCwTWa
 - Vigiar por evento do sistema (FSEvents), nunca por varredura.
 
 Leitura do coordenador onde o conceito não diz, para o Gui corrigir se quiser: a pasta de incompletos começa ligada, em `~/Downloads/Maré incompletos`; a pasta vigiada começa desligada, porque ligada ela mexeria em arquivos de Downloads sem a pessoa pedir.
+
+## 10/12/2026, Gui: lacunas do conceito da etapa 3
+
+- C. Status durante a mudança de pasta: "Passando para <nome da pasta final>" (ex.: "Passando para Séries").
+- D. Cmd-V ou Adicionar sem torrent: um passo curto, com o campo do link já preenchido pelo Cmd-V, Cancelar e Adicionar. O magnet entra em Chegando buscando informações, e a escolha vem pelo "Escolher arquivos".
+- E. Linha de origem da folha: um texto para cada origem: "Link magnet do navegador", "Arquivo .torrent", "Da pasta vigiada", "Link colado".
+- F. Erro missing_folder: "A pasta “<nome>” não está mais onde estava. Mostre onde ela está agora, ou crie a pasta de novo e tente de novo."

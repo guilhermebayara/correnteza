@@ -30,14 +30,6 @@ struct TorrentListView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(visibleTorrents.filter { $0.status == .error }) { torrent in
-                            if let error = store.errorText[torrent.id] {
-                                TorrentErrorBox(torrent: torrent, error: error)
-                                    .padding(.horizontal, 4)
-                                    .padding(.bottom, 6)
-                            }
-                        }
-
                         ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                             sectionHeader(section)
                                 .padding(.top, index == 0 ? 4 : 16)
@@ -51,11 +43,21 @@ struct TorrentListView: View {
                                     selected: selection.contains(torrent.id),
                                     hasAnySelection: hasAnySelection,
                                     expanded: expanded.contains(torrent.id),
+                                    source: store.sources[torrent.id],
                                     onSelect: { onSelect(torrent.id, $0, ids) },
                                     onExpand: {
                                         if expanded.remove(torrent.id) == nil { expanded.insert(torrent.id) }
-                                    }
+                                    },
+                                    onChoose: { store.choosingTorrentID = torrent.id }
                                 )
+                                // A caixa de erro fica embaixo da linha do torrent (Ambas-Erro).
+                                if torrent.status == .error, let error = store.errorText[torrent.id] {
+                                    TorrentErrorBox(torrent: torrent, error: error)
+                                        .padding(.leading, compact ? 12 : 54)
+                                        .padding(.trailing, 12)
+                                        .padding(.top, 2)
+                                        .padding(.bottom, 8)
+                                }
                                 if expanded.contains(torrent.id), !torrent.files.isEmpty {
                                     TorrentFilesView(torrent: torrent, compact: compact)
                                 }
@@ -212,33 +214,82 @@ private struct TorrentErrorBox: View {
     let error: TorrentErrorText
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text("!")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(WindowColor.sidebar)
-                .frame(width: 18, height: 18)
-                .background(WindowColor.error, in: Circle())
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 7) {
-                Text("\(torrent.name) parou")
-                    .font(.system(size: 14, weight: .medium))
-                Text(error.explanation)
-                    .font(.system(size: 13))
-                    .foregroundStyle(WindowColor.rgb(0xe6cfc9))
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Button("Tentar de novo") { Task { await store.resume(torrent) } }
-                        .buttonStyle(WindowButtonStyle(fill: WindowColor.text, ink: WindowColor.sidebar))
-                    Button("Verificar de novo") { Task { await store.verify(torrent) } }
-                        .buttonStyle(WindowButtonStyle(ink: WindowColor.deleteText, border: WindowColor.deleteEdge))
-                        .disabled(!torrent.hasMetadata)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("\(torrent.name) parou")
+                .font(.system(size: 13, weight: .semibold))
+            Text(error.explanation)
+                .font(.system(size: 12))
+                .lineSpacing(3)
+                .foregroundStyle(WindowColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+            HStack(spacing: 8) {
+                if torrent.error?.canLocate == true {
+                    Button("Localizar pasta…") { locate() }
+                        .buttonStyle(WindowButtonStyle(height: 26, fontSize: 12, weight: .semibold, horizontalPadding: 12,
+                                                       fill: WindowColor.primaryButton, ink: WindowColor.primaryButtonText))
                 }
+                Button("Tentar de novo") { Task { await store.resume(torrent) } }
+                    .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
+                Button("Verificar de novo") { Task { await store.verify(torrent) } }
+                    .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
+                    .disabled(!torrent.hasMetadata)
             }
-            Spacer(minLength: 0)
+            .padding(.top, 12)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 14)
         .padding(.horizontal, 16)
-        .background(WindowColor.rgb(0x2a1c19), in: RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(WindowColor.rgb(0x5a332c)) }
+        .background(WindowColor.rgb(0x1d1614), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(WindowColor.rgb(0x4a2a25)) }
+    }
+
+    /// Localizar pasta (Ambas-Painel): painel do Finder na última pasta conhecida, ou na
+    /// mais próxima que existe; o motor confere o que já baixou e retoma.
+    private func locate() {
+        let request = LocateRequest(torrent: torrent)
+        guard let chosen = FolderDisplay.choose(
+            startingAt: request.startPath,
+            message: request.message,
+            prompt: "Usar esta pasta"
+        ) else { return }
+        let base = request.base(for: chosen)
+        Task { await store.locate(torrent, at: base.path) }
+    }
+}
+
+/// O que o painel de Localizar pasta pergunta e o que vai para o motor.
+struct LocateRequest: Equatable {
+    /// Pasta que sumiu: a base do torrent no motor (`error.path` ou `lastKnownPath`).
+    let missingBase: String
+    /// Pasta do próprio torrent dentro da base, quando ele tem uma.
+    let container: String?
+
+    init(torrent: Torrent) {
+        let errorPath = torrent.error?.path.flatMap { $0.isEmpty ? nil : $0 }
+        let known = torrent.lastKnownPath.flatMap { $0.isEmpty ? nil : $0 }
+        missingBase = errorPath ?? known ?? torrent.filesPath
+        let hasContainer = torrent.files.count > 1 || torrent.files.first.map { $0.path != torrent.name } ?? false
+        container = hasContainer ? torrent.name : nil
+    }
+
+    /// Nome da pasta que a pessoa procura no Finder.
+    var folderName: String {
+        container ?? FolderDisplay.name(missingBase)
+    }
+
+    var message: String {
+        "Onde está a pasta “\(folderName)”?\nEscolha a pasta que tem os arquivos. O Maré confere o que já baixou e continua de onde parou."
+    }
+
+    /// O painel abre onde a pasta do torrent deveria estar, ou na mais próxima que existe.
+    var startPath: String { missingBase }
+
+    /// A pessoa escolhe a pasta do torrent; o motor recebe a base, que é a pasta de cima.
+    func base(for chosen: URL) -> URL {
+        if let container, chosen.lastPathComponent == container {
+            return chosen.deletingLastPathComponent()
+        }
+        return chosen
     }
 }

@@ -38,6 +38,11 @@ enum TorrentErrorCode: String, Codable, Sendable, Hashable {
 struct TorrentError: Codable, Hashable, Sendable {
     let code: TorrentErrorCode
     let message: String
+    /// Pasta a que o erro se refere (destino final ou incompletos).
+    var path: String? = nil
+
+    /// Localizar pasta só existe quando a pasta sumiu (decisão de 10/12).
+    var canLocate: Bool { code == .missingFolder || code == .volumeOffline }
 }
 
 struct SpeedSample: Codable, Hashable, Sendable {
@@ -84,6 +89,9 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     let savePath: String
     let addedAt: String
     var awaitingSelection: Bool? = nil
+    var sequential: Bool? = nil
+    var downloadPath: String? = nil
+    var lastKnownPath: String? = nil
     let hasMetadata: Bool
     let files: [TorrentFile]
 
@@ -125,6 +133,8 @@ struct TorrentsListResponse: Codable, Sendable {
 
 struct EngineSettings: Codable, Sendable {
     let defaultSavePath: String
+    var incompletePath: String? = nil
+    var useIncompletePath: Bool? = nil
     let listenPort: Int?
     let downloadLimit: Int64?
     let uploadLimit: Int64?
@@ -137,6 +147,11 @@ struct AddMagnetRequest: Codable, Sendable {
     let uri: String
     let savePath: String?
     let paused: Bool
+    var awaitSelection: Bool = false
+}
+
+struct LocationRequest: Codable, Sendable {
+    let savePath: String
 }
 
 struct FileSelectionUpdate: Codable, Sendable {
@@ -153,6 +168,12 @@ struct FileSelectionUpdate: Codable, Sendable {
 
 struct UpdateFilesRequest: Codable, Sendable {
     let files: [FileSelectionUpdate]
+    /// Só durante a espera pela escolha: o destino final escolhido na folha.
+    var savePath: String? = nil
+    /// Baixar em ordem: um arquivo por vez, na ordem de `order`.
+    var sequential: Bool? = nil
+    /// Índices na ordem em que a folha mostra os arquivos.
+    var order: [Int]? = nil
 }
 
 /// Resposta do DELETE. O motor não apaga arquivo: com deleteFiles, lista o que
@@ -222,6 +243,17 @@ extension Torrent {
         return max(0, base - sent)
     }
 
+    /// Espera a escolha dos arquivos com a lista já conhecida.
+    var isAwaitingChoice: Bool {
+        awaitingSelection == true && hasMetadata && status != .error
+    }
+
+    /// Pasta onde os arquivos estão agora: Incompletos enquanto baixa lá, senão o destino.
+    var filesPath: String {
+        if let downloadPath, !downloadPath.isEmpty { return downloadPath }
+        return savePath
+    }
+
     var canOpen: Bool {
         files.contains(where: { $0.selected && $0.completedBytes >= $0.length })
     }
@@ -264,6 +296,8 @@ enum SidebarFilter: String, CaseIterable, Identifiable, Sendable {
 
 struct SettingsUpdate: Encodable, Sendable {
     var defaultSavePath: String?
+    var incompletePath: String?
+    var useIncompletePath: Bool?
     var downloadLimit: Int64?
     var uploadLimit: Int64?
     var lightMode: Bool?
@@ -589,13 +623,14 @@ struct TorrentErrorText: Equatable {
                 : nil
             short = "Disco desconectado"
             if let volume {
-                explanation = "A pasta dele fica no disco “\(volume)”, que não está conectado. Conecte o disco e tente de novo."
+                explanation = "O disco “\(volume)” foi desconectado. Conecte o disco de novo, ou mostre onde a pasta está agora."
             } else {
                 explanation = error.message
             }
         case .missingFolder:
             short = "Pasta não encontrada"
-            explanation = "A pasta dele (\(savePath)) não existe mais. Recrie a pasta ou mova os arquivos de volta e tente de novo."
+            let name = (savePath as NSString).lastPathComponent
+            explanation = "A pasta “\(name)” não está mais onde estava. Mostre onde ela está agora, ou crie a pasta de novo e tente de novo."
         case .diskFull:
             if let missingBytes, missingBytes > 0 {
                 short = "Disco cheio · faltam \(Formatters.bytes(missingBytes))"
