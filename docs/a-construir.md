@@ -4,11 +4,11 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. Etapa 4. Antes, desenhar no projeto de chats a etiqueta do Dock e conferir se ela troca o ícone de vidro por uma imagem do app.
+1. Etapa 4, conceito de 10/12 em docs/decisoes.md; brief do app em docs/briefs/app-etapa4.md.
 
 ## Etapa 4: Fora da janela
 
-- Velocidade no ícone do Dock. Antes, desenhar a etiqueta no projeto de chats e conferir se desenhar sobre o ícone troca o vidro Liquid Glass por uma imagem comum do app. https://linear.app/gui-bayara/issue/GUI-315/velocidade-no-icone-do-dock
+- Velocidade no selo do ícone do Dock. https://linear.app/gui-bayara/issue/GUI-315/velocidade-no-icone-do-dock
 - Ícone na barra de menus, com a velocidade ocultável por opção. https://linear.app/gui-bayara/issue/GUI-303/icone-na-barra-de-menus
 - Aviso do macOS quando um download termina. Feito em parte: o aviso existe desde a COR-1 (`NotificationManager`, com a janela fechada pelo stream `lifecycle`); falta clicar no aviso e ver o arquivo. https://linear.app/gui-bayara/issue/GUI-296/aviso-do-macos-quando-um-download-termina
 - Abrir no login. https://linear.app/gui-bayara/issue/GUI-304/abrir-no-login

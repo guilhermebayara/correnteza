@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Maré A · Ajustes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0d0d0c}
+.num{font-variant-numeric:tabular-nums}
+a{color:#86a8f5}a:hover{color:#b5c9f8}
+</style>
+</helmet>
+<div role="dialog" aria-label="Ajustes" style="width:640px;height:860px;box-sizing:border-box;display:flex;flex-direction:column;font-family:Inter,system-ui,sans-serif;color:#ece9e4;background:#141414;border:1px solid #29292b;border-radius:12px;overflow:hidden">
+  <div style="height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 18px;border-bottom:1px solid #232326">
+    <span style="width:12px;height:12px;border-radius:6px;background:#ff5f57"></span><span style="width:12px;height:12px;border-radius:6px;background:#febc2e"></span><span style="width:12px;height:12px;border-radius:6px;background:#3a3a3d"></span>
+    <h1 style="flex:1;margin:0 0 0 -52px;text-align:center;font-size:13px;font-weight:600">Ajustes</h1>
+  </div>
+  <div style="flex:1;padding:4px 28px 24px;font-size:13px">
+    <h2 style="margin:18px 4px 8px;font-size:13px;font-weight:600;color:#a39f9a">Downloads</h2>
+    <div style="border:1px solid #29292b;border-radius:10px;background:#1a1a1c;opacity:.55">
+      <div style="display:flex;align-items:center;gap:16px;padding:12px 14px;border-bottom:1px solid #26262a"><div style="flex:1">Salvar em</div><span style="width:190px;height:28px;box-sizing:border-box;display:flex;align-items:center;padding:0 10px;border:1px solid #2d2d30;border-radius:8px;background:#1e1e20">Downloads</span></div>
+      <div style="display:flex;align-items:center;gap:16px;padding:12px 14px;border-bottom:1px solid #26262a"><div style="flex:1">Baixar antes numa pasta de incompletos</div><span style="width:32px;height:19px;border-radius:10px;background:#4f73c9;position:relative;display:block"><span style="position:absolute;right:2px;top:2px;width:15px;height:15px;border-radius:8px;background:#fff"></span></span></div>
+      <div style="display:flex;align-items:center;gap:16px;padding:12px 14px"><div style="flex:1">Incompletos</div><span style="width:190px;height:28px;box-sizing:border-box;display:flex;align-items:center;padding:0 10px;border:1px solid #2d2d30;border-radius:8px;background:#1e1e20">Maré incompletos</span></div>
+    </div>
+    <h2 style="margin:18px 4px 8px;font-size:13px;font-weight:600;color:#a39f9a">Pasta vigiada</h2>
+    <div style="border:1px solid #29292b;border-radius:10px;background:#1a1a1c;opacity:.55">
+      <div style="display:flex;align-items:center;gap:16px;padding:12px 14px;border-bottom:1px solid #26262a"><div style="flex:1">Adicionar os .torrent que aparecerem numa pasta</div><span style="width:32px;height:19px;border-radius:10px;background:#3a3a3d;position:relative;display:block"><span style="position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:8px;background:#d4d0c9"></span></span></div>
+      <div style="display:flex;align-items:center;gap:16px;padding:12px 14px;border-bottom:1px solid #26262a"><div style="flex:1">Pasta</div><span style="width:190px;height:28px;box-sizing:border-box;display:flex;align-items:center;padding:0 10px;border:1px solid #2d2d30;border-radius:8px;background:#1e1e20">Downloads</span></div>
+      <div style="display:flex;align-items:center;gap:16px;padding:12px 14px"><div style="flex:1">Depois de adicionado, o .torrent</div><span style="width:190px;height:28px;box-sizing:border-box;display:flex;align-items:center;padding:0 10px;border:1px solid #2d2d30;border-radius:8px;background:#1e1e20">Vai para a Lixeira</span></div>
+    </div>
+
+    <h2 style="margin:22px 4px 8px;font-size:13px;font-weight:600;color:#ece9e4">Fora da janela</h2>
+    <div style="border:1px solid #3a3a3e;border-radius:10px;background:#1a1a1c">
+      <div style="display:flex;align-items:flex-start;gap:16px;padding:12px 14px;border-bottom:1px solid #26262a"><div style="flex:1;min-width:0"><div>Abrir o Maré ao entrar no Mac</div><div style="margin-top:4px;font-size:12px;line-height:1.4;color:#8f8b86">Abre sem janela, no Dock e na barra de menus, e volta a semear o que estava semeando.</div></div><span style="flex:none;width:32px;height:19px;border-radius:10px;background:#4f73c9;position:relative;display:block"><span style="position:absolute;right:2px;top:2px;width:15px;height:15px;border-radius:8px;background:#fff"></span></span></div>
+      <div style="display:flex;align-items:flex-start;gap:16px;padding:12px 14px;border-bottom:1px solid #26262a"><div style="flex:1;min-width:0"><div>Velocidade ao lado do ícone na barra de menus</div><div style="margin-top:4px;font-size:12px;line-height:1.4;color:#8f8b86">O ícone fica sempre. A velocidade aparece só quando algo se move.</div></div><span style="flex:none;width:32px;height:19px;border-radius:10px;background:#4f73c9;position:relative;display:block"><span style="position:absolute;right:2px;top:2px;width:15px;height:15px;border-radius:8px;background:#fff"></span></span></div>
+      <div style="display:flex;align-items:flex-start;gap:16px;padding:12px 14px"><div style="flex:1;min-width:0"><div>Manter o Mac acordado enquanto baixa</div><div style="margin-top:4px;font-size:12px;line-height:1.4;color:#8f8b86">Só enquanto algo está chegando. A tela pode apagar. Semear sozinho não segura o Mac acordado.</div></div><span style="flex:none;width:32px;height:19px;border-radius:10px;background:#4f73c9;position:relative;display:block"><span style="position:absolute;right:2px;top:2px;width:15px;height:15px;border-radius:8px;background:#fff"></span></span></div>
+    </div>
+    <p style="margin:10px 4px 0;font-size:12px;line-height:1.5;color:#8f8b86">Quando o Mac está sendo mantido acordado, o painel da barra de menus diz isso numa linha, e só ali.</p>
+    <p style="margin:18px 4px 0;font-size:12px;line-height:1.5;color:#6f6c68">Downloads e Pasta vigiada esmaecidas aqui só para destacar o que é novo. Na tela, ficam iguais à etapa 3.</p>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":640,"height":860}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
