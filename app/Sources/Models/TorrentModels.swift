@@ -2,6 +2,8 @@ import Foundation
 
 enum TorrentStatus: String, Codable, Sendable, Hashable {
     case metadata
+    case awaitingSelection = "awaiting_selection"
+    case moving
     case downloading
     case seeding
     case paused
@@ -10,6 +12,7 @@ enum TorrentStatus: String, Codable, Sendable, Hashable {
 
     var displayLabel: String {
         switch self {
+        case .awaitingSelection, .moving: return CycleStage.arriving.rawValue
         case .metadata: return "Obtendo metadados"
         case .downloading: return "Baixando"
         case .seeding: return "Semeando"
@@ -80,6 +83,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     let totalPeers: Int
     let savePath: String
     let addedAt: String
+    var awaitingSelection: Bool? = nil
     let hasMetadata: Bool
     let files: [TorrentFile]
 

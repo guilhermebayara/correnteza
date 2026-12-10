@@ -144,9 +144,10 @@ func probeReadable(savePath string) *model.TorrentError {
 // torrentFiles é o que basta para saber onde a biblioteca grava um torrent e
 // o que o motor conferiu nele.
 type torrentFiles struct {
-	savePath string
-	info     *metainfo.Info
-	infoHash string
+	protected *pathGuard
+	savePath  string
+	info      *metainfo.Info
+	infoHash  string
 	// pieceDone diz se a peça está concluída no banco de peças do motor. A
 	// biblioteca só marca concluída a peça conferida pelo hash, ou a do
 	// arquivo final que já estava no disco com o tamanho exato ao abrir.
@@ -271,7 +272,10 @@ func (m *Manager) otherTorrentFilesLocked(skip string) ([]torrentFiles, error) {
 			continue
 		}
 		if info := e.t.Info(); info != nil {
-			out = append(out, torrentFiles{savePath: e.savePath, info: info, infoHash: ih})
+			out = append(out, torrentFiles{savePath: e.activePath(), info: info, infoHash: ih})
+			if e.move != nil || e.moving {
+				out = append(out, torrentFiles{savePath: e.savePath, info: info, infoHash: ih})
+			}
 		}
 	}
 	for ih, pt := range m.pendingRemovals {
@@ -286,7 +290,7 @@ func (m *Manager) otherTorrentFilesLocked(skip string) ([]torrentFiles, error) {
 			return nil, err
 		}
 		if info != nil {
-			out = append(out, torrentFiles{savePath: pt.SavePath, info: info, infoHash: ih})
+			out = append(out, torrentFiles{savePath: activePath(pt.DownloadPath, pt.SavePath), info: info, infoHash: ih})
 		}
 	}
 	return out, nil
@@ -472,8 +476,12 @@ func planTrash(target torrentFiles, others []torrentFiles, logger *log.Logger) t
 				keep[filepath.Dir(candidate.path)] = true
 				continue
 			}
+			if target.protected != nil && target.protected.insideProtected(candidate.path) {
+				keep[filepath.Dir(candidate.path)] = true
+				continue
+			}
 			var ours, sizeOK bool
-			if fi.Mode().IsRegular() && !taken.has(candidate.path, fi) {
+			if fi.Mode().IsRegular() && !hasSharedInode(fi) && !taken.has(candidate.path, fi) {
 				switch {
 				case f.length == 0:
 					ours = !candidate.partial && fi.Size() == 0
@@ -501,7 +509,7 @@ func planTrash(target torrentFiles, others []torrentFiles, logger *log.Logger) t
 	}
 
 	for d := range dirs {
-		if keepsAbove(base, d, keep) {
+		if keepsAbove(base, d, keep) || target.protected != nil && target.protected.insideProtected(d) {
 			continue
 		}
 		// Pasta que é link, ou que fica abaixo de um link, aponta para fora

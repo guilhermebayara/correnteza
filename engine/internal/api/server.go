@@ -46,6 +46,7 @@ func NewHandler(mgr *manager.Manager, token string, logger *log.Logger) http.Han
 	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/resume", s.handleResume)
 	mux.HandleFunc("POST /api/v1/torrents/{infoHash}/verify", s.handleVerify)
 	mux.HandleFunc("PUT /api/v1/torrents/{infoHash}/files", s.handleUpdateFiles)
+	mux.HandleFunc("PUT /api/v1/torrents/{infoHash}/location", s.handleLocation)
 	mux.HandleFunc("DELETE /api/v1/torrents/{infoHash}", s.handleDeleteTorrent)
 	mux.HandleFunc("GET /api/v1/events", s.handleEvents)
 
@@ -143,7 +144,7 @@ func (s *Server) handleAddMagnet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	t, err := s.mgr.AddMagnet(req.URI, req.SavePath, req.Paused)
+	t, err := s.mgr.AddMagnet(req.URI, req.SavePath, req.Paused, req.AwaitSelection)
 	if err != nil {
 		writeManagerError(w, err)
 		return
@@ -178,7 +179,12 @@ func (s *Server) handleAddFile(w http.ResponseWriter, r *http.Request) {
 	savePath := r.FormValue("savePath")
 	paused := strings.EqualFold(strings.TrimSpace(r.FormValue("paused")), "true")
 
-	t, err := s.mgr.AddTorrentBytes(data, savePath, paused)
+	await := r.FormValue("awaitSelection")
+	if await != "" && await != "true" && await != "false" {
+		writeError(w, http.StatusBadRequest, "bad_request", "awaitSelection precisa ser true ou false")
+		return
+	}
+	t, err := s.mgr.AddTorrentBytes(data, savePath, paused, await == "true")
 	if err != nil {
 		writeManagerError(w, err)
 		return
@@ -308,6 +314,8 @@ func decodeJSON(r *http.Request, dst any) error {
 
 func writeManagerError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, manager.ErrConflict):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, manager.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, manager.ErrFilesUnreachable):
@@ -332,4 +340,20 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) handleLocation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SavePath string `json:"savePath"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	t, err := s.mgr.Location(r.PathValue("infoHash"), req.SavePath)
+	if err != nil {
+		writeManagerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
 }

@@ -55,7 +55,8 @@ func TestShortTransferFlushesWithoutClose(t *testing.T) {
 	}
 	raw = buf.Bytes()
 	mgr, err := manager.NewWithOptions(dataDir, manager.Options{
-		DefaultSavePath: saveDir, TickerInterval: 20 * time.Millisecond,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir, TickerInterval: 20 * time.Millisecond,
 		CounterFlushInterval: 3 * time.Second,
 	}, log.New(io.Discard, "", 0))
 	if err != nil {
@@ -171,7 +172,8 @@ func newReadErrorTorrent(t *testing.T) (*manager.Manager, model.Torrent, *errInj
 	}
 	var inject *errInjectStorage
 	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{
-		DefaultSavePath: saveDir,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   saveDir,
 		WrapStorage: func(base storage.ClientImplCloser) storage.ClientImplCloser {
 			inject = &errInjectStorage{ClientImplCloser: base}
 			return inject

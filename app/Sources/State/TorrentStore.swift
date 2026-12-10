@@ -163,7 +163,10 @@ final class TorrentStore {
     }
 
     private var hasDownloadingTorrent: Bool {
-        torrents.contains { !$0.isCompleted && ($0.status == .downloading || $0.status == .metadata) }
+        torrents.contains {
+            $0.awaitingSelection != true && !$0.isCompleted
+                && ($0.status == .downloading || $0.status == .metadata || $0.status == .moving)
+        }
     }
 
     func connect(baseURL: URL, token: String) {

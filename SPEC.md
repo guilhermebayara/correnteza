@@ -92,6 +92,7 @@ Common error codes:
 - `unauthorized` (`401`)
 - `bad_request` (`400`)
 - `not_found` (`404`)
+- `conflict` (`409`), quando a ação depende de outro estado do torrent.
 - `method_not_allowed` (`405`)
 - `internal_error` (`500`)
 
@@ -122,6 +123,9 @@ Common error codes:
   "activePeers": 18,
   "totalPeers": 64,
   "savePath": "/Users/alice/Downloads",
+  "downloadPath": "",
+  "lastKnownPath": "/Users/alice/Downloads",
+  "awaitingSelection": false,
   "addedAt": "2026-12-04T22:30:00Z",
   "hasMetadata": true,
   "files": [
@@ -141,15 +145,20 @@ Common error codes:
 Field definitions:
 - `infoHash` (`string`): Lowercase 40-character hex SHA-1 infohash.
 - `name` (`string`): Torrent display name (from metadata, magnet `dn`, or fallback infohash).
-- `status` (`string`): One of `"metadata" | "downloading" | "seeding" | "paused" | "verifying" | "error"`.
+- `status` (`string`): One of `"metadata" | "awaiting_selection" | "moving" | "downloading" | "seeding" | "paused" | "verifying" | "error"`.
+  - `"awaiting_selection"` indica que os metadados chegaram e o motor aguarda a primeira seleção. Durante a busca, o estado é `"metadata"` e `awaitingSelection` já vale `true`. A espera tem precedência sobre a pausa.
+  - `"moving"` indica a transferência dos arquivos conferidos ao destino final. O envio a peers fica suspenso durante a mudança.
   - `"verifying"`: Engine is re-hashing pieces (`progress` reflects verification progress `0.0` to `1.0`).
   - `"error"`: Actionable storage or runtime error (`error` is non-null; download and upload are halted until resolved).
   - `"paused"`: Torrent is paused by user.
-  - `"metadata"`: Magnet added and not paused, waiting for torrent info/metadata.
+  - `"metadata"`: O magnet aguarda metadados. Com `awaitSelection`, a busca antecede a escolha mesmo quando o item foi incluído pausado.
   - `"seeding"`: Metadata present, not paused, and all selected files are completed (`isCompleted == true`).
   - `"downloading"`: Metadata present, not paused, and selected files are still downloading.
 - `error` (`TorrentError | null`): `null` when healthy, or `{ "code": "missing_folder" | "volume_offline" | "disk_full" | "other", "message": "<pt-BR>" }`.
-- `isCompleted` (`bool`): `true` when `hasMetadata == true` and all selected bytes (`totalBytes > 0`) are downloaded (`downloadedBytes >= totalBytes`).
+- `isCompleted` (`bool`) indica que há seleção concluída no destino final. Durante a espera ou a mudança vale `false`.
+- `awaitingSelection` (`bool`) aparece em todas as respostas, inclusive nos snapshots SSE.
+- `downloadPath` (`string`) identifica a subpasta exclusiva em Incompletos. A string vazia indica que o armazenamento usa `savePath`, o destino final.
+- `lastKnownPath` (`string`) é a pasta atual dos arquivos para o Finder. Vale `downloadPath` enquanto houver uma mudança pendente ou um download em Incompletos. Nos demais casos, vale `savePath`.
 - `progress` (`float64`): `0.0` to `1.0`, computed as `downloadedBytes / totalBytes` over **selected** files (`0.0` if `totalBytes == 0`), or piece verification progress while `status == "verifying"`.
 - `totalBytes` (`int64`): Sum of `length` for all files where `selected == true`.
 - `downloadedBytes` (`int64`): Sum of `completedBytes` for all files where `selected == true`.
@@ -239,6 +248,8 @@ Returns current engine settings.
 ```json
 {
   "defaultSavePath": "/Users/alice/Downloads",
+  "useIncompletePath": true,
+  "incompletePath": "/Users/alice/Downloads/Maré incompletos",
   "listenPort": 54321,
   "downloadLimit": 0,
   "uploadLimit": 0,
@@ -258,6 +269,8 @@ A resposta já contém os valores arredondados. O motor muda os limites sem rein
 ```json
 {
   "defaultSavePath": "/Users/alice/Downloads/Torrents",
+  "incompletePath": "/Users/alice/Downloads/Parciais",
+  "useIncompletePath": true,
   "downloadLimit": 5000000,
   "uploadLimit": 0,
   "lightMode": true,
@@ -268,6 +281,8 @@ A resposta já contém os valores arredondados. O motor muda os limites sem rein
 - **Response `200 OK`**: `<Settings>`
 - **Erros**. O PATCH devolve `400 bad_request` se algum limite for negativo ou exceder 1.000.000.000 B/s, ou se `defaultSavePath` estiver vazio ou não puder ser resolvido ou criado como pasta. Nenhuma configuração muda quando o PATCH é rejeitado.
 - **`defaultSavePath`**. Uma pasta existente é aceita; uma pasta ausente só é criada quando a pasta acima dela existe (o motor cria só a última parte). Um caminho sob um volume desconectado em `/Volumes` é recusado sem criar nada. O motor reconhece as pastas pela identidade no disco (dispositivo e inode), e não pelo texto: um link, outra grafia de maiúsculas e o firmlink do APFS (`/System/Volumes/Data/Volumes`) contam como `/Volumes`, e o mesmo vale para a pasta de dados. Uma pasta que sobrou em `/Volumes/<nome>` sem disco montado conta como volume desconectado. A pasta de dados do motor e o pacote `.app` do Maré, e qualquer pasta dentro deles, são recusados. Um caminho com uma parte longa demais ou inválida para o sistema de arquivos é recusado com `400`.
+
+A opção `useIncompletePath` começa ligada. A raiz `incompletePath` começa em `~/Downloads/Maré incompletos`. Com `--default-save-path` explícito, a raiz começa em `<pasta inicial>/Maré incompletos`, inclusive no Debug isolado. O PATCH aceita esses dois campos independentemente. A validação de `incompletePath` segue as mesmas regras de `defaultSavePath`, inclusive identidade no disco, pastas protegidas e criação apenas do último componente. Uma mudança vale para inclusões futuras. Cada torrent conserva seus próprios caminhos.
 
 ### `GET /api/v1/torrents`
 
@@ -296,12 +311,14 @@ Adds a torrent from a `magnet:` URI. If the torrent already exists, returns `200
 {
   "uri": "magnet:?xt=urn:btih:...",
   "savePath": "/optional/custom/folder",
-  "paused": false
+  "paused": false,
+  "awaitSelection": true
 }
 ```
   - `uri` (`string`, required): Must be a valid `magnet:` URI.
   - `savePath` (`string`, optional): Defaults to `settings.defaultSavePath`.
   - `paused` (`bool`, optional): Defaults to `false`.
+  - `awaitSelection` (booleano opcional, padrão `false`) adia a abertura do armazenamento de dados até a escolha. Os metadados continuam sendo obtidos e guardados no cache privado do motor.
 - **Response `201 Created`**: `<Torrent>`
 - **Errors**: `400 bad_request` if `uri` is missing or invalid, including a magnet without a usable info hash: no `xt`, an all-zero `btmh`, or a `btih` equal to the first 20 bytes of the `btmh` (an absent hash counts as zero, so an all-zero `btih` without `btmh`, or a `btmh` whose first 20 bytes are zero without `btih`, is refused), or if `savePath` is inside the engine data folder or the app bundle.
 
@@ -310,6 +327,7 @@ Adds a torrent from a `magnet:` URI. If the torrent already exists, returns `200
 Adds a torrent from an uploaded `.torrent` file via `multipart/form-data`.
 
 - **Form Fields**:
+  - `awaitSelection` (texto opcional `"true"` ou `"false"`, padrão `"false"`) tem a mesma regra do magnet. Com `"true"`, a resposta de inclusão já contém a lista desmarcada. O motor pode reservar uma pasta vazia, e só cria arquivos de conteúdo depois da escolha.
   - `file` (required): Binary `.torrent` file (max 16 MiB).
   - `savePath` (optional string): Defaults to `settings.defaultSavePath`.
   - `paused` (optional string `"true"` / `"false"`): Defaults to `"false"`.
@@ -359,12 +377,28 @@ Updates file selection and/or priority inside a torrent (`selected` and `priorit
   - `404 not_found` if `infoHash` is unknown.
   - `400 bad_request` if metadata is not yet available, any file `index` is missing, `null` or out of bounds, or `priority` is invalid. Nothing changes when the request is rejected.
 
+Com `awaitingSelection: true`, uma lista vazia, mudanças apenas de prioridade ou uma seleção inteiramente desmarcada mantêm a espera. O primeiro PUT que deixa um arquivo selecionado grava a escolha antes de abrir o armazenamento. Um torrent pausado aguarda `resume` para transferir. Desmarcar tudo depois da primeira escolha conserva as regras de seleção existentes.
+
+#### Mudança ao concluir
+
+Com Incompletos ligado, cada inclusão recebe sua própria subpasta em `incompletePath`, inclusive quando dois torrents têm arquivos homônimos. Com a opção desligada os dados vão direto ao destino final. Quando passam pelo hash todas as peças que cobrem a seleção, o motor bloqueia a transferência e fecha o armazenamento dos incompletos. Os arquivos conferidos seguem para `savePath`, inclusive o parcial que contém o outro lado de uma peça compartilhada. O motor aplica as conferências de caminhos e de propriedade dos arquivos à mudança.
+
+No mesmo volume o motor usa rename sem substituição. Entre volumes, grava em temporários no destino e confere o tamanho antes da publicação. Todas as cópias precisam terminar antes da remoção de qualquer origem. O nome final recebe apenas arquivos completos da mudança. Um conflito com arquivo existente mantém o conteúdo do destino e identifica o arquivo na mensagem do erro `other`. Falta de espaço ou cota resulta em `disk_full`. Volume ausente resulta em `volume_offline` e pasta ausente em `missing_folder`. As demais falhas usam `other`. O campo `error.message` traz a explicação em português. `resume` permite repetir a operação depois de corrigir a causa.
+
+Ao concluir, o motor limpa `downloadPath` e reabre o armazenamento no destino. As seleções posteriores baixam diretamente nessa pasta. Durante `moving`, as ações de pausa, retomada, verificação, seleção, localização e remoção respondem com `409 conflict`. Com um diário de mudança ainda pendente, a seleção e a verificação também respondem com `409 conflict`. Durante a espera pela escolha, `verify` responde com `409 conflict`.
+
+### `PUT /api/v1/torrents/{infoHash}/location`
+
+Recebe `{"savePath": "/caminho/escolhido/no/Finder"}`. A pasta escolhida é a base da árvore do torrent. Em `missing_folder` ou `volume_offline`, o motor valida essa base pelas regras de `savePath`, inclusive os caminhos dos metadados conhecidos. Atualiza `downloadPath` quando o torrent usa Incompletos ou `savePath` quando usa o destino final. Grava o caminho, reabre o armazenamento e verifica as peças antes de retomar. A escolha de arquivos continua necessária se o torrent estava em espera. Com uma mudança já registrada, o motor confere os arquivos do diário para retomá-la.
+
+A resposta `200 OK` contém o torrent atualizado, normalmente em `verifying` e com `lastKnownPath` apontando para a pasta escolhida. Pasta inválida retorna `400 bad_request`. Fora dos dois erros de pasta, retorna `409 conflict`. Hash ausente na fila retorna `404 not_found`.
+
 ### `DELETE /api/v1/torrents/{infoHash}?deleteFiles=false`
 
-Removes a torrent from the engine and persistent queue.
+Remove o torrent da fila persistida. Na descrição desta rota, a pasta base dos arquivos é `lastKnownPath`, inclusive para os itens em Incompletos.
 
 - **Query Parameters**:
-  - `deleteFiles` (`bool`, optional, default `false`): When `true`, the engine lists the torrent's own files for the app to move to the macOS Trash (decision of 09/12). The engine never deletes a file itself; the app calls `FileManager.trashItem` on each listed path, so anything sent there can be recovered. The engine walks the torrent's file list with the same path rule as the storage (name as first part when present, infohash for a single file without a usable name) and considers, for each file, the final file and its `.part`. If the file list is one the storage refuses (two files on the same path, a file on another file's `.part` path or on a folder another file needs, a path that leaves `savePath`), nothing is listed. If the torrent's storage did not open since the engine started (refused at opening, by the path rules or, with the local API checks, by a protected folder or a disconnected volume), nothing is listed. With the storage open, the source is the piece-completion record of this torrent: a final file enters only when it is a regular file with the exact length and every piece it spans is complete; a `.part` only when it is a regular file no larger than the file and at least one piece it spans is complete; a zero-length file only when it is empty. No path used by another torrent in the queue enters, including one whose removal is still pending (by name ignoring case and Unicode normalization, and by device and inode, also through a link in the other torrent's file), and nothing below a symbolic link inside `savePath` enters, file or folder. If the metadata of a pending removal (this one or another in the queue) cannot be read or belongs to another infohash, nothing is listed and `filesError` says so. `savePath` itself never enters.
+  - `deleteFiles` (`bool`, optional, default `false`): When `true`, the engine lists the torrent's own files for the app to move to the macOS Trash (decision of 09/12). This route leaves the files on disk; the app calls `FileManager.trashItem` on each listed path, so anything sent there can be recovered. The engine walks the torrent's file list with the same path rule as the storage (name as first part when present, infohash for a single file without a usable name) and considers, for each file, the final file and its `.part`. If the file list is one the storage refuses (two files on the same path, a file on another file's `.part` path or on a folder another file needs, a path that leaves `lastKnownPath`), nothing is listed. If the torrent's storage did not open since the engine started (refused at opening, by the path rules or, with the local API checks, by a protected folder or a disconnected volume), nothing is listed. With the storage open, the source is the piece-completion record of this torrent: a final file enters only when it is a regular file with the exact length and every piece it spans is complete; a `.part` only when it is a regular file no larger than the file and at least one piece it spans is complete; a zero-length file only when it is empty. No path used by another torrent in the queue enters, including one whose removal is still pending (by name ignoring case and Unicode normalization, and by device and inode, also through a link in the other torrent's file), and nothing below a symbolic link inside `lastKnownPath` enters, file or folder. If the metadata of a pending removal (this one or another in the queue) cannot be read or belongs to another infohash, nothing is listed and `filesError` says so. `lastKnownPath` itself never enters.
 - **Response `200 OK`**:
 ```json
 {
@@ -393,6 +427,8 @@ Server-Sent Events stream with demand-driven emission:
     - `"full"`: Used while the app window is open. Sends an initial `snapshot` immediately on connect, emits `snapshot` whenever queue state changes, forwards periodic 1-second `snapshot` ticks from the engine sampler when active, and emits `event: returned` when a torrent reaches `ratio >= 1.0`.
     - `"lifecycle"`: Used when the window is closed and at least one torrent is downloading. Sends zero periodic snapshots; emits `event: completed` when a torrent transitions to `isCompleted == true` and `event: returned` when a torrent reaches `ratio >= 1.0`.
   - Invalid `mode` values return `400 bad_request`.
+
+Para decidir se mantém `lifecycle`, o app desconsidera os torrents com `awaitingSelection: true`, mesmo em `metadata`. A espera com metadados e a mudança de pasta dispensam amostragem de velocidade e observação de peças. O evento de conclusão de um torrent em Incompletos aguarda a publicação no destino final.
 
 Se a entrega ao cliente atrasar, snapshots periódicos e discretos consecutivos na fila dão lugar ao mais recente. O snapshot inicial é preservado. As transições são entregues na ordem em que entraram na fila.
 
@@ -446,6 +482,8 @@ Na abertura, o motor eleva limites salvos entre 1 e 63.999 B/s para 64.000 B/s e
 ```json
 {
   "defaultSavePath": "/Users/alice/Downloads",
+  "useIncompletePath": true,
+  "incompletePath": "/Users/alice/Downloads/Maré incompletos",
   "listenPort": 54321,
   "lightDownloadLimit": 1000000,
   "lightUploadLimit": 200000,
@@ -456,6 +494,8 @@ Na abertura, o motor eleva limites salvos entre 1 e 63.999 B/s para 64.000 B/s e
       "magnetUri": "magnet:?xt=urn:btih:...",
       "hasTorrentFile": true,
       "savePath": "/Users/alice/Downloads",
+      "downloadPath": "",
+      "awaitingSelection": false,
       "paused": false,
       "addedAt": "2026-12-04T22:30:00Z",
       "selectedFiles": {
@@ -479,3 +519,7 @@ Campos omitidos quando não têm valor:
 - Em cada torrent, `magnetUri` aparece quando há um link. `selectedFiles` e `filePriorities` aparecem quando os mapas têm entradas. `receivedBytes` e `sentBytes` aparecem quando diferentes de zero. `returned` aparece quando verdadeiro, e `returnedAt` quando existe um instante registrado. Um estado antigo pode ter `returned` sem `returnedAt`.
 
 Quando `hasTorrentFile` é verdadeiro, o cache em `<data-dir>/torrents/<infoHash>.torrent` guarda os metadados do arquivo importado ou do magnet resolvido. O motor restaura esses torrents sem esperar uma nova busca de metadados.
+
+A raiz conserva `incompletePath` e `useIncompletePath`, inclusive quando a opção vale `false`. A ausência desses campos em um estado antigo ativa os padrões para novas inclusões. Cada item antigo continua baixando diretamente em seu `savePath`. A ausência de `awaitingSelection` equivale a `false` e a ausência de `downloadPath` equivale a `""`. O motor calcula `lastKnownPath` na resposta.
+
+Durante a mudança o item guarda `move.files`. Cada entrada registra `index`, o indicador opcional `part`, o tamanho `size` e `source: {"device": N, "inode": N}`. Uma cópia entre volumes registra também `tempName` e a identidade `copy` no mesmo formato. Os caminhos dos arquivos vêm dos metadados. O diário entra na gravação atômica antes da publicação e sai junto com a limpeza de `downloadPath`. Ao reabrir, o motor reconhece os arquivos publicados pela identidade registrada e refaz cópias interrompidas a partir da origem. A identidade opcional `privateDirectory` registra o dispositivo e o inode da subpasta criada pelo motor. Uma identidade zerada reserva o caminho até o volume voltar. A limpeza tenta remover apenas pastas vazias sob a raiz própria. O indicador opcional `verifyLocation` mantém a conferência da pasta localizada pendente até o fim da verificação.

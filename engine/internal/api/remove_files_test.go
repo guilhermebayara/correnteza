@@ -29,7 +29,7 @@ func TestDeleteWithFilesOfflineReturns409AndKeepsState(t *testing.T) {
 	if err := os.MkdirAll(volSave, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	mgr, err := manager.NewWithOptions(dataDir, manager.Options{DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, logger)
+	mgr, err := manager.NewWithOptions(dataDir, manager.Options{UseIncompletePath: new(false), DefaultSavePath: t.TempDir(), VolumesRoot: volRoot}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,17 +78,40 @@ func TestDeleteWithFilesInaccessibleLinkTargetKeepsTorrent(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("como root a permissão não bloqueia a consulta")
 	}
-	for _, name := range []string{"a.bin", "a.bin.part"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, file    string
+		useIncomplete bool
+	}{
+		{"direto/a.bin", "a.bin", false},
+		{"direto/a.bin.part", "a.bin.part", false},
+		{"incompletos/a.bin", "a.bin", true},
+		{"incompletos/a.bin.part", "a.bin.part", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			mgr, ts := newTestServer(t, t.TempDir())
 			defer mgr.Close()
 			defer ts.Close()
+			if _, err := mgr.UpdateSettings(model.PatchSettingsRequest{UseIncompletePath: &tc.useIncomplete}); err != nil {
+				t.Fatal(err)
+			}
 			save := t.TempDir()
 			added, err := mgr.AddTorrentBytes(buildSyntheticTorrent(t, "Album", []string{"a.bin"}), save, true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			folder := filepath.Join(save, "Album")
+			wantPath := save
+			if tc.useIncomplete {
+				if added.DownloadPath == "" || added.DownloadPath == save {
+					t.Fatalf("esperava uma pasta de incompletos própria, veio %q", added.DownloadPath)
+				}
+				wantPath = added.DownloadPath
+			} else if added.DownloadPath != "" {
+				t.Fatalf("download direto com downloadPath %q", added.DownloadPath)
+			}
+			if added.LastKnownPath != wantPath {
+				t.Fatalf("lastKnownPath = %q, esperado %q", added.LastKnownPath, wantPath)
+			}
+			folder := filepath.Join(added.LastKnownPath, "Album")
 			if err := os.MkdirAll(folder, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -97,7 +120,7 @@ func TestDeleteWithFilesInaccessibleLinkTargetKeepsTorrent(t *testing.T) {
 			if err := os.WriteFile(target, []byte("dados"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(target, filepath.Join(folder, name)); err != nil {
+			if err := os.Symlink(target, filepath.Join(folder, tc.file)); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Chmod(targetDir, 0); err != nil {

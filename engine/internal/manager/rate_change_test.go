@@ -186,8 +186,9 @@ func TestLightModeTogglesDuringBidirectionalTransfer(t *testing.T) {
 func newRateTestManager(t *testing.T, wrapStorage func(storage.ClientImplCloser) storage.ClientImplCloser) *manager.Manager {
 	t.Helper()
 	mgr, err := manager.NewWithOptions(t.TempDir(), manager.Options{
-		DefaultSavePath: t.TempDir(),
-		WrapStorage:     wrapStorage,
+		UseIncompletePath: new(false),
+		DefaultSavePath:   t.TempDir(),
+		WrapStorage:       wrapStorage,
 	}, log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
