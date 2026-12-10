@@ -9,18 +9,21 @@ This document defines the exact CLI contract, startup protocol, REST endpoints, 
 ### Binary & Flags
 
 ```
-mare-engine --port <int> --token <string> --data-dir <string> --default-save-path <string> --listen-port <int> --persist-listen-port --exit-on-stdin-eof
+mare-engine --port <int> --data-dir <string> --default-save-path <string> --listen-port <int> --persist-listen-port --exit-on-stdin-eof
 ```
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--port` | `int` | `8080` | TCP port to listen on `127.0.0.1`. When `0`, binds to an ephemeral OS-assigned port (`127.0.0.1:0`). |
-| `--token` | `string` | *(required)* | Shared secret for API authentication. Process exits with non-zero status if empty. |
 | `--data-dir` | `string` | `./data` | Directory for engine state (`state.json`), piece completion DB (`piece-completion.db`), and cached `.torrent` files (`torrents/<infoHash>.torrent`). |
 | `--default-save-path` | `string` | `""` | Optional initial default download folder used when `state.json` does not define one (defaults to `~/Downloads` when empty). |
 | `--listen-port` | `int` | `0` | BitTorrent peer listen port (`0` selects an ephemeral OS-assigned port). |
 | `--persist-listen-port` | `bool` | `false` | When `true` and `--listen-port` is `0`, chooses a free port in `49152-65535` on first launch, saves it in `state.json`, and reuses it across restarts (choosing and saving a new free port if occupied). |
-| `--exit-on-stdin-eof` | `bool` | `false` | When `true`, triggers clean shutdown if `stdin` closes (EOF), preventing orphan processes if the parent app crashes. |
+| `--exit-on-stdin-eof` | `bool` | `false` | Após a leitura do token, o motor consome o restante do `stdin` até EOF e encerra de forma limpa. Isso evita que o motor continue em execução se o app cair. |
+
+### Entrada pelo `stdin`
+
+Antes de abrir o servidor HTTP, o motor lê o token como a primeira linha do `stdin`. A linha contém de 1 a 256 bytes de token seguidos de `\n`. Se a linha estiver vazia, exceder o limite ou o `stdin` fechar antes do `\n`, o motor sai com código diferente de zero e emite um diagnóstico em `stderr` sem revelar o token. Com `--exit-on-stdin-eof`, o app mantém o pipe aberto após enviar a linha.
 
 ### Network Binding
 
@@ -37,7 +40,7 @@ mare-engine --port <int> --token <string> --data-dir <string> --default-save-pat
 
 ### Graceful Shutdown
 
-On `SIGINT` or `SIGTERM`:
+Ao receber `SIGINT`, `SIGTERM` ou EOF após a linha do token com `--exit-on-stdin-eof`:
 1. Persist current state atomically to `<data-dir>/state.json`.
 2. Close active SSE subscriber channels and stop the 1-second snapshot ticker.
 3. Gracefully shut down the HTTP server (bounded timeout).
@@ -49,6 +52,8 @@ On `SIGINT` or `SIGTERM`:
 ## 2. Authentication & Error Responses
 
 ### Authentication
+
+O app gera o token de sessão e o envia pelo `stdin` ao iniciar o motor. O token fica fora dos argumentos e do ambiente do processo.
 
 Every endpoint under `/api/v1/*` requires the HTTP header:
 

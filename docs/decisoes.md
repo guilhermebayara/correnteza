@@ -177,3 +177,7 @@ Depois de quatro leituras do Codex seguidas achando um caso novo de apagar dado 
 - Os nomes dos botões ("Tirar da lista" e "Apagar com os arquivos") não mudaram.
 - Com a Lixeira, as corridas entre conferir e mover e os casos de autoria de arquivo homônimo descem para espera (docs/a-construir.md).
 
+## 10/12/2026, coordenação: token do motor pelo `stdin`
+
+Foi resolvido o risco registrado em 04/12 de expor o token da API local na listagem de processos. O app envia o token pela primeira linha do `stdin` do motor e mantém o pipe aberto. O motor continua encerrando de forma limpa ao detectar EOF quando o app cai.
+

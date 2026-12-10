@@ -167,7 +167,6 @@ final class EngineManager {
         var arguments = [
             "--port", "0",
             "--exit-on-stdin-eof",
-            "--token", token,
             "--data-dir", dataDir.path,
         ]
         if isDebugProvider() {
@@ -240,11 +239,22 @@ final class EngineManager {
         }
 
         do {
+            let input = inPipe.fileHandleForWriting
+            // Uma queda logo após o launch deve seguir pelo reinício, mesmo se a escrita receber EPIPE.
+            guard fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
             try proc.run()
             self.process = proc
             self.stdinPipe = inPipe
             self.stdoutPipe = outPipe
             self.stderrPipe = errPipe
+            do {
+                try input.write(contentsOf: Data("\(token)\n".utf8))
+            } catch {
+                // Libera o motor para sair caso ainda esteja esperando pela primeira linha.
+                try? input.close()
+            }
         } catch {
             self.state = .failed("Falha ao iniciar motor: \(error.localizedDescription)")
         }

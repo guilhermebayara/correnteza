@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,15 +55,13 @@ func TestSuccessfulDeleteSurvivesAbruptExit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bin := filepath.Join(t.TempDir(), "mare-engine")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	bin := buildTestEngine(t)
 	dataDir, saveDir := t.TempDir(), t.TempDir()
 	const token = "cor8-ephemeral-fixture"
 	start := func() (*exec.Cmd, string) {
-		cmd := exec.Command(bin, "--port", "0", "--listen-port", "0", "--token", token,
+		cmd := exec.Command(bin, "--port", "0", "--listen-port", "0",
 			"--data-dir", dataDir, "--default-save-path", saveDir)
+		cmd.Stdin = strings.NewReader(token + "\n")
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			t.Fatal(err)
