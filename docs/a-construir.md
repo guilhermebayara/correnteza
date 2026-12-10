@@ -4,7 +4,7 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. Etapa 3, conceito de 10/12 em docs/decisoes.md. Primeiro o motor (brief docs/briefs/codex-motor-etapa3.md), depois o app (docs/briefs/app-etapa3.md).
+1. Etapa 3, conceito de 10/12 em docs/decisoes.md. O motor entrou no PR 24; falta o app (docs/briefs/app-etapa3.md).
 
 ## Etapa 3: Adicionar
 
@@ -39,6 +39,8 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Pendências técnicas
 
+- Depois da mudança de incompletos, um `.part` de arquivo não escolhido e sem nenhuma peça completa fica na subpasta de incompletos, que não sai. Só ocupa disco (revisão do PR 24, 10/12).
+- A cópia entre volumes ao mover para o destino confere só o tamanho antes de publicar. A próxima verificação pega um erro de cópia (revisão do PR 24, 10/12).
 - Sem nenhum arquivo selecionado, a linha de Chegando diz "0% de 0 B". Falta o texto do conceito para esse caso; sem dado errado (revisão COR-18).
 - Marca visual no ícone do Debug. O PR 5 traz o `Mare.icon`, o mesmo nos dois apps; falta uma variante discreta para o Debug no Dock e no Seletor de Aplicativos.
 - Com a janela fechada, o stream SSE `lifecycle` fica aberto após a resposta da última pausa, ou com um torrent com metadados e zero bytes selecionados que o motor informa como `downloading`. Reavaliar o trabalho pendente ao aplicar a resposta e se seleção vazia merece outro status. Hoje o custo é um socket parado, sem envios periódicos (COR-13 e COR-14).
