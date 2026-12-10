@@ -519,13 +519,7 @@ func (s *managedStorage) OpenTorrent(ctx context.Context, info *metainfo.Info, i
 			}
 			return s.inner.OpenTorrent(ctx, info, infoHash)
 		},
-		infoHash: s.infoHash,
-		recheck: func() error {
-			if s.precheck == nil {
-				return nil
-			}
-			return s.precheck(info, infoHash)
-		},
+		infoHash:     s.infoHash,
 		onIOErr:      s.onIOErr,
 		onActivity:   s.onActivity,
 		pieceChanges: &s.pieceChanges,
@@ -568,9 +562,13 @@ func (s *managedStorage) ensureOpen() error {
 		opened := mt.opened
 		mt.mu.Unlock()
 		// Já aberto: o destino pode ter mudado durante a pausa (pasta trocada
-		// por link, disco que saiu), então a conferência vale de novo.
-		if opened && mt.recheck != nil {
-			if err := mt.recheck(); err != nil {
+		// por link, arquivo movido, disco que saiu). Conferir só os nomes não
+		// basta, porque o storage aberto guarda arquivos e mapeamentos do
+		// inode antigo; então abre de novo, com a conferência, e fecha o
+		// anterior. Toda gravação depois de retomar passa pelo que acabou de
+		// ser conferido.
+		if opened {
+			if err := mt.reopen(); err != nil {
 				return err
 			}
 			continue
@@ -583,9 +581,6 @@ func (s *managedStorage) ensureOpen() error {
 }
 
 type managedTorrent struct {
-	// recheck repete a conferência da abertura (volume e pastas protegidas)
-	// para um storage já aberto, antes de voltar a gravar depois de uma pausa.
-	recheck      func() error
 	pieceChanges *atomic.Pointer[pieceChanges]
 	mu           sync.Mutex
 	openFn       func() (storage.TorrentImpl, error)
@@ -611,6 +606,28 @@ func (mt *managedTorrent) tryOpen() error {
 	mt.inner = ti
 	mt.opened = true
 	mt.lastOpenErr = nil
+	return nil
+}
+
+// reopen troca o storage aberto por um novo, aberto com a conferência, e
+// fecha o anterior com os arquivos e mapeamentos dele. Se a conferência
+// recusar, o anterior fica (o torrent segue sem gravar, com o erro).
+func (mt *managedTorrent) reopen() error {
+	mt.mu.Lock()
+	ti, err := mt.openFn()
+	if err != nil {
+		mt.lastOpenErr = err
+		mt.mu.Unlock()
+		return err
+	}
+	old := mt.inner
+	mt.inner = ti
+	mt.opened = true
+	mt.lastOpenErr = nil
+	mt.mu.Unlock()
+	if old.Close != nil {
+		return old.Close()
+	}
 	return nil
 }
 
@@ -2765,18 +2782,18 @@ func prepareTorrentSavePath(volumesRoot string, protected []string, targetDir st
 	if volErr := checkVolumePath(volumesRoot, cleaned); volErr != nil {
 		return cleaned, volErr, nil
 	}
+	info, statErr := os.Stat(cleaned)
+	if isPermanentPathError(statErr) {
+		return "", nil, fmt.Errorf("invalid path: %w", statErr)
+	}
 	if !customPath {
 		return cleaned, checkSavePath(volumesRoot, cleaned), nil
 	}
-	info, statErr := os.Stat(cleaned)
 	if statErr == nil {
 		if !info.IsDir() {
 			return "", nil, errors.New("path is not a directory")
 		}
 		return cleaned, nil, nil
-	}
-	if isPermanentPathError(statErr) {
-		return "", nil, fmt.Errorf("invalid path: %w", statErr)
 	}
 	if !errors.Is(statErr, os.ErrNotExist) {
 		return cleaned, checkSavePath(volumesRoot, cleaned), nil

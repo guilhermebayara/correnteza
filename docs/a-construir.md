@@ -58,6 +58,7 @@ Decisão de 07/12 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app
 - Ao retomar, o erro de um arquivo num volume desconectado sob uma pasta base acessível aparece como erro genérico em vez de disco desconectado. O item continua bloqueado (quarta leitura da API local, 09/12).
 - `Host` da API local: validar a autoridade inteira (porta numérica, colchetes só em IPv6). Hoje a lista aceita grafias a mais do mesmo endereço local, e o Bearer continua exigido (terceira leitura da API local, 09/12).
 - Destino por link que muda entre a conferência e a abertura do storage passa pela proteção das pastas do Maré. Exige outro processo mexendo no link no mesmo instante (releitura da API local, 09/12).
+- Falta teste para o arquivo único sem nome usável aberto com um hash diferente do v1 (torrent só v2). O código já usa o hash que a biblioteca passa ao storage; o teste só confirmaria isso (sexta leitura da API local, 10/12).
 - Nas medições da COR-14, a janela do Debug reapareceu sozinha na `main` e na branch, sem passar pelo gancho de reabertura. Causa indeterminada. Investigar se ocorrer em uso real.
 
 ## Só o Gui

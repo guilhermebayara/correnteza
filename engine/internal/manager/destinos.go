@@ -77,9 +77,10 @@ func retryableOpenError(volumesRoot, savePath string, err error) *model.TorrentE
 }
 
 // isPermanentPathError diz se o erro é um que reconectar o disco não resolve
-// (nome longo demais, nome inválido, laço de links).
+// (nome longo demais, nome inválido, laço de links, arquivo no lugar de uma
+// pasta do caminho).
 func isPermanentPathError(err error) bool {
-	for _, permanent := range []syscall.Errno{syscall.ENAMETOOLONG, syscall.EILSEQ, syscall.EINVAL, syscall.ELOOP} {
+	for _, permanent := range []syscall.Errno{syscall.ENAMETOOLONG, syscall.EILSEQ, syscall.EINVAL, syscall.ELOOP, syscall.ENOTDIR} {
 		if errors.Is(err, permanent) {
 			return true
 		}

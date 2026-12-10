@@ -652,3 +652,37 @@ func TestSavePathNameTooLongReturns400(t *testing.T) {
 		t.Fatalf("a fila devia continuar vazia: %+v", list)
 	}
 }
+
+// Sexta leitura: o destino padrão que virou laço de links e o destino
+// explícito com um arquivo no lugar de uma pasta do caminho dão 400, sem
+// ficar na fila esperando um disco.
+func TestPermanentDestinationErrorsReturn400(t *testing.T) {
+	f := newLocalFixture(t, t.TempDir())
+	loop := filepath.Join(t.TempDir(), "padrao")
+	if err := os.Mkdir(loop, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if status, raw := f.do(t, http.MethodPatch, "/api/v1/settings", `{"defaultSavePath":`+jsonString(loop)+`}`); status != http.StatusOK {
+		t.Fatalf("settings: %d %s", status, raw)
+	}
+	if err := os.Remove(loop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := f.upload(t, multiFile(t, "Album", map[string]int{"a.bin": 1024}), ""); status != http.StatusBadRequest {
+		t.Fatalf("destino padrão em laço: esperava 400, veio %d", status)
+	}
+
+	file := filepath.Join(t.TempDir(), "arquivo")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := f.upload(t, multiFile(t, "Album", map[string]int{"a.bin": 1024}), filepath.Join(file, "sub")); status != http.StatusBadRequest {
+		t.Fatalf("arquivo no lugar de pasta: esperava 400, veio %d", status)
+	}
+	if list := f.mgr.ListTorrents(); len(list) != 0 {
+		t.Fatalf("a fila devia continuar vazia: %+v", list)
+	}
+}
