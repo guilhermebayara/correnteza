@@ -185,10 +185,16 @@ type UpdateFilesRequest struct {
 
 // DeleteTorrentResponse is returned by DELETE /api/v1/torrents/{infoHash}.
 type DeleteTorrentResponse struct {
-	Deleted      bool   `json:"deleted"`
-	InfoHash     string `json:"infoHash"`
-	DeletedFiles bool   `json:"deletedFiles"`
-	// FilesError explica quando o torrent saiu da lista mas apagar os arquivos falhou.
+	Deleted  bool   `json:"deleted"`
+	InfoHash string `json:"infoHash"`
+	// TrashFiles são os arquivos do torrent que o motor conferiu, para o app
+	// mandar para a Lixeira. O motor não apaga nada.
+	TrashFiles []string `json:"trashFiles,omitempty"`
+	// TrashDirs são as pastas da árvore do torrent, da mais funda para a mais
+	// rasa, que o app tira depois se ficarem vazias ou só com o .DS_Store.
+	TrashDirs []string `json:"trashDirs,omitempty"`
+	// FilesError explica quando o torrent saiu da lista mas nem todos os
+	// arquivos puderam ser conferidos.
 	FilesError string `json:"filesError,omitempty"`
 }
 
@@ -200,19 +206,19 @@ type ErrorResponse struct {
 
 // PersistedTorrent holds durable queue state saved in <data-dir>/state.json.
 type PersistedTorrent struct {
-	InfoHash       string       `json:"infoHash"`
-	Name           string       `json:"name"`
-	MagnetURI      string       `json:"magnetUri,omitempty"`
-	HasTorrentFile bool         `json:"hasTorrentFile"`
-	SavePath       string       `json:"savePath"`
-	Paused         bool         `json:"paused"`
+	InfoHash       string               `json:"infoHash"`
+	Name           string               `json:"name"`
+	MagnetURI      string               `json:"magnetUri,omitempty"`
+	HasTorrentFile bool                 `json:"hasTorrentFile"`
+	SavePath       string               `json:"savePath"`
+	Paused         bool                 `json:"paused"`
 	AddedAt        time.Time            `json:"addedAt"`
 	SelectedFiles  map[int]bool         `json:"selectedFiles,omitempty"`
 	FilePriorities map[int]FilePriority `json:"filePriorities,omitempty"`
 	ReceivedBytes  int64                `json:"receivedBytes,omitempty"`
-	SentBytes      int64        `json:"sentBytes,omitempty"`
-	Returned       bool         `json:"returned,omitempty"`
-	ReturnedAt     *time.Time   `json:"returnedAt,omitempty"`
+	SentBytes      int64                `json:"sentBytes,omitempty"`
+	Returned       bool                 `json:"returned,omitempty"`
+	ReturnedAt     *time.Time           `json:"returnedAt,omitempty"`
 }
 
 // PersistedState is the root JSON schema for <data-dir>/state.json.

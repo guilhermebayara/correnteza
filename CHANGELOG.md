@@ -4,7 +4,7 @@ O que muda para quem usa o Maré, versão a versão. Numeração MAIOR.MENOR.COR
 
 ## Ainda não lançado
 
-Nada por enquanto.
+- Apagar com os arquivos manda os arquivos para a Lixeira do macOS, de onde dá para recuperar, e só leva o que o Maré baixou e conferiu.
 
 ## 0.1.0 (08/12/2026)
 
