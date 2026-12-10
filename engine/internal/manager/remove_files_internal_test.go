@@ -220,6 +220,16 @@ func TestPlanPieceReadErrorCountsPerFile(t *testing.T) {
 	if len(plan.files) != 0 || plan.firstErr == nil || !strings.Contains(plan.firstErr.Error(), "registro de peças") {
 		t.Fatalf("o final devia ficar com aviso da leitura: %+v", plan)
 	}
+
+	// Sexta leitura: com o tamanho errado o arquivo fica de qualquer jeito, e a
+	// falha de leitura não vira aviso.
+	save = t.TempDir()
+	writeTestFile(t, filepath.Join(save, "um.bin"), []byte("123"))
+	writeTestFile(t, filepath.Join(save, "um.bin.part"), []byte("123456789"))
+	plan = planTrash(withErr(conferido(save, info, "a")), nil, quiet)
+	if len(plan.files) != 0 || plan.firstErr != nil {
+		t.Fatalf("tamanho errado não devia gerar aviso de leitura: %+v", plan)
+	}
 }
 
 // Quinta leitura: o .torrent guardado de um item só v2 é reconhecido pelo

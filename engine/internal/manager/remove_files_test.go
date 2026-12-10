@@ -167,6 +167,10 @@ func mustBeListed(t *testing.T, res model.DeleteTorrentResponse, path string) {
 	if !listedIn(res, path) {
 		t.Fatalf("%s devia ir para a Lixeira: %+v", path, res)
 	}
+	// O motor só lista: quem move é o app.
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("%s listado devia continuar no disco até o app mover: %v", path, err)
+	}
 }
 
 // addVerified grava os arquivos no destino, adiciona o torrent e espera o
@@ -567,6 +571,33 @@ func TestRemoveWithFilesRefusesWhenPartVolumeOffline(t *testing.T) {
 	}
 
 	_, err = mgr.Remove(added.InfoHash, true)
+	if !errors.Is(err, manager.ErrFilesUnreachable) {
+		t.Fatalf("esperava ErrFilesUnreachable, veio %v", err)
+	}
+	if _, err := mgr.GetTorrent(added.InfoHash); err != nil {
+		t.Fatalf("o torrent devia continuar na lista: %v", err)
+	}
+}
+
+// Sexta leitura: sem permissão para atravessar uma subpasta, o motor não
+// consegue conferir o disco dos arquivos dela. O DELETE com arquivos recusa
+// com 409 e a fila continua, para repetir quando o acesso voltar.
+func TestRemoveWithFilesRefusesWhenLookupIsInconclusive(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("como root a permissão não bloqueia a consulta")
+	}
+	mgr := newRemoveManager(t)
+	save := t.TempDir()
+	content := bytes.Repeat([]byte("s"), 16384)
+	raw := buildMultiFileTorrent(t, "Album", []fileSpec{{[]string{"sub", "a.bin"}, content}})
+	added := addVerified(t, mgr, raw, save, map[string][]byte{filepath.Join("Album", "sub", "a.bin"): content}, 1)
+	sub := filepath.Join(save, "Album", "sub")
+	if err := os.Chmod(sub, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
+
+	_, err := mgr.Remove(added.InfoHash, true)
 	if !errors.Is(err, manager.ErrFilesUnreachable) {
 		t.Fatalf("esperava ErrFilesUnreachable, veio %v", err)
 	}

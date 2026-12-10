@@ -78,6 +78,25 @@ final class FileTrasherTests: XCTestCase {
         XCTAssertTrue(problem?.contains("1 pasta não foi para a Lixeira") == true, problem ?? "nil")
         XCTAssertTrue(FileManager.default.fileExists(atPath: album + "/capa/.DS_Store"))
     }
+
+    /// Sem resposta sobre o .DS_Store (pasta listável, mas sem travessia), a pasta
+    /// fica e entra no aviso.
+    func testReportsFolderWhenDSStoreCannotBeInspected() throws {
+        let root = try makeTree()
+        let capa = root.appendingPathComponent("Album/capa")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: capa.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.removeItem(at: capa.appendingPathComponent("b.jpg"))
+        // Leitura sem execução: lista os nomes, mas lstat da entrada falha.
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: capa.path)
+        let trashed = OSAllocatedUnfairLockBox()
+        let trasher = FileTrasher { url in trashed.append(url.path) }
+        let problem = trasher.trash(files: [], dirs: [capa.path])
+        XCTAssertTrue(problem?.contains("1 pasta não foi para a Lixeira") == true, problem ?? "nil")
+        XCTAssertEqual(trashed.values, [])
+    }
 }
 
 /// Lista protegida para o teste juntar o que foi para a Lixeira.

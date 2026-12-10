@@ -26,16 +26,34 @@ import (
 func filesReachable(volumesRoot, savePath string, filePaths ...string) *model.TorrentError {
 	// Confere o final e o .part de cada arquivo, e o alvo de cada um que for
 	// link: basta o parcial estar num disco que saiu para a fila ficar.
+	// Uma consulta sem resposta (sem permissão numa subpasta, por exemplo)
+	// não prova que o disco está ali: a fila fica, para repetir depois.
+	unreadable := &model.TorrentError{
+		Code:    model.TorrentErrorOther,
+		Message: "Não foi possível ler a pasta dos arquivos. Confira o acesso à pasta para apagar com os arquivos, ou tire só da lista.",
+	}
 	var candidates []string
 	for _, p := range filePaths {
 		for _, c := range []string{p, p + ".part"} {
 			candidates = append(candidates, c)
-			if target, err := os.Readlink(c); err == nil {
-				if !filepath.IsAbs(target) {
-					target = filepath.Join(filepath.Dir(c), target)
+			fi, err := os.Lstat(c)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+					continue
 				}
-				candidates = append(candidates, target)
+				return unreadable
 			}
+			if fi.Mode()&os.ModeSymlink == 0 {
+				continue
+			}
+			target, err := os.Readlink(c)
+			if err != nil {
+				return unreadable
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(c), target)
+			}
+			candidates = append(candidates, target)
 		}
 	}
 	for _, c := range candidates {
@@ -446,19 +464,22 @@ func planTrash(target torrentFiles, others []torrentFiles, logger *log.Logger) t
 				keep[filepath.Dir(candidate.path)] = true
 				continue
 			}
-			var ours bool
+			var ours, sizeOK bool
 			if fi.Mode().IsRegular() && !taken.has(candidate.path, fi) {
 				switch {
 				case f.length == 0:
 					ours = !candidate.partial && fi.Size() == 0
 				case candidate.partial:
-					ours = fi.Size() <= f.length && done > 0
+					sizeOK = fi.Size() <= f.length
+					ours = sizeOK && done > 0
 				default:
-					ours = fi.Size() == f.length && done == total
+					sizeOK = fi.Size() == f.length
+					ours = sizeOK && done == total
 				}
 			}
-			if !ours && readErr != nil && fi.Mode().IsRegular() && !taken.has(candidate.path, fi) {
-				// Só avisa quando a falha de leitura segurou este arquivo.
+			if !ours && sizeOK && readErr != nil {
+				// Só avisa quando a falha de leitura segurou este arquivo: com o
+				// tamanho errado ele ficaria de qualquer jeito.
 				fail(fmt.Errorf("leitura do registro de peças de %s: %w", candidate.path, readErr))
 			}
 			if !ours {

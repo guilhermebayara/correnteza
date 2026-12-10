@@ -72,7 +72,17 @@ struct FileTrasher: Sendable {
                 // Só o .DS_Store que o Finder cria ao abrir a pasta: a pasta vai
                 // inteira para a Lixeira.
                 let ds = (dir as NSString).appendingPathComponent(".DS_Store")
-                guard case .success(let type) = Self.lstatType(ds), type == S_IFREG else { continue }
+                switch Self.lstatType(ds) {
+                case .success(let type) where type == S_IFREG:
+                    break
+                case .failure(let e) where e.code != ENOENT:
+                    // Sem resposta sobre o .DS_Store, a pasta fica e entra no aviso.
+                    failedDirs += 1
+                    note(String(cString: strerror(e.code)))
+                    continue
+                default:
+                    continue
+                }
                 do {
                     try trashItem(URL(fileURLWithPath: dir, isDirectory: true))
                 } catch {

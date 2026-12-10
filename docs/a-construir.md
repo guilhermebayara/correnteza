@@ -54,6 +54,7 @@ Decisão de 07/12 em docs/decisoes.md. Montar `Mare.icon` com as camadas de `app
 - Apagar com arquivos usa o banco de peças como prova de autoria. Um arquivo pessoal homônimo com o tamanho exato que já estava no destino ao abrir é marcado concluído pela biblioteca sem hash, e a mesma peça autoriza o final e o `.part`. Com a Lixeira, recuperável. Fechar guardando no motor quais peças passaram pelo hash, se aparecer em uso real (quarta leitura da COR-19, 09/12).
 - Apagar com arquivos protege os arquivos dos outros itens pelo nome e pelo inode da hora da consulta. Um `.part` que outro item crie depois, por um destino com outra grafia, ou um magnet cujos metadados cheguem durante a remoção, fica de fora da proteção. Com a Lixeira, recuperável (quarta leitura da COR-19, 09/12).
 - Apagar com arquivos guarda a pasta de um arquivo que fica pela grafia exata. Num APFS que ignora maiúsculas, duas grafias da mesma pasta podem levar para a Lixeira a pasta de um arquivo que fica, com o `.DS_Store` dela; e um `.DS_Store` que só outro item declara não segura a pasta. Só limpeza de pasta, recuperável (quinta leitura da COR-19, 10/12).
+- O teste do cache da remoção pendente usa metadados v1 para conferir o hash v2 truncado. Um teste com torrent só v2 de verdade confirmaria o fluxo inteiro (sexta leitura da COR-19, 10/12).
 - Nas medições da COR-14, a janela do Debug reapareceu sozinha na `main` e na branch, sem passar pelo gancho de reabertura. Causa indeterminada. Investigar se ocorrer em uso real.
 
 ## Só o Gui
