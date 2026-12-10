@@ -89,6 +89,7 @@ struct Torrent: Codable, Identifiable, Hashable, Sendable {
     let savePath: String
     let addedAt: String
     var awaitingSelection: Bool? = nil
+    var sequential: Bool? = nil
     var downloadPath: String? = nil
     var lastKnownPath: String? = nil
     let hasMetadata: Bool
@@ -167,6 +168,12 @@ struct FileSelectionUpdate: Codable, Sendable {
 
 struct UpdateFilesRequest: Codable, Sendable {
     let files: [FileSelectionUpdate]
+    /// Só durante a espera pela escolha: o destino final escolhido na folha.
+    var savePath: String? = nil
+    /// Baixar em ordem: um arquivo por vez, na ordem de `order`.
+    var sequential: Bool? = nil
+    /// Índices na ordem em que a folha mostra os arquivos.
+    var order: [Int]? = nil
 }
 
 /// Resposta do DELETE. O motor não apaga arquivo: com deleteFiles, lista o que

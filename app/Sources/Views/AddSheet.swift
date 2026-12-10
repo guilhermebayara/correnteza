@@ -54,6 +54,8 @@ struct FileChoicePlan: Equatable {
     }
 
     var allEntries: [Entry] { loose + groups.flatMap(\.entries) }
+    /// A ordem em que a folha mostra os arquivos, mandada ao motor para o "Baixar em ordem".
+    var displayOrder: [Int] { allEntries.map(\.index) }
     var totalCount: Int { allEntries.count }
     var totalBytes: Int64 { allEntries.reduce(0) { $0 + $1.length } }
     var selectedCount: Int { allEntries.filter { selected.contains($0.index) }.count }
@@ -191,11 +193,15 @@ struct ChooseFilesSheet: View {
 
     @State private var plan: FileChoicePlan
     @State private var isSaving = false
+    @State private var savePath: String
+    @State private var inOrder: Bool
 
     init(torrent: Torrent, source: AddSource?) {
         self.torrent = torrent
         self.source = source
         _plan = State(initialValue: FileChoicePlan(files: torrent.files))
+        _savePath = State(initialValue: torrent.savePath)
+        _inOrder = State(initialValue: torrent.sequential ?? false)
     }
 
     private var sourceLabel: String? { source?.label }
@@ -247,6 +253,21 @@ struct ChooseFilesSheet: View {
                 .foregroundStyle(WindowColor.buttonText)
                 .padding(.horizontal, 24)
                 .padding(.top, 10)
+
+            HStack(alignment: .top, spacing: 10) {
+                WindowCheckbox(label: "Baixar em ordem", checked: inOrder) { inOrder.toggle() }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Baixar em ordem")
+                        .font(.system(size: 13))
+                    Text("Os arquivos chegam um depois do outro, na ordem da lista, para começar a usar antes do resto.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WindowColor.tertiary)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { inOrder.toggle() }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 14)
 
             VStack(alignment: .leading, spacing: 14) {
                 destination
@@ -356,12 +377,15 @@ struct ChooseFilesSheet: View {
                 Text("Salvar em")
                     .foregroundStyle(WindowColor.secondary)
                     .frame(width: 72, alignment: .leading)
-                // Trocar o destino na hora da escolha depende do motor (pergunta A de 10/12).
-                FolderButton(path: torrent.savePath, enabled: false) {}
+                FolderButton(path: savePath) {
+                    if let url = FolderDisplay.choose(startingAt: savePath) {
+                        savePath = url.path
+                    }
+                }
             }
             if store.settings?.useIncompletePath == true {
                 HStack(spacing: 4) {
-                    Text("Baixa em Incompletos e passa para \(FolderDisplay.name(torrent.savePath)) ao terminar.")
+                    Text("Baixa em Incompletos e passa para \(FolderDisplay.name(savePath)) ao terminar.")
                         .foregroundStyle(WindowColor.tertiary)
                     Button("Ajustes") { openSettings() }
                         .buttonStyle(.plain)
@@ -376,7 +400,7 @@ struct ChooseFilesSheet: View {
     private var footer: some View {
         HStack(spacing: 10) {
             Group {
-                if let free = FolderDisplay.freeBytes(near: torrent.savePath) {
+                if let free = FolderDisplay.freeBytes(near: savePath) {
                     Text("\(Formatters.bytes(plan.selectedBytes)) de \(Formatters.bytes(free)) livres")
                 } else {
                     Text(verbatim: "")
@@ -401,8 +425,13 @@ struct ChooseFilesSheet: View {
         guard !isSaving else { return }
         isSaving = true
         let selection = plan.selected
+        let destination = savePath
+        let sequential = inOrder
+        let order = plan.displayOrder
         Task {
-            let saved = await store.chooseFiles(torrent, selected: selection)
+            let saved = await store.chooseFiles(
+                torrent, selected: selection, savePath: destination, sequential: sequential, order: order
+            )
             isSaving = false
             if saved { dismiss() }
         }

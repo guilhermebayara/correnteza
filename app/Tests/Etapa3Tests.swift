@@ -49,6 +49,30 @@ final class Etapa3Tests: XCTestCase {
         XCTAssertEqual(plan.willDownloadText, "1 arquivo, \(Formatters.bytes(100))")
     }
 
+    func testChoiceRequestSendsSheetOrderAndOnlyAChangedFolder() throws {
+        let files = [
+            file(0, "Disco 1/10.flac", 10),
+            file(1, "capa.jpg", 1),
+            file(2, "Disco 1/2.flac", 10),
+        ]
+        let plan = FileChoicePlan(files: files)
+        // Solto antes da pasta, e "2" antes de "10", como o Finder mostra.
+        XCTAssertEqual(plan.displayOrder, [1, 2, 0])
+
+        let torrent = try decodedTorrent(savePath: "/tmp/Downloads", files: files)
+        let same = TorrentStore.choiceRequest(torrent, selected: [0, 2], savePath: "/tmp/Downloads", sequential: true, order: plan.displayOrder)
+        XCTAssertNil(same.savePath)
+        XCTAssertEqual(same.sequential, true)
+        XCTAssertEqual(same.order, [1, 2, 0])
+        XCTAssertEqual(same.files.map(\.selected), [true, false, true])
+        let json = try XCTUnwrap(String(data: JSONEncoder().encode(same), encoding: .utf8))
+        XCTAssertFalse(json.contains("savePath"))
+
+        let moved = TorrentStore.choiceRequest(torrent, selected: [1], savePath: "/tmp/Séries", sequential: false, order: plan.displayOrder)
+        XCTAssertEqual(moved.savePath, "/tmp/Séries")
+        XCTAssertEqual(moved.sequential, false)
+    }
+
     // MARK: - Cmd-V e link
 
     func testPasteShortcutReadsOnlyTheGivenPasteboard() {
@@ -170,6 +194,18 @@ final class Etapa3Tests: XCTestCase {
 
     private func file(_ index: Int, _ path: String, _ length: Int64) -> TorrentFile {
         TorrentFile(index: index, path: path, length: length, completedBytes: 0, progress: 0, selected: true, priority: nil)
+    }
+
+    private func decodedTorrent(savePath: String, files: [TorrentFile]) throws -> Torrent {
+        let encodedFiles = try JSONSerialization.jsonObject(with: JSONEncoder().encode(files))
+        let data = try JSONSerialization.data(withJSONObject: [
+            "infoHash": UUID().uuidString, "name": "Amostra", "status": "awaiting_selection",
+            "isCompleted": false, "progress": 0.0, "totalBytes": 0, "downloadedBytes": 0,
+            "downloadSpeed": 0, "uploadSpeed": 0, "activePeers": 0, "totalPeers": 0,
+            "savePath": savePath, "addedAt": "2026-12-10T15:00:00Z", "hasMetadata": true,
+            "awaitingSelection": true, "files": encodedFiles,
+        ])
+        return try JSONDecoder().decode(Torrent.self, from: data)
     }
 
     private func temporaryFolder() throws -> URL {

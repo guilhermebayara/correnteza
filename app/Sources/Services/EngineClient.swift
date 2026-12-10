@@ -132,9 +132,13 @@ struct EngineClient: Sendable {
     }
 
     func updateFiles(infoHash: String, updates: [FileSelectionUpdate]) async throws -> Torrent {
+        try await updateFiles(infoHash: infoHash, request: UpdateFilesRequest(files: updates))
+    }
+
+    func updateFiles(infoHash: String, request: UpdateFilesRequest) async throws -> Torrent {
         var req = try authorizedRequest(path: "/api/v1/torrents/\(infoHash)/files", method: "PUT")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONEncoder().encode(UpdateFilesRequest(files: updates))
+        req.httpBody = try JSONEncoder().encode(request)
         return try await perform(req)
     }
 

@@ -294,16 +294,39 @@ final class TorrentStore {
     }
 
     /// Baixar da folha: manda a seleção inteira, marcados e desmarcados, num PUT só.
-    func chooseFiles(_ torrent: Torrent, selected: Set<Int>) async -> Bool {
+    /// A pasta só vai quando mudou; a ordem da folha vai sempre, para o "Baixar em ordem"
+    /// seguir o que a pessoa viu (decisão de 10/12).
+    func chooseFiles(
+        _ torrent: Torrent,
+        selected: Set<Int>,
+        savePath: String? = nil,
+        sequential: Bool = false,
+        order: [Int] = []
+    ) async -> Bool {
         guard let client, !selected.isEmpty else { return false }
-        let updates = torrent.files.map { FileSelectionUpdate(index: $0.index, selected: selected.contains($0.index)) }
+        let request = Self.choiceRequest(torrent, selected: selected, savePath: savePath, sequential: sequential, order: order)
         do {
-            upsert(try await client.updateFiles(infoHash: torrent.id, updates: updates))
+            upsert(try await client.updateFiles(infoHash: torrent.id, request: request))
             return true
         } catch {
             lastError = error.localizedDescription
             return false
         }
+    }
+
+    nonisolated static func choiceRequest(
+        _ torrent: Torrent,
+        selected: Set<Int>,
+        savePath: String?,
+        sequential: Bool,
+        order: [Int]
+    ) -> UpdateFilesRequest {
+        UpdateFilesRequest(
+            files: torrent.files.map { FileSelectionUpdate(index: $0.index, selected: selected.contains($0.index)) },
+            savePath: savePath.flatMap { $0 == torrent.savePath ? nil : $0 },
+            sequential: sequential,
+            order: order
+        )
     }
 
     /// Localizar pasta: o motor troca a pasta que sumiu, confere o que já baixou e retoma.
