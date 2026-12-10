@@ -181,3 +181,26 @@ Depois de quatro leituras do Codex seguidas achando um caso novo de apagar dado 
 
 Foi resolvido o risco registrado em 04/12 de expor o token da API local na listagem de processos. O app envia o token pela primeira linha do `stdin` do motor e mantém o pipe aberto. O motor continua encerrando de forma limpa ao detectar EOF quando o app cai.
 
+
+## 10/12/2026, Gui: conceito da etapa 3 (Adicionar)
+
+Conceito escolhido no projeto de chats: https://claude.ai/artifact/B7ZzRCfuCwTWanoVY37BRb. Cópia das telas usadas em `docs/conceito-etapa3/`. Regra do Gui para esta etapa e as próximas: toda ação de Finder usa o próprio Finder (painel de abrir e escolher do sistema e janela do Finder), sem imitação dentro do app.
+
+1. Folha Adicionar e pasta
+- Folha (`B-Folha`): arquivos por grupo, com caixa de três estados no grupo, grupos recolhíveis e "Marcar tudo" e "Nada". Mostra "Vai baixar N arquivos, X GB" em azul, "Baixar em ordem", "Salvar em", o espaço livre, Cancelar e Baixar.
+- Magnet sem informações (`B-Lista`): entra direto em Chegando como "Buscando informações do torrent", com o anel tracejado. Quando a lista chega, a linha passa a "Escolha o que baixar · N arquivos · X GB", com um glifo próprio (trilho com o centro azul) e o botão "Escolher arquivos", que abre a mesma folha. Nada baixa antes da escolha.
+- Mover ao concluir: existe e é padrão nos Ajustes ("Baixar antes numa pasta de incompletos", com a pasta Incompletos). A folha só avisa embaixo de "Salvar em", com link para Ajustes.
+- Localizar pasta (`Ambas-Erro` e `Ambas-Painel`): só em `missing_folder` e `volume_offline`, como botão principal antes de "Tentar de novo" e "Verificar de novo". O painel do Finder pergunta "Onde está a pasta <nome>?", abre na última pasta conhecida ou na mais próxima que exista, e o botão diz "Usar esta pasta". Depois da escolha, o app verifica e retoma.
+- Mostrar no Finder sem arquivo nem pasta: abre a pasta existente mais próxima do destino.
+
+2. Arrastar e magnet copiado
+- Arrastar (`A-Arrastar`): um véu cobre a área da lista com borda tracejada azul, o anel tracejado, "Solte para adicionar" e o nome do arquivo (ou do link) com "entra em Chegando". Vale igual para `.torrent` e para o texto de um magnet, em qualquer filtro e na janela estreita.
+- Magnet copiado: o app não lê a área de transferência sozinho. Cmd-V na janela abre a folha com o link. A folha deixa de vir preenchida a partir da área de transferência quando abre. Motivo: o macOS vai alertar quando um app lê a área de transferência sem ação da pessoa.
+
+3. Pasta vigiada
+- Janela de Ajustes (Cmd-vírgula, `B-Ajustes`): seção Downloads com a pasta padrão e Incompletos, e seção Pasta vigiada com o interruptor e a pasta (Downloads por padrão). A etapa 4 usa a mesma janela.
+- Um `.torrent` que aparece na pasta entra em Chegando esperando a escolha, igual ao magnet.
+- Depois de adicionado, o `.torrent` vai para a Lixeira por padrão. Nos Ajustes, as outras opções são "fica na pasta" e "vai para a subpasta Adicionados".
+- Vigiar por evento do sistema (FSEvents), nunca por varredura.
+
+Leitura do coordenador onde o conceito não diz, para o Gui corrigir se quiser: a pasta de incompletos começa ligada, em `~/Downloads/Maré incompletos`; a pasta vigiada começa desligada, porque ligada ela mexeria em arquivos de Downloads sem a pessoa pedir.

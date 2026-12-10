@@ -4,13 +4,13 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. Etapa 3, a começar pela pasta ao adicionar e mover ao concluir.
+1. Etapa 3, conceito de 10/12 em docs/decisoes.md. Primeiro o motor (brief docs/briefs/codex-motor-etapa3.md), depois o app (docs/briefs/app-etapa3.md).
 
 ## Etapa 3: Adicionar
 
-- Pasta ao adicionar e mover ao concluir, com "Localizar pasta" na caixa de erro (precisa de um endpoint que troque o `savePath`) e o caso de "Mostrar no Finder" sem alvo e sem pasta de destino. https://linear.app/gui-bayara/issue/GUI-299/pasta-ao-adicionar-e-mover-ao-concluir
+- Folha Adicionar com escolha por grupo, magnet esperando a escolha, pasta de incompletos com mover ao concluir, "Localizar pasta" na caixa de erro e "Mostrar no Finder" sem alvo. https://linear.app/gui-bayara/issue/GUI-299/pasta-ao-adicionar-e-mover-ao-concluir
 - Arrastar e soltar, e magnet copiado. https://linear.app/gui-bayara/issue/GUI-298/arrastar-e-soltar-e-magnet-copiado
-- Pasta vigiada. https://linear.app/gui-bayara/issue/GUI-306/pasta-vigiada
+- Janela de Ajustes e pasta vigiada. https://linear.app/gui-bayara/issue/GUI-306/pasta-vigiada
 
 ## Etapa 4: Fora da janela
 
