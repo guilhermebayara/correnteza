@@ -223,6 +223,8 @@ func TestRemoveWithFilesDeletesOnlyTorrentFiles(t *testing.T) {
 	if err != nil || !trashed(res) || res.FilesError != "" {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
+	mustBeListed(t, res, filepath.Join(save, "Album", "cd1", "a.flac"))
+	mustBeListed(t, res, filepath.Join(save, "Album", "capa", "b.jpg"))
 	mustBeListed(t, res, filepath.Join(save, "Album", "cd1"))
 	mustBeListed(t, res, filepath.Join(save, "Album", "capa"))
 	mustStay(t, res, filepath.Join(save, "Album", "minhas notas.txt"))

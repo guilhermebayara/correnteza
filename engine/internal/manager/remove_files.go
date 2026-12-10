@@ -46,6 +46,11 @@ func filesReachable(volumesRoot, savePath string, filePaths ...string) *model.To
 			if fi.Mode()&os.ModeSymlink == 0 {
 				continue
 			}
+			// Stat segue a cadeia inteira, inclusive links relativos. Só a
+			// ausência do alvo permite prosseguir para a consulta do volume.
+			if _, err := os.Stat(c); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+				return unreadable
+			}
 			target, err := os.Readlink(c)
 			if err != nil {
 				return unreadable
@@ -57,7 +62,10 @@ func filesReachable(volumesRoot, savePath string, filePaths ...string) *model.To
 		}
 	}
 	for _, c := range candidates {
-		if volErr := checkVolumePath(volumesRoot, c); volErr != nil && volErr.Code == model.TorrentErrorVolumeOffline {
+		if volErr := checkVolumePath(volumesRoot, c); volErr != nil {
+			if volErr.Code != model.TorrentErrorVolumeOffline {
+				return unreadable
+			}
 			return &model.TorrentError{
 				Code:    volErr.Code,
 				Message: "Os arquivos estão num disco desconectado. Conecte o disco para apagar com os arquivos, ou tire só da lista.",

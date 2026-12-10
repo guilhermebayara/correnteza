@@ -73,3 +73,50 @@ func TestDeleteWithFilesOfflineReturns409AndKeepsState(t *testing.T) {
 		t.Fatalf("o torrent devia continuar no state.json: %s", raw)
 	}
 }
+
+func TestDeleteWithFilesInaccessibleLinkTargetKeepsTorrent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("como root a permissão não bloqueia a consulta")
+	}
+	for _, name := range []string{"a.bin", "a.bin.part"} {
+		t.Run(name, func(t *testing.T) {
+			mgr, ts := newTestServer(t, t.TempDir())
+			defer mgr.Close()
+			defer ts.Close()
+			save := t.TempDir()
+			added, err := mgr.AddTorrentBytes(buildSyntheticTorrent(t, "Album", []string{"a.bin"}), save, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			folder := filepath.Join(save, "Album")
+			if err := os.MkdirAll(folder, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			targetDir := t.TempDir()
+			target := filepath.Join(targetDir, "alvo")
+			if err := os.WriteFile(target, []byte("dados"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(folder, name)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(targetDir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(targetDir, 0o700) })
+
+			resp := authedRequest(t, http.MethodDelete, ts.URL+"/api/v1/torrents/"+added.InfoHash+"?deleteFiles=true", nil, "")
+			defer resp.Body.Close()
+			var body model.ErrorResponse
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != http.StatusConflict || body.Error != "files_unreachable" {
+				t.Fatalf("esperava 409 files_unreachable, veio %d %+v", resp.StatusCode, body)
+			}
+			if _, err := mgr.GetTorrent(added.InfoHash); err != nil {
+				t.Fatalf("o torrent devia continuar na fila: %v", err)
+			}
+		})
+	}
+}
