@@ -133,6 +133,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 _ = self.applicationShouldHandleReopen(NSApplication.shared, hasVisibleWindows: hasVisible)
             }
         }
+        // Repete o aviso de concluído do primeiro item pronto, para capturas da prévia.
+        center.addObserver(
+            forName: Notification.Name("com.mare.app.debug.test.notifyCompleted"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let torrent = self?.store.torrents.first(where: { $0.cycleStage == .ready }) else { return }
+                NotificationManager.shared.notifyDownloadCompleted(torrentName: torrent.name, infoHash: torrent.infoHash)
+            }
+        }
         // Abre o painel da barra de menus para capturas da prévia.
         center.addObserver(
             forName: Notification.Name("com.mare.app.debug.test.openMenuBarPanel"),
