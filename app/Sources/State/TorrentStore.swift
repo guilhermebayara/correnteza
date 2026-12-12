@@ -8,22 +8,25 @@ struct CycleSection: Identifiable {
     var id: CycleStage { stage }
 
     var summaryText: String {
-        let count = torrents.count.formatted(.number.locale(Formatters.brazil))
+        let count = Formatters.count(torrents.count)
         switch stage {
         case .arriving:
             let remaining = torrents.reduce(Int64(0)) { $0 + $1.remainingBytes }
-            var text = remaining > 0 ? "\(count) · faltam \(Formatters.bytes(remaining))" : count
+            let bytes = Formatters.bytes(remaining)
+            var text = remaining > 0 ? "\(count) · \(tr("faltam \(bytes)", "\(bytes) to go"))" : count
             let waiting = torrents.filter(\.isAwaitingChoice).count
             if waiting > 0 {
-                text += waiting == 1 ? " · 1 espera escolha" : " · \(waiting) esperam escolha"
+                text += waiting == 1
+                    ? tr(" · 1 espera escolha", " · 1 waiting for you")
+                    : tr(" · \(waiting) esperam escolha", " · \(waiting) waiting for you")
             }
             return text
         case .ready:
-            let remaining = torrents.reduce(Int64(0)) { $0 + $1.remainingToReturnBytes }
-            return "\(count) · falta devolver \(Formatters.bytes(remaining))"
+            let bytes = Formatters.bytes(torrents.reduce(Int64(0)) { $0 + $1.remainingToReturnBytes })
+            return "\(count) · \(tr("falta devolver \(bytes)", "\(bytes) left to give back"))"
         case .returned:
-            let diskBytes = torrents.reduce(Int64(0)) { $0 + $1.diskBytes }
-            return "\(count) · \(Formatters.bytes(diskBytes)) no disco"
+            let bytes = Formatters.bytes(torrents.reduce(Int64(0)) { $0 + $1.diskBytes })
+            return "\(count) · \(tr("\(bytes) no disco", "\(bytes) on disk"))"
         }
     }
 }
@@ -71,8 +74,17 @@ final class TorrentStore {
         let savePath: String
     }
     var lastError: String?
-    /// Torrent cuja folha de arquivos está aberta.
-    var choosingTorrentID: String?
+    /// Pedido do menu para abrir a folha de link magnet (quem não usa Cmd-V).
+    var linkSheetRequested = false
+    /// Barra lateral fechada pela pessoa (botão ou Control-Cmd-S); a janela estreita recolhe sozinha.
+    var sidebarHidden: Bool = UserDefaults.standard.bool(forKey: "sidebarHidden") {
+        didSet { UserDefaults.standard.set(sidebarHidden, forKey: "sidebarHidden") }
+    }
+    /// Cmd-F pelo menu: a janela põe o foco na busca.
+    var searchFocusRequest = 0
+    /// Chamado quando um torrent entra esperando a escolha, para abrir a janela de escolha
+    /// na hora (especificação Horizonte). O app liga; os testes deixam vazio.
+    @ObservationIgnored var onAwaitingChoice: (@MainActor (String) -> Void)?
     /// Origem de cada inclusão, para a linha e a folha dizerem de onde veio.
     private(set) var sources: [String: AddSource] = [:]
     private(set) var isWindowVisible: Bool = true
@@ -278,7 +290,7 @@ final class TorrentStore {
     /// Toda entrada espera a escolha dos arquivos antes de baixar (decisão de 10/12).
     func addMagnet(uri: String, savePath: String? = nil, source: AddSource = .other) async {
         guard let client else {
-            lastError = "Motor ainda não está pronto."
+            lastError = tr("Motor ainda não está pronto.", "The engine isn’t ready yet.")
             return
         }
         do {
@@ -295,6 +307,7 @@ final class TorrentStore {
             if !isWindowVisible {
                 syncStreamsForVisibility()
             }
+            announceIfAwaiting(torrent, source: source)
         } catch {
             lastError = error.localizedDescription
         }
@@ -324,11 +337,59 @@ final class TorrentStore {
             if !isWindowVisible {
                 syncStreamsForVisibility()
             }
+            announceIfAwaiting(torrent, source: source)
             return true
         } catch {
             lastError = error.localizedDescription
             return false
         }
+    }
+
+    /// A janela de escolha abre ao adicionar, menos para a pasta vigiada, que espera em Chegando.
+    private func announceIfAwaiting(_ torrent: Torrent, source: AddSource) {
+        guard source != .watched, torrent.awaitingSelection == true, torrent.status != .error else { return }
+        onAwaitingChoice?(torrent.id)
+    }
+
+    /// Baixar tudo da janela de escolha. Antes dos metadados, o motor guarda o pedido e marca
+    /// tudo quando eles chegarem; com a lista conhecida, vale na hora.
+    @discardableResult
+    func downloadAll(_ torrent: Torrent, savePath: String? = nil) async -> Bool {
+        guard let client else { return false }
+        let request = UpdateFilesRequest(
+            files: [],
+            savePath: savePath.flatMap { $0 == torrent.savePath ? nil : $0 },
+            selectAll: true
+        )
+        do {
+            upsert(try await client.updateFiles(infoHash: torrent.id, request: request))
+            if !isWindowVisible { syncStreamsForVisibility() }
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    func togglePause(_ torrent: Torrent) async {
+        if torrent.status == .paused { await resume(torrent) } else { await pause(torrent) }
+    }
+
+    /// Pausa ou retoma vários de uma vez, na ordem da lista.
+    func setPaused(_ selection: [Torrent], paused: Bool) async {
+        for torrent in selection {
+            if paused, torrent.status != .paused { await pause(torrent) }
+            if !paused, torrent.status == .paused { await resume(torrent) }
+        }
+    }
+
+    /// Tira da lista os torrents pedidos, selecionados ou não (menu de contexto e atalhos).
+    func remove(_ selection: [Torrent], deleteFiles: Bool) async {
+        var problems: [String] = []
+        for torrent in selection {
+            if let problem = await remove(torrent, deleteFiles: deleteFiles) { problems.append(problem) }
+        }
+        report(problems)
     }
 
     private func noteSource(_ source: AddSource, for torrent: Torrent) {
@@ -470,7 +531,8 @@ final class TorrentStore {
         for item in actions {
             guard let current = torrents.first(where: { $0.id == item.torrent.id }) else { continue }
             guard current.cycleStage == .returned else {
-                problems.append("\(current.name): saiu de Devolvidos enquanto a faxina estava aberta e ficou na lista.")
+                problems.append(tr("\(current.name): saiu de Devolvidos enquanto a faxina estava aberta e ficou na lista.",
+                                   "\(current.name): left Given back while tidying up was open and stayed in the list."))
                 continue
             }
             if let problem = await remove(current, deleteFiles: item.deleteFiles) {
@@ -898,10 +960,10 @@ enum AddSource: Equatable, Sendable {
     /// Linha de origem da folha (decisão E de 10/12).
     var label: String? {
         switch self {
-        case .browser: return "Link magnet do navegador"
-        case .torrentFile: return "Arquivo .torrent"
-        case .watched: return "Da pasta vigiada"
-        case .pasted: return "Link colado"
+        case .browser: return tr("Link magnet do navegador", "Magnet link from the browser")
+        case .torrentFile: return tr("Arquivo .torrent", ".torrent file")
+        case .watched: return tr("Da pasta vigiada", "From the watched folder")
+        case .pasted: return tr("Link colado", "Pasted link")
         case .other: return nil
         }
     }

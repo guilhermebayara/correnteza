@@ -210,6 +210,9 @@ type UpdateFilesRequest struct {
 	SavePath   *string               `json:"savePath,omitempty"`
 	Sequential *bool                 `json:"sequential,omitempty"`
 	Order      FileOrder             `json:"order,omitzero"`
+	// SelectAll, só durante a espera pela escolha: baixa todos os arquivos. Antes
+	// dos metadados, o pedido fica gravado e vale quando eles chegarem ("Baixar tudo").
+	SelectAll bool `json:"selectAll,omitempty"`
 }
 
 // FileOrder distingue uma ordem omitida de uma lista vazia que apaga a ordem.

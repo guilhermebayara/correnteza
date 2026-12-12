@@ -180,6 +180,8 @@ struct UpdateFilesRequest: Codable, Sendable {
     var sequential: Bool? = nil
     /// Índices na ordem em que a folha mostra os arquivos.
     var order: [Int]? = nil
+    /// Baixar tudo: só durante a espera; antes dos metadados, vale quando eles chegarem.
+    var selectAll: Bool? = nil
 }
 
 /// Resposta do DELETE. O motor não apaga arquivo: com deleteFiles, lista o que
@@ -213,6 +215,14 @@ enum CycleStage: String, CaseIterable, Identifiable, Sendable {
     case returned = "Devolvidos"
 
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .arriving: return tr("Chegando", "Arriving")
+        case .ready: return tr("Prontos", "Ready")
+        case .returned: return tr("Devolvidos", "Given back")
+        }
+    }
 
     static func stage(for torrent: Torrent) -> CycleStage {
         if torrent.status == .metadata
@@ -273,6 +283,25 @@ enum SidebarFilter: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    var title: String {
+        switch self {
+        case .all: return tr("Tudo", "All")
+        case .arriving: return tr("Chegando", "Arriving")
+        case .ready: return tr("Prontos", "Ready")
+        case .returned: return tr("Devolvidos", "Given back")
+        }
+    }
+
+    /// Atalho do filtro: Cmd-1 a Cmd-4.
+    var shortcutKey: Character {
+        switch self {
+        case .all: return "1"
+        case .arriving: return "2"
+        case .ready: return "3"
+        case .returned: return "4"
+        }
+    }
+
     var stage: CycleStage? {
         switch self {
         case .all: return nil
@@ -319,6 +348,15 @@ enum TorrentSort: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var title: String {
+        switch self {
+        case .recent: return tr("Mais recentes", "Most recent")
+        case .name: return tr("Nome", "Name")
+        case .size: return tr("Tamanho", "Size")
+        case .speed: return tr("Velocidade", "Speed")
+        }
+    }
+
     func orders(_ first: Torrent, before second: Torrent) -> Bool {
         switch self {
         case .recent: break
@@ -338,13 +376,18 @@ enum TorrentSort: String, CaseIterable, Identifiable {
 }
 
 enum Formatters {
+    /// Mantido para o que já fala sempre em português (limites de velocidade no campo).
     static let brazil = Locale(identifier: "pt_BR")
 
-    private static let decimal = FloatingPointFormatStyle<Double>(locale: brazil)
-        .precision(.fractionLength(0...1))
-        .grouping(.never)
+    static var locale: Locale { AppLanguage.current.locale }
 
-    private static let ratioStyle = decimal.precision(.fractionLength(0...2))
+    private static var decimal: FloatingPointFormatStyle<Double> {
+        FloatingPointFormatStyle<Double>(locale: locale)
+            .precision(.fractionLength(0...1))
+            .grouping(.never)
+    }
+
+    private static var ratioStyle: FloatingPointFormatStyle<Double> { decimal.precision(.fractionLength(0...2)) }
     private static let units = ["B", "KB", "MB", "GB", "TB", "PB", "EB"]
 
     static func bytes(_ value: Int64) -> String {
@@ -361,12 +404,34 @@ enum Formatters {
         "\(bytes(bytesPerSec))/s"
     }
 
+    /// Só o número da velocidade em MB/s, para o gráfico e as linhas ("9,8").
+    static func megabytesPerSecond(_ bytesPerSec: Int64) -> String {
+        let value = Double(max(0, bytesPerSec)) / 1_000_000
+        let style = FloatingPointFormatStyle<Double>(locale: locale)
+            .precision(.fractionLength(value >= 100 || value == 0 ? 0...0 : 1...1))
+            .grouping(.never)
+        return value.formatted(style)
+    }
+
     static func percent(_ fraction: Double) -> String {
-        "\(Int((min(max(fraction, 0), 1) * 100).rounded()))%"
+        "\(Int((min(max(fraction, 0), 1) * 100).rounded(.down)))%"
     }
 
     static func ratio(_ value: Double) -> String {
         value.formatted(ratioStyle)
+    }
+
+    /// Razão sempre com uma casa ao lado do ícone ("1,0", "0,42"), como na especificação.
+    static func ratioShort(_ value: Double) -> String {
+        let clamped = max(0, value)
+        let style = FloatingPointFormatStyle<Double>(locale: locale)
+            .precision(.fractionLength(clamped < 1 ? 2...2 : 1...1))
+            .grouping(.never)
+        return clamped.formatted(style)
+    }
+
+    static func count(_ value: Int) -> String {
+        value.formatted(.number.locale(locale))
     }
 
     static func eta(_ seconds: Int64) -> String {
@@ -416,7 +481,7 @@ enum SpeedLimit {
 
     static func parse(_ input: String) throws -> Int64 {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if text.isEmpty || text == "sem limite" { return 0 }
+        if text.isEmpty || text == "sem limite" || text == "no limit" { return 0 }
         let nsText = text as NSString
         guard let match = pattern.firstMatch(in: text, range: NSRange(location: 0, length: nsText.length)),
               let amount = Double(nsText.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: ".")) else {
@@ -430,7 +495,7 @@ enum SpeedLimit {
     }
 
     static func fieldText(_ value: Int64) -> String {
-        if value == 0 { return "Sem limite" }
+        if value == 0 { return tr("Sem limite", "No limit") }
         if value.isMultiple(of: 1_000_000_000) { return "\(value / 1_000_000_000) GB/s" }
         if value.isMultiple(of: 1_000_000) { return "\(value / 1_000_000) MB/s" }
         if value.isMultiple(of: 1_000) { return "\(value / 1_000) KB/s" }
@@ -537,6 +602,9 @@ struct WaterlineCurve: Equatable, Sendable {
 
     let uploadNormalized: [Double]
     let downloadNormalized: [Double]
+    /// Picos dos últimos 10 minutos, em bytes por segundo, para o resumo falado.
+    let uploadPeak: Double
+    let downloadPeak: Double
 
     init(bands: [SpeedHistory.Band?]) {
         let padded: [SpeedHistory.Band?]
@@ -548,8 +616,10 @@ struct WaterlineCurve: Equatable, Sendable {
             padded = Array(repeating: nil, count: Self.bandCount - bands.count) + bands
         }
 
-        let uploadScale = max(Self.scaleFloor, padded.lazy.compactMap { $0?.uploadSpeed }.max() ?? 0)
-        let downloadScale = max(Self.scaleFloor, padded.lazy.compactMap { $0?.downloadSpeed }.max() ?? 0)
+        uploadPeak = padded.lazy.compactMap { $0?.uploadSpeed }.max() ?? 0
+        downloadPeak = padded.lazy.compactMap { $0?.downloadSpeed }.max() ?? 0
+        let uploadScale = max(Self.scaleFloor, uploadPeak)
+        let downloadScale = max(Self.scaleFloor, downloadPeak)
 
         uploadNormalized = padded.map { band in
             guard let value = band?.uploadSpeed, value > 0 else { return 0 }
@@ -627,25 +697,28 @@ struct TorrentErrorText: Equatable {
             let volume = savePath.hasPrefix("/Volumes/")
                 ? savePath.dropFirst("/Volumes/".count).split(separator: "/").first.map(String.init)
                 : nil
-            short = "Disco desconectado"
+            short = tr("Disco desconectado", "Disk disconnected")
             if let volume {
-                explanation = "O disco “\(volume)” foi desconectado. Conecte o disco de novo, ou mostre onde a pasta está agora."
+                explanation = tr("O disco “\(volume)” foi desconectado. Conecte o disco de novo, ou mostre onde a pasta está agora.",
+                                  "The disk “\(volume)” was disconnected. Connect it again, or show where the folder is now.")
             } else {
                 explanation = error.message
             }
         case .missingFolder:
-            short = "Pasta não encontrada"
+            short = tr("Pasta não encontrada", "Folder not found")
             let name = (savePath as NSString).lastPathComponent
-            explanation = "A pasta “\(name)” não está mais onde estava. Mostre onde ela está agora, ou crie a pasta de novo e tente de novo."
+            explanation = tr("A pasta “\(name)” não está mais onde estava. Mostre onde ela está agora, ou crie a pasta de novo e tente de novo.",
+                              "The folder “\(name)” isn’t where it was. Show where it is now, or create it again and retry.")
         case .diskFull:
             if let missingBytes, missingBytes > 0 {
-                short = "Disco cheio · faltam \(Formatters.bytes(missingBytes))"
+                short = tr("Disco cheio · faltam \(Formatters.bytes(missingBytes))", "Disk full · \(Formatters.bytes(missingBytes)) short")
             } else {
-                short = "Disco cheio"
+                short = tr("Disco cheio", "Disk full")
             }
-            explanation = "O disco onde ele baixa ficou sem espaço. Libere espaço e tente de novo."
+            explanation = tr("O disco onde ele baixa ficou sem espaço. Libere espaço e tente de novo.",
+                              "The disk it downloads to is full. Free up space and try again.")
         case .other:
-            short = "Parou com erro"
+            short = tr("Parou com erro", "Stopped with an error")
             explanation = error.message
         }
     }

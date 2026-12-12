@@ -316,10 +316,10 @@ final class MainWindowTests: XCTestCase {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 DispatchQueue.main.async { continuation.resume() }
             }
-            for (button, centerX) in zip(buttons, [24.0, 47.0, 70.0]) {
+            for (button, centerX) in zip(buttons, [27.0, 50.0, 73.0]) {
                 let frame = button.convert(button.bounds, to: nil)
                 XCTAssertEqual(frame.midX, centerX, accuracy: 0.5)
-                XCTAssertEqual(window.frame.height - frame.midY, 21, accuracy: 0.5)
+                XCTAssertEqual(window.frame.height - frame.midY, 26, accuracy: 0.5)
             }
         }
     }

@@ -17,9 +17,9 @@ final class WatchFolder {
 
         var label: String {
             switch self {
-            case .trash: return "Vai para a Lixeira"
-            case .keep: return "Fica na pasta"
-            case .subfolder: return "Vai para a subpasta “Adicionados”"
+            case .trash: return tr("Vai para a Lixeira", "Goes to the Bin")
+            case .keep: return tr("Fica na pasta", "Stays in the folder")
+            case .subfolder: return tr("Vai para a subpasta “Adicionados”", "Goes to the “Adicionados” subfolder")
             }
         }
     }

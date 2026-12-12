@@ -15,7 +15,7 @@ enum DroppedItem: Equatable {
             let name = URLComponents(string: link)?.queryItems?
                 .first(where: { $0.name.lowercased() == "dn" })?.value
             if let name, !name.isEmpty { return name }
-            return "Link magnet"
+            return tr("Link magnet", "Magnet link")
         }
     }
 
@@ -55,23 +55,25 @@ struct DropVeil: ViewModifier {
             .overlay {
                 if isTargeted {
                     veil.allowsHitTesting(false)
+                        .transition(.opacity)
                 }
             }
+            .animation(Motion.fade, value: isTargeted)
     }
 
+    /// Horizonte: borda interna de 2 em cobalto e "Solte para adicionar", em 150 ms.
     private var veil: some View {
         ZStack {
-            WindowColor.content.opacity(0.9)
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(WindowColor.receive, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                .padding(14)
-            VStack(spacing: 14) {
-                TorrentGlyphView(state: TorrentGlyphState(kind: .metadata(returned: false)), size: 64)
-                Text("Solte para adicionar")
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
+            WindowColor.content.opacity(0.88)
+            Rectangle()
+                .strokeBorder(WindowColor.receive, lineWidth: 2)
+            VStack(spacing: 12) {
+                TorrentGlyphView(state: TorrentGlyphState(kind: .metadata(returned: false)), size: 44, cut: WindowColor.content)
+                Text(tr("Solte para adicionar", "Drop to add"))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(WindowColor.text)
                 if let preview {
-                    Text("\(preview) · entra em Chegando")
+                    Text(tr("\(preview) · entra em Chegando", "\(preview) · goes to Arriving"))
                         .font(.system(size: 13))
                         .foregroundStyle(WindowColor.secondary)
                         .lineLimit(1)

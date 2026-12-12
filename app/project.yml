@@ -1,6 +1,7 @@
 name: Mare
 options:
   bundleIdPrefix: com.mare
+  developmentLanguage: pt-BR
   deploymentTarget:
     macOS: "14.0"
   xcodeVersion: "16.0"
@@ -30,20 +31,24 @@ targets:
       # O pacote continua sem acento (Mare.app, Mare Debug.app); o Finder mostra o nome
       # de exibição localizado (decisão de 06/12). O texto vem de MARE_DISPLAY_NAME, que
       # muda por configuração, por isso o arquivo é gerado aqui e não fica no repositório.
-      # Só a região de desenvolvimento ganha .lproj, para não trocar o idioma do app.
+      # O app fala português do Brasil e inglês britânico pelo idioma do sistema (pedido de
+      # 11/12): cada um ganha seu .lproj, e é por eles que o macOS escolhe o idioma.
       # O macOS só aplica o nome localizado quando o Info.plist traz o nome do arquivo
       # (PRODUCT_NAME, sem acento) em CFBundleDisplayName e CFBundleName.
       - name: Nome de exibição localizado
         basedOnDependencyAnalysis: false
         outputFiles:
-          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/$(DEVELOPMENT_LANGUAGE).lproj/InfoPlist.strings
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/pt-BR.lproj/InfoPlist.strings
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/en-GB.lproj/InfoPlist.strings
         script: |
           set -euo pipefail
-          dir="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/${DEVELOPMENT_LANGUAGE}.lproj"
-          mkdir -p "$dir"
-          printf '"CFBundleDisplayName" = "%s";\n"CFBundleName" = "%s";\n' \
-            "$MARE_DISPLAY_NAME" "$MARE_DISPLAY_NAME" > "$dir/InfoPlist.strings"
-          plutil -convert binary1 "$dir/InfoPlist.strings"
+          for lang in pt-BR en-GB; do
+            dir="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/${lang}.lproj"
+            mkdir -p "$dir"
+            printf '"CFBundleDisplayName" = "%s";\n"CFBundleName" = "%s";\n' \
+              "$MARE_DISPLAY_NAME" "$MARE_DISPLAY_NAME" > "$dir/InfoPlist.strings"
+            plutil -convert binary1 "$dir/InfoPlist.strings"
+          done
     settings:
       base:
         PRODUCT_MODULE_NAME: Mare

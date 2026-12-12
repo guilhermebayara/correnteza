@@ -53,6 +53,12 @@ final class OutsidePreferences {
         static let speedInMenuBar = "speedInMenuBar"
         static let keepAwake = "keepAwakeWhileDownloading"
         static let loginInitialized = "openAtLoginInitialized"
+        static let showInMenuBar = "showInMenuBar"
+    }
+
+    /// Item na barra de menus (pedido de 11/12): ligado por padrão, a pessoa pode ocultar nos Ajustes.
+    var showInMenuBar: Bool {
+        didSet { defaults.set(showInMenuBar, forKey: Key.showInMenuBar) }
     }
 
     var speedInMenuBar: Bool {
@@ -97,6 +103,7 @@ final class OutsidePreferences {
         self.login = login
         speedInMenuBar = defaults.object(forKey: Key.speedInMenuBar) as? Bool ?? true
         keepAwake = defaults.object(forKey: Key.keepAwake) as? Bool ?? true
+        showInMenuBar = defaults.object(forKey: Key.showInMenuBar) as? Bool ?? true
         openAtLogin = login.isEnabled()
     }
 

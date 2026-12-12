@@ -2352,10 +2352,10 @@ func (m *Manager) ConfigureFiles(infoHash string, req model.UpdateFilesRequest) 
 			seen[index] = true
 		}
 	}
-	if e.move != nil || e.moving || req.SavePath != nil && !e.awaitingSelection {
+	if e.move != nil || e.moving || (req.SavePath != nil || req.SelectAll) && !e.awaitingSelection {
 		return model.Torrent{}, ErrConflict
 	}
-	if !e.metadataReady && (len(req.Files) != 0 || req.SavePath == nil && req.Sequential == nil && req.Order == nil) {
+	if !e.metadataReady && (len(req.Files) != 0 || req.SavePath == nil && req.Sequential == nil && req.Order == nil && !req.SelectAll) {
 		return model.Torrent{}, ErrNoMetadata
 	}
 	for _, u := range req.Files {
@@ -2402,7 +2402,20 @@ func (m *Manager) ConfigureFiles(infoHash string, req model.UpdateFilesRequest) 
 			e.filePriorities[idx] = *u.Priority
 		}
 	}
-	confirming := e.awaitingSelection && e.selectedFileCount > 0
+	// Baixar tudo: com a lista conhecida, marca cada arquivo; sem ela, a espera acaba
+	// agora e onMetadataReadyLocked marca tudo e abre o armazenamento quando chegar.
+	selectAllPending := req.SelectAll && e.awaitingSelection && !e.metadataReady
+	if req.SelectAll && e.awaitingSelection && e.metadataReady {
+		if len(req.Files) == 0 {
+			e.selectedFiles = copySelectedMap(e.selectedFiles)
+		}
+		for idx, f := range files {
+			if !isFileSelected(e.selectedFiles, idx) {
+				e.setFileSelected(f, idx, true)
+			}
+		}
+	}
+	confirming := e.awaitingSelection && (e.selectedFileCount > 0 || selectAllPending)
 	if confirming {
 		e.awaitingSelection = false
 		e.waitingDirectory = nil
@@ -2422,7 +2435,7 @@ func (m *Manager) ConfigureFiles(infoHash string, req model.UpdateFilesRequest) 
 			m.releaseSelectionPathLocked(old.savePath, old.waitingDirectory)
 		}
 	}
-	if confirming && (req.SavePath == nil || e.err == nil || e.errorPath() == e.downloadPath) {
+	if confirming && e.metadataReady && (req.SavePath == nil || e.err == nil || e.errorPath() == e.downloadPath) {
 		e.err = m.prepareReservedDirectory(e)
 		if e.err == nil {
 			e.err = m.openDeferredLocked(e)
@@ -2433,7 +2446,7 @@ func (m *Manager) ConfigureFiles(infoHash string, req model.UpdateFilesRequest) 
 		_, _ = m.beginVerifyLocked(e)
 	} else {
 		applyFilePriorities(e)
-		if confirming && e.err == nil && !e.paused {
+		if confirming && e.metadataReady && e.err == nil && !e.paused {
 			e.t.AllowDataDownload()
 			e.t.AllowDataUpload()
 		}

@@ -1,15 +1,17 @@
 import AppKit
 import SwiftUI
 
+/// Janela principal da Horizonte: barra lateral recolhível, barra de ferramentas de 52,
+/// gráfico espelhado e a lista por etapa. A aparência segue o que está nos Ajustes.
 struct ContentView: View {
     @Environment(EngineManager.self) private var engineManager
     @Environment(TorrentStore.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var onRegisterOpenWindow: (@MainActor @escaping () -> Void) -> Void = { _ in }
 
     @AppStorage("torrentSort") private var sort: TorrentSort = .recent
-    @State private var sidebarHidden = false
     @State private var linkSheet: LinkSheetRequest?
     @State private var isCleanupPresented = false
     @State private var selectionAnchor: String?
@@ -18,66 +20,50 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 700
-            let showsSidebar = !compact && !sidebarHidden
+            let showsSidebar = !compact && !store.sidebarHidden
             HStack(spacing: 0) {
-                if showsSidebar { SidebarView() }
+                SidebarView()
+                    .frame(width: showsSidebar ? SidebarView.width : 0, alignment: .trailing)
+                    .clipped()
+                    .accessibilityHidden(!showsSidebar)
 
                 VStack(spacing: 0) {
-                    header(compact: compact, showsSidebar: showsSidebar)
-                    WindowDivider()
+                    toolbar(compact: compact, showsSidebar: showsSidebar)
                     TransferSummaryView(compact: compact)
-                    WindowDivider()
-                    TorrentListView(compact: compact, sort: sort, onSelect: select, onCleanup: {
-                        isCleanupPresented = true
-                    })
+                    TorrentListView(
+                        compact: compact, sort: sort, onSelect: select,
+                        onCleanup: { isCleanupPresented = true },
+                        onAdd: { MainActions.chooseTorrentFiles(store: store) }
+                    )
                     TorrentSelectionBar()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .modifier(DropVeil())
             }
             .overlay(alignment: .topLeading) {
-                if !compact {
-                    Button {
-                        sidebarHidden.toggle()
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                            .font(.system(size: 14))
-                            .foregroundStyle(WindowColor.tertiary)
-                            .frame(width: WindowTrafficLights.sidebarButtonSize, height: WindowTrafficLights.sidebarButtonSize)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(showsSidebar ? "Ocultar barra lateral" : "Mostrar barra lateral")
-                    .accessibilityLabel(showsSidebar ? "Ocultar barra lateral" : "Mostrar barra lateral")
-                    .padding(.leading, WindowTrafficLights.sidebarButtonLeading)
-                    .padding(.top, (WindowTrafficLights.stripHeight - WindowTrafficLights.sidebarButtonSize) / 2)
-                }
+                if !compact { sidebarButton(showsSidebar: showsSidebar) }
             }
+            .animation(Motion.unlessReduced(Motion.sidebar, reduceMotion), value: showsSidebar)
             .onChange(of: compact, initial: true) { _, compact in
                 store.isSearchAvailable = !compact
                 if compact { searchFocused = false }
             }
         }
         .ignoresSafeArea(.container, edges: .top)
-        .frame(minWidth: 420, minHeight: 480)
+        .frame(minWidth: 620, minHeight: 480)
         .background(WindowColor.content)
         .foregroundStyle(WindowColor.text)
-        .preferredColorScheme(.dark)
         .sheet(item: $linkSheet) { request in
             AddLinkSheet(initialLink: request.link) { uri in
                 Task { await store.addMagnet(uri: uri, source: .pasted) }
             }
-        }
-        .sheet(item: choosingBinding) { item in
-            ChooseFilesSheet(torrent: item.torrent, source: store.sources[item.torrent.id])
-                .environment(store)
         }
         .sheet(isPresented: $isCleanupPresented) {
             CleanupSheet(torrents: store.returnedTorrents(sortedBy: sort)) { actions in
                 await store.performCleanup(actions)
             }
         }
-        .alert("Erro", isPresented: Binding(
+        .alert(tr("Erro", "Error"), isPresented: Binding(
             get: { store.lastError != nil },
             set: { if !$0 { store.lastError = nil } }
         )) {
@@ -93,6 +79,14 @@ struct ContentView: View {
             store.cleanupRequested = false
             if !store.returnedTorrents(sortedBy: sort).isEmpty { isCleanupPresented = true }
         }
+        .onChange(of: store.linkSheetRequested, initial: true) { _, requested in
+            guard requested else { return }
+            store.linkSheetRequested = false
+            linkSheet = LinkSheetRequest(link: "")
+        }
+        .onChange(of: store.searchFocusRequest) {
+            if store.isSearchAvailable { searchFocused = true }
+        }
         .background {
             WindowVisibilityBridge(
                 onVisible: { store.setWindowVisible(true) },
@@ -103,69 +97,82 @@ struct ContentView: View {
         }
     }
 
-    private var choosingBinding: Binding<ChoosingItem?> {
-        Binding(
-            get: {
-                guard let id = store.choosingTorrentID,
-                      let torrent = store.torrents.first(where: { $0.id == id && $0.isAwaitingChoice }) else { return nil }
-                return ChoosingItem(torrent: torrent)
-            },
-            set: { if $0 == nil { store.choosingTorrentID = nil } }
-        )
+    /// Botão de recolher: alinhado à direita no cabeçalho da barra lateral (10 da borda);
+    /// com ela recolhida, vai para logo depois dos botões da janela.
+    private func sidebarButton(showsSidebar: Bool) -> some View {
+        let size = WindowTrafficLights.sidebarButtonSize
+        let leading = showsSidebar ? SidebarView.width - 10 - size : WindowTrafficLights.sidebarButtonLeading
+        let label = showsSidebar
+            ? tr("Ocultar barra lateral", "Hide sidebar")
+            : tr("Mostrar barra lateral", "Show sidebar")
+        return Button {
+            store.sidebarHidden.toggle()
+        } label: {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 14))
+                .foregroundStyle(WindowColor.tertiary)
+                .frame(width: size, height: size)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(label + " (⌃⌘S)")
+        .accessibilityLabel(label)
+        .padding(.leading, leading)
+        .padding(.top, (WindowTrafficLights.stripHeight - size) / 2)
     }
 
-    private func header(compact: Bool, showsSidebar: Bool) -> some View {
-        let alignedToTrafficLights = compact || !showsSidebar
-        return HStack(spacing: 12) {
+    private func toolbar(compact: Bool, showsSidebar: Bool) -> some View {
+        let leading: CGFloat
+        if compact {
+            leading = WindowTrafficLights.sidebarButtonLeading
+        } else if showsSidebar {
+            leading = 20
+        } else {
+            leading = WindowTrafficLights.sidebarButtonLeading + WindowTrafficLights.sidebarButtonSize + 10
+        }
+        return HStack(spacing: 10) {
             if compact {
-                Spacer(minLength: WindowTrafficLights.sidebarButtonLeading)
                 filterMenu
-            } else if showsSidebar {
-                Text(store.selectedFilter.rawValue)
-                    .font(.system(size: 15, weight: .semibold))
-                Spacer(minLength: 4)
             } else {
-                Text(store.selectedFilter.rawValue)
+                Text(store.selectedFilter.title)
                     .font(.system(size: 15, weight: .semibold))
-                    .padding(.leading, 100)
-                Spacer(minLength: 4)
+                    .lineLimit(1)
             }
-
+            Spacer(minLength: 8)
             if !compact { searchField }
-
             Button {
-                linkSheet = LinkSheetRequest(link: "")
+                MainActions.chooseTorrentFiles(store: store)
             } label: {
                 if compact {
-                    Image(systemName: "plus").accessibilityLabel("Adicionar")
+                    Image(systemName: "plus").accessibilityLabel(tr("Adicionar", "Add"))
                 } else {
-                    Text("Adicionar")
+                    Text(tr("Adicionar", "Add"))
                 }
             }
-            .buttonStyle(WindowButtonStyle.primary(horizontalPadding: compact ? 0 : 14))
+            .buttonStyle(WindowButtonStyle.primary(horizontalPadding: compact ? 9 : 14))
             .disabled(!engineManager.state.isRunning)
-            .help("Adicionar")
+            .help(tr("Adicionar arquivos .torrent (⌘O). Para magnet, ⌘V.", "Add .torrent files (⌘O). For a magnet link, ⌘V."))
         }
-        .padding(.horizontal, compact ? 16 : 24)
-        .frame(height: alignedToTrafficLights ? WindowTrafficLights.stripHeight : 52)
-        .frame(height: 52, alignment: alignedToTrafficLights ? .top : .center)
+        .padding(.leading, leading)
+        .padding(.trailing, 14)
+        .frame(height: WindowTrafficLights.stripHeight)
     }
 
     private var filterMenu: some View {
         let counts = store.counts
         return Menu {
             ForEach(SidebarFilter.allCases) { filter in
-                Button("\(filter.rawValue) (\(counts[filter, default: 0]))") {
+                Button("\(filter.title) (\(Formatters.count(counts[filter, default: 0])))") {
                     store.selectedFilter = filter
                 }
             }
         } label: {
-            Text(store.selectedFilter.rawValue)
+            Text(store.selectedFilter.title)
                 .font(.system(size: 13, weight: .medium))
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .accessibilityLabel("Filtro, \(store.selectedFilter.rawValue)")
+        .accessibilityLabel(tr("Filtro, \(store.selectedFilter.title)", "Filter, \(store.selectedFilter.title)"))
     }
 
     private var searchField: some View {
@@ -174,18 +181,19 @@ struct ContentView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(WindowColor.tertiary)
                 .accessibilityHidden(true)
-            TextField("Buscar", text: $store.searchText)
+            TextField(tr("Buscar", "Search"), text: $store.searchText)
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
         }
         .font(.system(size: 13))
         .padding(.horizontal, 12)
         .frame(width: 200, height: 30)
-        .background(WindowColor.field, in: RoundedRectangle(cornerRadius: 15))
-        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(WindowColor.fieldEdge) }
+        .background(WindowColor.field, in: Capsule())
+        .overlay { Capsule().strokeBorder(WindowColor.fieldEdge) }
     }
 
-    private func select(_ id: String, checkbox: Bool, in visible: [String]) {
+    /// Clique escolhe um; Cmd soma ou tira; Shift estende a partir do último.
+    private func select(_ id: String, in visible: [String]) {
         searchFocused = false
         let modifiers = NSApp.currentEvent?.modifierFlags ?? []
         if modifiers.contains(.shift), let selectionAnchor,
@@ -193,8 +201,7 @@ struct ContentView: View {
             store.selectedTorrentIDs.formUnion(visible[min(anchor, end)...max(anchor, end)])
             return
         }
-
-        if checkbox || modifiers.contains(.command) {
+        if modifiers.contains(.command) {
             if store.selectedTorrentIDs.remove(id) == nil { store.selectedTorrentIDs.insert(id) }
         } else {
             store.selectedTorrentIDs = [id]
@@ -202,30 +209,33 @@ struct ContentView: View {
         selectionAnchor = id
     }
 
+    /// Teclas que dependem de onde está o foco: fora de um campo de texto, Cmd-V adiciona o
+    /// magnet, Delete tira da lista e Cmd-Delete apaga com os arquivos.
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard linkSheet == nil, !isCleanupPresented, store.choosingTorrentID == nil else { return false }
+        guard linkSheet == nil, !isCleanupPresented else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        // Cmd-V fora de um campo de texto abre a folha com o link: a área de transferência
-        // só é lida por ação da pessoa (decisão de 10/12).
-        if modifiers == .command, event.charactersIgnoringModifiers == "v",
-           !(event.window?.firstResponder is NSTextView), engineManager.state.isRunning {
-            if let link = PasteShortcut.magnet(in: .general) {
-                linkSheet = LinkSheetRequest(link: link)
+        let editingText = event.window?.firstResponder is NSTextView
+        if modifiers == .command, event.charactersIgnoringModifiers == "v", !editingText,
+           engineManager.state.isRunning {
+            return MainActions.pasteMagnet(store: store)
+        }
+        // Delete (51) e Delete para a frente (117).
+        if !editingText, event.keyCode == 51 || event.keyCode == 117, !store.selectedTorrentIDs.isEmpty {
+            if modifiers.isEmpty {
+                MainActions.removeSelection(store: store, deleteFiles: false)
                 return true
             }
-            return false
-        }
-        if modifiers == .command, event.charactersIgnoringModifiers == "f", store.isSearchAvailable {
-            searchFocused = true
-            return true
+            if modifiers == .command {
+                MainActions.removeSelection(store: store, deleteFiles: true)
+                return true
+            }
         }
         if modifiers.isEmpty, event.keyCode == 53, !store.selectedTorrentIDs.isEmpty {
             store.selectedTorrentIDs.removeAll()
             selectionAnchor = nil
             return true
         }
-        if modifiers == .command, event.charactersIgnoringModifiers == "a",
-           !(event.window?.firstResponder is NSTextView) {
+        if modifiers == .command, event.charactersIgnoringModifiers == "a", !editingText {
             let visible = store.visibleTorrents(sortedBy: sort)
             store.selectedTorrentIDs = Set(visible.map(\.id))
             selectionAnchor = visible.first?.id
@@ -238,12 +248,6 @@ struct ContentView: View {
 private struct LinkSheetRequest: Identifiable {
     let id = UUID()
     let link: String
-}
-
-/// A folha de arquivos guarda uma foto do torrent ao abrir; muda só quando ele muda de id.
-private struct ChoosingItem: Identifiable {
-    let torrent: Torrent
-    var id: String { torrent.id }
 }
 
 private struct WindowVisibilityBridge: NSViewRepresentable {
@@ -305,10 +309,10 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
             detach()
             observedWindow = window
             guard let window else { return }
-            window.appearance = NSAppearance(named: .darkAqua)
+            // A aparência vem do app (Ajustes > Aparência); a janela não força escuro nem claro.
             window.titlebarAppearsTransparent = true
             window.titlebarSeparatorStyle = .none
-            window.backgroundColor = NSColor(srgbRed: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
+            window.backgroundColor = WindowColor.contentNS
             window.isMovableByWindowBackground = true
             reportVisible()
 
