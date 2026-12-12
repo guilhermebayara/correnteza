@@ -303,3 +303,7 @@ Leituras do coordenador ao construir, para o Gui corrigir se quiser:
 - A pasta `versoes/` fica na raiz, ao lado do CHANGELOG.md, e entra inteira no pacote. O versoes.json traz os textos nos dois idiomas do app.
 - As notas não abrem quando o Maré abre sozinho no login; aparecem na próxima abertura.
 - O CHANGELOG.md segue com "Ainda não lançado" no topo (decisão de 08/12). A 0.1.0 virou uma linha em "Antes da 1.0".
+
+## 12/12/2026, Gui: rodada 1.1.0 e links magnet
+
+As notas de versão, o histórico e o Sobre (PR 37) vão à produção como 1.1.0, pela regra de versões: funcionalidade nova sobe a MENOR. A etapa 5 passa a ser 1.2. Na mesma rodada entra a linha "Abrir links magnet no Maré" nos Ajustes, em "Fora da janela", com o botão "Usar o Maré": o macOS pede confirmação e passa a abrir os links magnet no app em que a pessoa clicou.
