@@ -122,8 +122,9 @@ struct ReleaseNotesView: View {
     let onContinue: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 22) {
+        HStack(alignment: .top, spacing: 22) {
             VersionIconView(icon: version.icone, size: 128)
+                .padding(.top, 4)
             VStack(alignment: .leading, spacing: 0) {
                 Text(tr("Novidades do Maré", "What’s new in Maré"))
                     .font(.system(size: 12))
@@ -151,7 +152,7 @@ struct ReleaseNotesView: View {
                 }
                 .padding(.top, 16)
             }
-            .frame(width: 400, alignment: .leading)
+            .frame(width: 440, alignment: .leading)
         }
         .padding(.horizontal, 28)
         .padding(.top, 40)
@@ -170,20 +171,26 @@ struct VersionHistoryView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(catalog.newestFirst) { version in
-                    if version.maior != catalog.newestFirst.first?.maior { WindowDivider() }
-                    row(version)
-                }
-            }
-            .padding(.horizontal, 22)
-            .padding(.top, 8)
-            .padding(.bottom, 18)
+        // Com poucas versões a janela cresce só o necessário; a rolagem entra quando passa de 520.
+        ViewThatFits(in: .vertical) {
+            list
+            ScrollView { list }
         }
-        .frame(width: 560, height: 460)
+        .frame(width: 560)
+        .frame(maxHeight: 520)
         .padding(.top, 28)
         .background(WindowColor.content)
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(catalog.newestFirst) { version in
+                if version.maior != catalog.newestFirst.first?.maior { WindowDivider() }
+                row(version)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 10)
     }
 
     private func row(_ version: MajorVersion) -> some View {
