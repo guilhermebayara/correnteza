@@ -1,7 +1,7 @@
 # Painel: Correnteza (app Maré)
 
 Situação, decisões que pesam agora, regras do projeto e onde. A fila está em docs/a-construir.md. Regras comuns em https://github.com/guilhermebayara/gestao (painel-gestao.md). Quem escreve aqui é o coordenador do Maré, no Claude Code, a cada merge ou decisão.
-Atualizado: 12/12 (ícones de versão e changelog, decisão do Gui; construção no PR tst-versoes).
+Atualizado: 12/12 (1.1.0 com notas de versão e links magnet).
 
 Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em definição se vira produto (Gui, 05/12).
 
@@ -11,7 +11,7 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 - O Gui ainda não usa o app no dia a dia; hoje usa o Folx. Vai instalar o app de uso em /Applications com `./scripts/instalar.sh` quando o core estiver bom.
 - Na main: fundação (PR 1), motor (PR 2), ajustes do motor (PR 3), janela principal (PR 4), Maré com a janela no conceito Ciclo (PR 5, `967a560`), painel no repositório (PR 6), medição de uso pelo Analise (PR 8), registro do ícone Nácar (PR 9) a COR-19 (PR 10, `e7b4189`) as lacunas de interface da COR-17 (COR-20, PR 11), apagar com os arquivos para a Lixeira (PR 15, `e3f0f95`) a API local do motor (PR 17, `413b0cd`) e o token do motor pelo stdin, fora do `ps` (PR 19, `073888c`, feito pelo Codex no Mac e revisado pelo Claude) e o ícone Nácar montado no `Mare.icon` (PR 21, prévias dos seis modos aprovadas pelo Gui em 10/12) e o motor da etapa 3 (PR 24, `60463c0`, Codex Astra High revisado pelo Claude): escolha antes de baixar, pasta de incompletos com mover ao concluir e Localizar pasta.
 - Apagar com os arquivos vai para a Lixeira do macOS (Gui, 09/12, decisões): o motor lista o que conferiu e o app move. Sete leituras do Codex; a sétima voltou limpa. Testado no Mac: Go 94/94 e app 41/41 com os dois PRs juntos. Ao retomar, o motor reabre o armazenamento do torrent, e um arquivo do destino com mais de um link físico é recusado.
-- Etapa 3 na main (PRs 24, 26 e 27) e etapa 4 na main (PR 32, `63eca8a`). Interface Horizonte na main (PR 35, especificação de 12/12, https://claude.ai/artifact/D5ZseUcGcC2GVCqWatR4aZ), com os pedidos de 11/12. 1.0 Arpoador em produção (12/12): `producao` neste commit, app instalado em Aplicativos. Próximo: a etapa 5, como 1.1.
+- Etapa 3 na main (PRs 24, 26 e 27) e etapa 4 na main (PR 32, `63eca8a`). Interface Horizonte na main (PR 35, especificação de 12/12, https://claude.ai/artifact/D5ZseUcGcC2GVCqWatR4aZ), com os pedidos de 11/12. 1.1.0 em produção (12/12): notas de versão, histórico, Sobre (PR 37) e o botão dos links magnet nos Ajustes. Próximo: a etapa 5, como 1.2.
 - Plano do core (Gui, 05/12): cinco etapas de construção, cada uma seguida de revisão, salvo decisão do Gui caso a caso:
   1. Motor: na main.
   2. Janela principal: na main; Maré e conceito Ciclo no PR 5.
@@ -34,7 +34,7 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 - Ferramentas (Gui, 07/12): o Maré está no Claude Code pelo coordenador desde o reset de 07/12. Compilar e testar no Xcode usa o Remote Control no Mac, com aviso antes. Revisão de outra família pelo prompt em docs/revisoes/. Registro em docs/decisoes.md.
 - Horizonte (Gui, 12/12): paleta nácar e cobalto, aparência pelo sistema com escolha nos Ajustes, gráfico espelhado, lista por etapa em cartões, janela de escolha ao adicionar. Com ela, os pedidos de 11/12: português do Brasil e inglês britânico pelo sistema, item da barra de menus ocultável, Adicionar pelo painel do Finder, Cmd-V com magnet direto.
 - Uso (Gui, 07/12): o Maré não cria telemetria própria. O Analise mede por um cliente Swift comum; quando existir, listamos os eventos (em espera no "a construir").
-- Versão: **1.0.0 Arpoador** em produção (Gui, 12/12), só torrent; a etapa 5 vira 1.1. Série de nomes da MAIOR: praias de grandes cidades, o Rio pode se repetir. Regra comum na seção "Versões" do painel-gestao.md.
+- Versão: **1.1.0** (Arpoador) em produção (Gui, 12/12), só torrent; a etapa 5 vira 1.2. Série de nomes da MAIOR: praias de grandes cidades, o Rio pode se repetir. Regra comum na seção "Versões" do painel-gestao.md.
 - Ícones de versão (Gui, 12/12): o Nácar fica; cada MAIOR ganha um ícone Perfil à parte, nas notas de versão, no histórico (menu Ajuda), no Sobre, no CHANGELOG.md e no README. Fonte única em versoes/versoes.json. Desenho: https://claude.ai/artifact/NaWcwagKcst7E5E2ug6b5T
 - Nome (Gui, 05/12): **Maré**. Forma interna sem acento ("mare") em bundle, binário e arquivos; Correnteza fica como codinome do repositório e das pastas.
 - Repaginação (Gui, 05/12 e 06/12): conceito pelo ciclo (Chegando, Prontos, Devolvidos), faxina como folha, barra lateral mantida para expansão. O desenho vigente é o da Horizonte (12/12).

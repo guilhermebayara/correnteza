@@ -18,19 +18,70 @@
         "escuro": "#2B2553",
         "textura": "granito"
       },
-      "perfil": { "ponto": [-22.9906, -43.1917], "rumo_central": 268, "campo_graus": 32 },
+      "perfil": {
+        "ponto": [
+          -22.9906,
+          -43.1917
+        ],
+        "rumo_central": 268,
+        "campo_graus": 32
+      },
       "lancamentos": [
+        {
+          "versao": "1.1",
+          "data": "2026-12-12",
+          "itens": [
+            {
+              "tipo": "novo",
+              "pt": "Notas de versão que abrem uma vez depois de uma versão maior, histórico de versões no menu Ajuda e janela Sobre com o selo da praia.",
+              "en": "Release notes that open once after a major version, version history in the Help menu and an About window with the beach badge."
+            },
+            {
+              "tipo": "novo",
+              "pt": "Nos Ajustes, “Usar o Maré” faz os links magnet do navegador abrirem no Maré.",
+              "en": "In Settings, “Use Maré” makes magnet links from the browser open in Maré."
+            }
+          ]
+        },
         {
           "versao": "1.0",
           "data": "2026-12-12",
           "itens": [
-            { "tipo": "novo", "pt": "Janela com o gráfico espelhado: o que chega embaixo, o que você devolve em cima.", "en": "A window with a mirrored graph: what arrives below, what you give back above." },
-            { "tipo": "novo", "pt": "Grupos Chegando, Prontos e Devolvidos.", "en": "Arriving, Ready and Given back groups." },
-            { "tipo": "novo", "pt": "Escolha dos arquivos ao adicionar um torrent.", "en": "Choose the files when you add a torrent." },
-            { "tipo": "novo", "pt": "Painel na barra de menus, com o Modo leve.", "en": "A menu bar panel, with Light mode." },
-            { "tipo": "novo", "pt": "A velocidade aparece no ícone do Dock, também com a janela fechada.", "en": "Speed shows on the Dock icon, even with the window closed." },
-            { "tipo": "novo", "pt": "Apagar com os arquivos manda tudo para a Lixeira.", "en": "Delete with files moves everything to the Bin." },
-            { "tipo": "novo", "pt": "O Maré fala português do Brasil e inglês britânico, pelo idioma do sistema.", "en": "Maré speaks Brazilian Portuguese and British English, following the system language." }
+            {
+              "tipo": "novo",
+              "pt": "Janela com o gráfico espelhado: o que chega embaixo, o que você devolve em cima.",
+              "en": "A window with a mirrored graph: what arrives below, what you give back above."
+            },
+            {
+              "tipo": "novo",
+              "pt": "Grupos Chegando, Prontos e Devolvidos.",
+              "en": "Arriving, Ready and Given back groups."
+            },
+            {
+              "tipo": "novo",
+              "pt": "Escolha dos arquivos ao adicionar um torrent.",
+              "en": "Choose the files when you add a torrent."
+            },
+            {
+              "tipo": "novo",
+              "pt": "Painel na barra de menus, com o Modo leve.",
+              "en": "A menu bar panel, with Light mode."
+            },
+            {
+              "tipo": "novo",
+              "pt": "A velocidade aparece no ícone do Dock, também com a janela fechada.",
+              "en": "Speed shows on the Dock icon, even with the window closed."
+            },
+            {
+              "tipo": "novo",
+              "pt": "Apagar com os arquivos manda tudo para a Lixeira.",
+              "en": "Delete with files moves everything to the Bin."
+            },
+            {
+              "tipo": "novo",
+              "pt": "O Maré fala português do Brasil e inglês britânico, pelo idioma do sistema.",
+              "en": "Maré speaks Brazilian Portuguese and British English, following the system language."
+            }
           ]
         }
       ]

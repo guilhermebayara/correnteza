@@ -6,14 +6,17 @@ O app lê o mesmo conteúdo de `versoes/versoes.json`, nos dois idiomas. Quem mu
 
 ## Ainda não lançado
 
-- Novo: notas de versão que abrem uma vez depois de uma versão maior, histórico de versões no menu Ajuda e janela Sobre com o selo da praia.
-
 ## 1 · Arpoador
 
 <img src="versoes/1-arpoador/arpoador-256.png" width="128" height="128" alt="Ícone da versão Arpoador">
 
 Lançada em 12 de dezembro de 2026.
 Dois Irmãos e a Gávea vistos da pedra, no pôr do sol de dezembro.
+
+### 1.1 · 12 de dezembro de 2026
+
+- Novo: notas de versão que abrem uma vez depois de uma versão maior, histórico de versões no menu Ajuda e janela Sobre com o selo da praia.
+- Novo: nos Ajustes, "Usar o Maré" faz os links magnet do navegador abrirem no Maré.
 
 ### 1.0 · 12 de dezembro de 2026
 
