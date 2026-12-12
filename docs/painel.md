@@ -1,7 +1,7 @@
 # Painel: Correnteza (app Maré)
 
 Situação, decisões que pesam agora, regras do projeto e onde. A fila está em docs/a-construir.md. Regras comuns em https://github.com/guilhermebayara/gestao (painel-gestao.md). Quem escreve aqui é o coordenador do Maré, no Claude Code, a cada merge ou decisão.
-Atualizado: 12/12 (interface Horizonte em construção, branch `tst-horizonte`).
+Atualizado: 12/12 (interface Horizonte na main: PR 35).
 
 Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em definição se vira produto (Gui, 05/12).
 
@@ -11,7 +11,7 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 - O Gui ainda não usa o app no dia a dia; hoje usa o Folx. Vai instalar o app de uso em /Applications com `./scripts/instalar.sh` quando o core estiver bom.
 - Na main: fundação (PR 1), motor (PR 2), ajustes do motor (PR 3), janela principal (PR 4), Maré com a janela no conceito Ciclo (PR 5, `967a560`), painel no repositório (PR 6), medição de uso pelo Analise (PR 8), registro do ícone Nácar (PR 9) a COR-19 (PR 10, `e7b4189`) as lacunas de interface da COR-17 (COR-20, PR 11), apagar com os arquivos para a Lixeira (PR 15, `e3f0f95`) a API local do motor (PR 17, `413b0cd`) e o token do motor pelo stdin, fora do `ps` (PR 19, `073888c`, feito pelo Codex no Mac e revisado pelo Claude) e o ícone Nácar montado no `Mare.icon` (PR 21, prévias dos seis modos aprovadas pelo Gui em 10/12) e o motor da etapa 3 (PR 24, `60463c0`, Codex Astra High revisado pelo Claude): escolha antes de baixar, pasta de incompletos com mover ao concluir e Localizar pasta.
 - Apagar com os arquivos vai para a Lixeira do macOS (Gui, 09/12, decisões): o motor lista o que conferiu e o app move. Sete leituras do Codex; a sétima voltou limpa. Testado no Mac: Go 94/94 e app 41/41 com os dois PRs juntos. Ao retomar, o motor reabre o armazenamento do torrent, e um arquivo do destino com mais de um link físico é recusado.
-- Etapa 3 na main (PRs 24, 26 e 27) e etapa 4 na main (PR 32, `63eca8a`). Agora: interface Horizonte (especificação de 12/12, https://claude.ai/artifact/D5ZseUcGcC2GVCqWatR4aZ), que fecha os pedidos de 11/12; o PR espera a aprovação do Gui.
+- Etapa 3 na main (PRs 24, 26 e 27) e etapa 4 na main (PR 32, `63eca8a`). Interface Horizonte na main (PR 35, especificação de 12/12, https://claude.ai/artifact/D5ZseUcGcC2GVCqWatR4aZ), com os pedidos de 11/12. Próximo: a rodada de produção 1.0 Arpoador.
 - Plano do core (Gui, 05/12): cinco etapas de construção, cada uma seguida de revisão, salvo decisão do Gui caso a caso:
   1. Motor: na main.
   2. Janela principal: na main; Maré e conceito Ciclo no PR 5.

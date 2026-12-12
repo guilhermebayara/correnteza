@@ -4,8 +4,7 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. Interface Horizonte (docs/decisoes.md, 12/12), que fecha também os pedidos de 11/12: bilíngue pelo sistema, item da barra de menus ocultável, Adicionar pelo painel do Finder e Cmd-V com magnet direto. Em construção na branch `tst-horizonte`; o PR espera a aprovação do Gui.
-2. Etapa 5. Antes, pedir ao projeto de chats o conceito dos detalhes do torrent, dos trackers e da linha da porta no pé da barra lateral.
+1. Etapa 5. Antes, pedir ao projeto de chats o conceito dos detalhes do torrent, dos trackers e da linha da porta no pé da barra lateral.
 
 ## Etapa 5: Rede e detalhes
 
