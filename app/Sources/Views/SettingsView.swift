@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Bindable var watchFolder: WatchFolder
     @Bindable var outside: OutsidePreferences
     @AppStorage(AppearanceChoice.defaultsKey) private var appearance: AppearanceChoice = .system
+    @State private var magnet = MagnetHandler()
 
     var body: some View {
         ScrollView {
@@ -148,6 +149,23 @@ struct SettingsView: View {
                             .toggleStyle(.switch)
                             .tint(WindowColor.receive)
                     }
+                    WindowDivider()
+                    settingRow(
+                        title: tr("Abrir links magnet no Maré", "Open magnet links in Maré"),
+                        detail: magnet.isDefault
+                            ? tr("Os links magnet do navegador já abrem no Maré.", "Magnet links from the browser already open in Maré.")
+                            : magnet.failed
+                                ? tr("O macOS não trocou o app. Tente de novo e confirme no aviso do sistema.",
+                                     "macOS didn’t change the app. Try again and confirm in the system prompt.")
+                                : tr("Hoje outro app abre os links magnet. O macOS pede para confirmar a troca.",
+                                     "Another app opens magnet links now. macOS asks you to confirm the change.")
+                    ) {
+                        if !magnet.isDefault {
+                            Button(tr("Usar o Maré", "Use Maré")) { magnet.makeDefault() }
+                                .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
+                                .fixedSize()
+                        }
+                    }
                     if outside.dockBadgeBlocked {
                         WindowDivider()
                         HStack(alignment: .center, spacing: 16) {
@@ -172,11 +190,15 @@ struct SettingsView: View {
             .padding(.top, 22)
             .padding(.bottom, 28)
         }
-        .frame(width: 640, height: 760)
+        .frame(width: 640, height: 820)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            magnet.refresh()
+        }
         .background(WindowColor.content)
         .foregroundStyle(WindowColor.text)
         .navigationTitle(tr("Ajustes", "Settings"))
         .onAppear {
+            magnet.refresh()
             outside.refreshLogin()
             outside.refreshDockBadgePermission()
         }
