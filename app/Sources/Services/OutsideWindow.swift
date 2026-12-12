@@ -2,6 +2,7 @@ import AppKit
 import IOKit.pwr_mgt
 import Observation
 import ServiceManagement
+import UserNotifications
 
 /// Texto curto da velocidade para o selo do Dock e para a barra de menus (decisão de 10/12):
 /// só o que está se movendo, em MB/s sem a unidade, uma casa até 9,9 e inteiro a partir de 10.
@@ -64,6 +65,29 @@ final class OutsidePreferences {
 
     /// Lido do sistema: a pessoa pode tirar o Maré dos itens de início nos Ajustes do Sistema.
     private(set) var openAtLogin: Bool
+
+    /// O sistema não deixa o Maré pôr o selo no ícone (avisos negados ou selo desligado).
+    /// Relido quando o app volta a ficar ativo e ao abrir os Ajustes, sem timer.
+    private(set) var dockBadgeBlocked = false
+
+    static func badgeIsBlocked(authorization: UNAuthorizationStatus, badgeSetting: UNNotificationSetting) -> Bool {
+        authorization == .denied || badgeSetting == .disabled
+    }
+
+    func setDockBadgeBlocked(_ blocked: Bool) {
+        if dockBadgeBlocked != blocked { dockBadgeBlocked = blocked }
+    }
+
+    func refreshDockBadgePermission() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let blocked = Self.badgeIsBlocked(
+                authorization: settings.authorizationStatus, badgeSetting: settings.badgeSetting
+            )
+            Task { @MainActor in self.setDockBadgeBlocked(blocked) }
+        }
+    }
+
+    static let notificationSettingsURL = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let login: LoginItem

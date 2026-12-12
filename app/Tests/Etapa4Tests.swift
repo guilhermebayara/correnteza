@@ -1,5 +1,6 @@
 import AppKit
 import IOKit.pwr_mgt
+import UserNotifications
 import XCTest
 @testable import Mare
 
@@ -125,6 +126,14 @@ final class Etapa4Tests: XCTestCase {
 
         again.speedInMenuBar = false
         XCTAssertFalse(OutsidePreferences(defaults: defaults, login: login).speedInMenuBar)
+    }
+
+    func testDockBadgeLineShowsOnlyWhenTheSystemBlocksTheBadge() {
+        XCTAssertTrue(OutsidePreferences.badgeIsBlocked(authorization: .denied, badgeSetting: .enabled))
+        XCTAssertTrue(OutsidePreferences.badgeIsBlocked(authorization: .authorized, badgeSetting: .disabled))
+        XCTAssertFalse(OutsidePreferences.badgeIsBlocked(authorization: .authorized, badgeSetting: .enabled))
+        XCTAssertFalse(OutsidePreferences.badgeIsBlocked(authorization: .notDetermined, badgeSetting: .notSupported))
+        XCTAssertFalse(OutsidePreferences.badgeIsBlocked(authorization: .provisional, badgeSetting: .enabled))
     }
 
     // MARK: - Ajuda

@@ -60,6 +60,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.keepAwake.update(enabled: flags[0], arriving: flags[1])
         }
         outside.applyLoginDefaultOnce()
+        outside.refreshDockBadgePermission()
+        // Ao voltar para o app, relê se o sistema deixa pôr o selo (a pessoa pode ter mudado nos Ajustes do Sistema).
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.outside.refreshDockBadgePermission() }
+        }
         if LoginItem.launchedAtLogin() {
             // Abre sem janela: a cena principal abre sozinha, e a janela é fechada logo depois.
             DispatchQueue.main.async {
@@ -143,6 +150,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let torrent = self?.store.torrents.first(where: { $0.cycleStage == .ready }) else { return }
                 NotificationManager.shared.notifyDownloadCompleted(torrentName: torrent.name, infoHash: torrent.infoHash)
             }
+        }
+        // Simula os avisos negados, para a captura da linha dos Ajustes.
+        center.addObserver(
+            forName: Notification.Name("com.mare.app.debug.test.badgeBlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.outside.setDockBadgeBlocked(true) }
         }
         // Abre o painel da barra de menus para capturas da prévia.
         center.addObserver(

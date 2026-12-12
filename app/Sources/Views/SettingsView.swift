@@ -111,6 +111,23 @@ struct SettingsView: View {
                             .labelsHidden()
                             .toggleStyle(.switch)
                     }
+                    if outside.dockBadgeBlocked {
+                        WindowDivider()
+                        HStack(alignment: .center, spacing: 16) {
+                            Text("Os avisos do Maré estão desligados nos Ajustes do Sistema, e o selo de velocidade no Dock depende deles.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(WindowColor.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Abrir Ajustes do Sistema") {
+                                NSWorkspace.shared.open(OutsidePreferences.notificationSettingsURL)
+                            }
+                            .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
+                            .fixedSize()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
                 }
             }
             .padding(.horizontal, 28)
@@ -122,7 +139,10 @@ struct SettingsView: View {
         .foregroundStyle(WindowColor.text)
         .preferredColorScheme(.dark)
         .navigationTitle("Ajustes")
-        .onAppear { outside.refreshLogin() }
+        .onAppear {
+            outside.refreshLogin()
+            outside.refreshDockBadgePermission()
+        }
     }
 
     private var engineReady: Bool {
