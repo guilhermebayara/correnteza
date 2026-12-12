@@ -47,6 +47,15 @@ private struct MainCommands: Commands {
     @Binding var sort: TorrentSort
 
     var body: some Commands {
+        // Sobre e histórico de versões (decisão de 12/12): leem o versoes.json.
+        CommandGroup(replacing: .appInfo) {
+            Button(tr("Sobre o \(AppIdentity.current.appName)", "About \(AppIdentity.current.appName)")) {
+                VersionWindows.shared.show(.about)
+            }
+        }
+        CommandGroup(replacing: .help) {
+            Button(tr("Histórico de versões", "Version History")) { VersionWindows.shared.show(.history) }
+        }
         CommandGroup(replacing: .newItem) {
             Button(tr("Adicionar…", "Add…")) { MainActions.chooseTorrentFiles(store: store) }
                 .keyboardShortcut("o", modifiers: .command)

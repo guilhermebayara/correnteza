@@ -1,7 +1,7 @@
 # Painel: Correnteza (app Maré)
 
 Situação, decisões que pesam agora, regras do projeto e onde. A fila está em docs/a-construir.md. Regras comuns em https://github.com/guilhermebayara/gestao (painel-gestao.md). Quem escreve aqui é o coordenador do Maré, no Claude Code, a cada merge ou decisão.
-Atualizado: 12/12 (interface Horizonte na main: PR 35).
+Atualizado: 12/12 (ícones de versão e changelog, decisão do Gui; construção no PR tst-versoes).
 
 Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em definição se vira produto (Gui, 05/12).
 
@@ -34,7 +34,8 @@ Prioridade: a menor de todas (Gui, 04/12). Avança nas brechas. Ainda em defini�
 - Ferramentas (Gui, 07/12): o Maré está no Claude Code pelo coordenador desde o reset de 07/12. Compilar e testar no Xcode usa o Remote Control no Mac, com aviso antes. Revisão de outra família pelo prompt em docs/revisoes/. Registro em docs/decisoes.md.
 - Horizonte (Gui, 12/12): paleta nácar e cobalto, aparência pelo sistema com escolha nos Ajustes, gráfico espelhado, lista por etapa em cartões, janela de escolha ao adicionar. Com ela, os pedidos de 11/12: português do Brasil e inglês britânico pelo sistema, item da barra de menus ocultável, Adicionar pelo painel do Finder, Cmd-V com magnet direto.
 - Uso (Gui, 07/12): o Maré não cria telemetria própria. O Analise mede por um cliente Swift comum; quando existir, listamos os eventos (em espera no "a construir").
-- Versão: **1.0.0 Arpoador** em produção (Gui, 12/12), só torrent; a etapa 5 vira 1.1. Série de nomes da MAIOR: praias do Brasil. Regra comum na seção "Versões" do painel-gestao.md.
+- Versão: **1.0.0 Arpoador** em produção (Gui, 12/12), só torrent; a etapa 5 vira 1.1. Série de nomes da MAIOR: praias de grandes cidades, o Rio pode se repetir. Regra comum na seção "Versões" do painel-gestao.md.
+- Ícones de versão (Gui, 12/12): o Nácar fica; cada MAIOR ganha um ícone Perfil à parte, nas notas de versão, no histórico (menu Ajuda), no Sobre, no CHANGELOG.md e no README. Fonte única em versoes/versoes.json. Desenho: https://claude.ai/artifact/NaWcwagKcst7E5E2ug6b5T
 - Nome (Gui, 05/12): **Maré**. Forma interna sem acento ("mare") em bundle, binário e arquivos; Correnteza fica como codinome do repositório e das pastas.
 - Repaginação (Gui, 05/12 e 06/12): conceito pelo ciclo (Chegando, Prontos, Devolvidos), faxina como folha, barra lateral mantida para expansão. O desenho vigente é o da Horizonte (12/12).
 - Semáforo e topo da janela (06/12): recuo do Uai e do BFO; no estreito e sem barra lateral, os controles alinham ao eixo do semáforo. Borda só nativa.

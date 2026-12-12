@@ -284,3 +284,22 @@ Leituras do coordenador ao construir, para o Gui corrigir se quiser:
 - Para quem não usa Cmd-V, o menu Arquivo tem "Adicionar link magnet…".
 - O ponto da porta no pé da barra lateral fica neutro até a etapa 5 saber se a porta está aberta.
 - O motor ganhou `selectAll` no PUT de arquivos para o "Baixar tudo" antes dos metadados (SPEC.md).
+
+## 12/12/2026, Gui: ícones de versão e changelog
+
+Desenho e estudo no projeto de chats: https://claude.ai/artifact/NaWcwagKcst7E5E2ug6b5T (seções Decisão e Changelog). Muda a série de nomes de 08/12.
+
+- O ícone do app (Nácar) não muda por versão. Cada versão MAIOR ganha um ícone de versão à parte, usado no Sobre, no changelog e nas notas de versão.
+- Nomes de versão: praias de grandes cidades, o Rio pode se repetir. A 1.0 é Arpoador.
+- Ícone de versão: linguagem Perfil, a vista da ponta da praia olhando ao longo dela, em placa redonda sem lua e sem aro, linha d'água sempre na mesma altura. Cada versão tem uma dupla de cores clara e escura tirada do lugar e da hora da praia; o reflexo inverte as duas. Textura do chão da praia só de 64 px para cima.
+- Notas de versão: abrem sozinhas uma vez, só depois de uma versão maior, com o ícone em 128 e o que mudou.
+- Histórico de versões: janela no menu Ajuda, com link no Sobre, uma linha por praia com ícone em 64; menores e correções dentro de cada linha.
+- Sobre: Nácar grande e selo de 22 px com a praia e a versão exata.
+- Dados: o app lê do versoes.json, ao lado do CHANGELOG.md; o README mostra o ícone da versão atual.
+- Texto: para quem usa, uma frase por item, com Novo, Mudou ou Corrigido.
+
+Leituras do coordenador ao construir, para o Gui corrigir se quiser:
+- O ícone de versão não vira `.icon` do Icon Composer, porque não aparece no Dock: fica em `versoes/1-arpoador/` como SVG, com e sem textura, e em PNG para o app e o GitHub.
+- A pasta `versoes/` fica na raiz, ao lado do CHANGELOG.md, e entra inteira no pacote. O versoes.json traz os textos nos dois idiomas do app.
+- As notas não abrem quando o Maré abre sozinho no login; aparecem na próxima abertura.
+- O CHANGELOG.md segue com "Ainda não lançado" no topo (decisão de 08/12). A 0.1.0 virou uma linha em "Antes da 1.0".

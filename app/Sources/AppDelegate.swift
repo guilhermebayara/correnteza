@@ -33,6 +33,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NotificationManager.shared.configure()
         startOutsideWindow()
+        // Notas de versão: uma vez, na primeira abertura depois de uma versão maior. Quem
+        // abre no login sem janela vê na próxima abertura.
+        if !LoginItem.launchedAtLogin() {
+            VersionWindows.shared.showNotesIfNeeded()
+        }
         engineManager.start { [weak self] url, token in
             guard let self else { return }
             self.store.connect(baseURL: url, token: token)
@@ -191,6 +196,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.store.cleanupRequested = true }
+        }
+        // Abre as janelas de versão (notes, history, about) para capturas da prévia.
+        center.addObserver(
+            forName: Notification.Name("com.mare.app.debug.test.openVersion"),
+            object: nil,
+            queue: .main
+        ) { note in
+            let raw = note.object as? String ?? ""
+            Task { @MainActor in
+                guard let kind = VersionWindows.Kind(rawValue: raw) else { return }
+                VersionWindows.shared.show(kind)
+            }
         }
         // Abre o painel da barra de menus para capturas da prévia.
         center.addObserver(
