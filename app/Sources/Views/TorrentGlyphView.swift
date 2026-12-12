@@ -112,7 +112,7 @@ struct TorrentGlyphView: View, Equatable {
         self.cut = cut
     }
 
-    static func == (lhs: TorrentGlyphView, rhs: TorrentGlyphView) -> Bool {
+    nonisolated static func == (lhs: TorrentGlyphView, rhs: TorrentGlyphView) -> Bool {
         lhs.state == rhs.state && lhs.size == rhs.size
     }
 
