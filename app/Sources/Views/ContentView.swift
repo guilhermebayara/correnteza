@@ -190,6 +190,7 @@ struct ContentView: View {
         .frame(width: 200, height: 30)
         .background(WindowColor.field, in: Capsule())
         .overlay { Capsule().strokeBorder(WindowColor.fieldEdge) }
+        .modifier(GlassCapsule())
     }
 
     /// Clique escolhe um; Cmd soma ou tira; Shift estende a partir do último.

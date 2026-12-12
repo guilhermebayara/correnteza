@@ -28,7 +28,6 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 - Abrir no login sem janela: conferido só o registro do item no Debug. Confirmar no uso, reiniciando o Mac com o app de uso instalado (PR 32, 11/12).
 - Medição da etapa 4 com download ativo e janela fechada: ficou de fora; só semeando, app em 0% de CPU e motor em 0,13% (PR 32, 11/12).
 - Horizonte: o gráfico redesenha a cada amostra, sem o deslizar de uma amostra para a esquerda. Fazer se pesar na leitura (12/12).
-- Horizonte: as cápsulas de vidro do macOS 27 ficam para depois; hoje os botões são simples em todas as versões (12/12).
 - O véu de arrastar não tem captura: só aparece com um arraste de verdade do Finder. Conferir no uso (PR 26, 10/12).
 - Depois da mudança de incompletos, um `.part` de arquivo não escolhido e sem nenhuma peça completa fica na subpasta de incompletos, que não sai. Só ocupa disco (revisão do PR 24, 10/12).
 - A cópia entre volumes ao mover para o destino confere só o tamanho antes de publicar. A próxima verificação pega um erro de cópia (revisão do PR 24, 10/12).

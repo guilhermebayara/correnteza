@@ -276,9 +276,28 @@ struct WindowButtonStyle: ButtonStyle {
                 .overlay {
                     Capsule().strokeBorder(style.border, lineWidth: 1)
                 }
+                .modifier(GlassCapsule(enabled: style.kind == .secondary || style.kind == .delete))
                 .contentShape(Capsule())
                 .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
         }
+    }
+}
+
+/// Cápsula de vidro do sistema nos botões secundários e na busca, a partir do macOS 26
+/// (especificação Horizonte: vidro no macOS novo, botões simples no 14).
+struct GlassCapsule: ViewModifier {
+    var enabled = true
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if enabled, #available(macOS 26, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
 
