@@ -48,6 +48,7 @@ struct SettingsView: View {
                         ))
                         .labelsHidden()
                         .toggleStyle(.switch)
+                            .tint(WindowColor.receive)
                         .disabled(!engineReady)
                     }
                     WindowDivider()
@@ -72,6 +73,7 @@ struct SettingsView: View {
                         Toggle("", isOn: $watchFolder.enabled)
                             .labelsHidden()
                             .toggleStyle(.switch)
+                            .tint(WindowColor.receive)
                     }
                     WindowDivider()
                     settingRow(title: tr("Pasta", "Folder"), detail: nil) {
@@ -112,6 +114,7 @@ struct SettingsView: View {
                         ))
                         .labelsHidden()
                         .toggleStyle(.switch)
+                            .tint(WindowColor.receive)
                     }
                     WindowDivider()
                     settingRow(
@@ -121,6 +124,7 @@ struct SettingsView: View {
                         Toggle("", isOn: $outside.showInMenuBar)
                             .labelsHidden()
                             .toggleStyle(.switch)
+                            .tint(WindowColor.receive)
                     }
                     WindowDivider()
                     settingRow(
@@ -130,6 +134,7 @@ struct SettingsView: View {
                         Toggle("", isOn: $outside.speedInMenuBar)
                             .labelsHidden()
                             .toggleStyle(.switch)
+                            .tint(WindowColor.receive)
                             .disabled(!outside.showInMenuBar)
                     }
                     WindowDivider()
@@ -141,6 +146,7 @@ struct SettingsView: View {
                         Toggle("", isOn: $outside.keepAwake)
                             .labelsHidden()
                             .toggleStyle(.switch)
+                            .tint(WindowColor.receive)
                     }
                     if outside.dockBadgeBlocked {
                         WindowDivider()

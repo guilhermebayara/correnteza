@@ -315,6 +315,8 @@ private struct WindowVisibilityBridge: NSViewRepresentable {
             window.titlebarSeparatorStyle = .none
             window.backgroundColor = WindowColor.contentNS
             window.isMovableByWindowBackground = true
+            // A busca não começa com o cursor: o foco só vai para ela por clique ou Cmd-F.
+            DispatchQueue.main.async { [weak window] in window?.makeFirstResponder(nil) }
             reportVisible()
 
             let center = NotificationCenter.default

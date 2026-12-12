@@ -56,9 +56,8 @@ struct TorrentRowView: View {
     private var background: Color {
         if highlighted { return WindowColor.selection.opacity(0.55) }
         if selected {
-            return activeState == .inactive
-                ? Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
-                : WindowColor.selection
+            // Com a janela fora de foco, a mesma cor da paleta, mais apagada.
+            return activeState == .inactive ? WindowColor.selection.opacity(0.6) : WindowColor.selection
         }
         return hovered ? WindowColor.hover : .clear
     }

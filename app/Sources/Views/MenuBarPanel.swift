@@ -206,6 +206,7 @@ struct MenuBarPanel: View {
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
+                            .tint(WindowColor.receive)
                 .controlSize(.small)
                 .disabled(store.settings == nil)
             }

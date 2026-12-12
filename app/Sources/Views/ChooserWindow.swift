@@ -37,8 +37,10 @@ final class ChooserWindows: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    /// Fecha depois da atualização em curso: o pedido pode vir de dentro de um onChange.
     func close(torrentID: String) {
-        windows[torrentID]?.close()
+        guard let window = windows[torrentID] else { return }
+        DispatchQueue.main.async { window.close() }
     }
 
     var openTorrentIDs: [String] { Array(windows.keys) }
@@ -82,6 +84,7 @@ struct ChooseFilesView: View {
             }
         }
         .frame(width: Self.width)
+        .ignoresSafeArea(.container, edges: .top)
         .background(WindowColor.content)
         .foregroundStyle(WindowColor.text)
         .onChange(of: store.torrents, initial: true) { _, current in
@@ -151,7 +154,7 @@ struct ChooseFilesView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 24)
-        .padding(.top, 36)
+        .padding(.top, 40)
         .padding(.bottom, 14)
     }
 

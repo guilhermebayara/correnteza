@@ -132,6 +132,8 @@ enum WindowColor {
     static var activeFilterCount: Color { secondary }
     static var check: Color { receive }
     static var secondaryEdge: Color { divider }
+    /// Contorno dos botões secundários: mais forte que a linha, para ler como botão no escuro.
+    static let buttonEdge = dynamic(dark: 0x3C4457, light: 0xD3CFC6, contrastDark: 0xA2A9B8, contrastLight: 0x5B606C)
     static var deleteText: Color { error }
     static var deleteEdge: Color { divider }
     static var glyphTrack: Color { divider }
@@ -233,7 +235,7 @@ struct WindowButtonStyle: ButtonStyle {
             fontSize: fontSize,
             weight: .medium,
             horizontalPadding: horizontalPadding,
-            border: WindowColor.divider,
+            border: WindowColor.buttonEdge,
             kind: .secondary
         )
     }
@@ -245,7 +247,7 @@ struct WindowButtonStyle: ButtonStyle {
             weight: .medium,
             horizontalPadding: horizontalPadding,
             ink: WindowColor.error,
-            border: WindowColor.divider,
+            border: WindowColor.buttonEdge,
             kind: .delete
         )
     }
