@@ -25,6 +25,11 @@ targets:
       - path: Resources/Mare.icon
       - path: Resources/mare-engine
         buildPhase: resources
+      # Ícones e textos das versões (decisão de 12/12): a pasta entra inteira nos Recursos,
+      # e o app lê versoes/versoes.json, o mesmo conteúdo do CHANGELOG.md.
+      - path: ../versoes
+        type: folder
+        buildPhase: resources
     entitlements:
       path: Mare.entitlements
     postCompileScripts:

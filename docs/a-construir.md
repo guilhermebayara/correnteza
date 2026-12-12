@@ -22,6 +22,8 @@ Depois da 1.0 (Arpoador), como 1.1 (Gui, 12/12).
 
 ## Em espera
 
+- Ícones de versão, pontos que ficaram em aberto (Gui, 12/12): os ângulos de Copacabana e Boa Viagem são estimados no estudo e precisam ser conferidos antes da arte final dessas versões; um fio escuro na borda do disco em 22 e 16 px é opcional e está sem decisão.
+
 - Eventos de uso do Maré para o Analise: esperando o cliente Swift comum do Analise (brief no PR 14 do repositório analise). Quando existir, listar com o Gui os eventos, só nomes de tela e de ação, e ligar o cliente. Até lá, nada de telemetria própria (docs/decisoes.md, 07/12).
 
 ## Pendências técnicas
