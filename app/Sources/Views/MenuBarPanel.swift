@@ -216,7 +216,8 @@ struct MenuBarPanel: View {
     private var buttons: some View {
         HStack(spacing: 8) {
             Button(tr("Abrir o \(AppIdentity.current.appName)", "Open \(AppIdentity.current.appName)")) { bringWindow() }
-                .buttonStyle(WindowButtonStyle.primary())
+                .buttonStyle(WindowButtonStyle.primary(horizontalPadding: 12))
+                .fixedSize()
             Spacer(minLength: 0)
             Button(tr("Sair e parar de semear", "Quit and stop seeding")) { NSApp.terminate(nil) }
                 .buttonStyle(WindowButtonStyle.secondary())
