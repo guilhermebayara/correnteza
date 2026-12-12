@@ -7,7 +7,7 @@ import (
 )
 
 // EngineVersion is reported by GET /api/v1/health.
-const EngineVersion = "0.1.0"
+const EngineVersion = "1.0.0"
 
 const (
 	DefaultLightDownloadLimit int64 = 1_000_000
