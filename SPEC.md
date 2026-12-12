@@ -384,8 +384,10 @@ Atualiza a seleção, a prioridade ou a ordem de download. Durante a espera pela
 - **Resposta `200 OK`** com `<Torrent>`.
 - **Erros**
   - `404 not_found` quando o `infoHash` é desconhecido.
-  - `400 bad_request` quando uma edição de arquivos chega antes dos metadados, quando um `index` está ausente, é `null` ou está fora da lista, ou quando `priority`, `savePath` ou `order` é inválido. Antes dos metadados, a requisição precisa conter `savePath`, `sequential` ou `order: []` e pode omitir `files` ou mandar a lista vazia. Uma requisição rejeitada preserva o estado do torrent.
-  - `409 conflict` quando a requisição inclui `savePath` depois da primeira escolha ou quando há uma mudança de Incompletos em andamento ou pendente.
+  - `400 bad_request` quando uma edição de arquivos chega antes dos metadados, quando um `index` está ausente, é `null` ou está fora da lista, ou quando `priority`, `savePath` ou `order` é inválido. Antes dos metadados, a requisição precisa conter `savePath`, `sequential`, `order: []` ou `selectAll: true` e pode omitir `files` ou mandar a lista vazia. Uma requisição rejeitada preserva o estado do torrent.
+  - `409 conflict` quando a requisição inclui `savePath` ou `selectAll` depois da primeira escolha ou quando há uma mudança de Incompletos em andamento ou pendente.
+
+`selectAll: true` ("Baixar tudo" da janela de escolha) só vale durante a espera. Com a lista conhecida, marca todos os arquivos e confirma a escolha como um PUT comum. Antes dos metadados, encerra a espera na hora e grava o pedido: o item segue em `metadata` com `awaitingSelection: false`, e quando os metadados chegam todos os arquivos entram selecionados e o armazenamento abre, como num magnet incluído sem `awaitSelection`. O pedido sobrevive a reabrir o motor.
 
 Com `awaitingSelection: true`, uma lista vazia, mudanças apenas de prioridade ou uma seleção inteiramente desmarcada mantêm a espera. O primeiro PUT que deixa um arquivo selecionado grava a escolha antes de abrir o armazenamento. Um torrent pausado aguarda `resume` para transferir. Desmarcar tudo depois da primeira escolha conserva as regras de seleção existentes.
 

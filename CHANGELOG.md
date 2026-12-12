@@ -8,6 +8,9 @@ O que muda para quem usa o Maré, versão a versão. Numeração MAIOR.MENOR.COR
 - Adicionar mostra os arquivos antes de baixar: o torrent entra em Chegando esperando a escolha, com grupos que marcam inteiros ou um por um. Arrastar para a janela, Cmd-V com um link magnet e a pasta vigiada dos Ajustes (Cmd-vírgula) também entram assim. Uma pasta que sumiu se localiza pelo Finder na caixa de erro. Na folha dá para trocar a pasta e baixar em ordem, um arquivo depois do outro, na ordem da lista.
 - Fora da janela: a velocidade aparece no selo do ícone no Dock e ao lado da lua na barra de menus, só enquanto algo se move. O painel da barra mostra velocidades, a linha d'água, o que está chegando e a faxina. O aviso de concluído diz o tamanho e a pasta, com Abrir e Mostrar no Finder. Nos Ajustes, "Fora da janela" liga abrir ao entrar no Mac, a velocidade na barra e manter o Mac acordado enquanto baixa.
 
+- Interface Horizonte: cores nácar e cobalto do ícone, no escuro e no claro, pela aparência do sistema ou pela escolha nos Ajustes. O gráfico mostra a devolução para cima e o recebimento para baixo. A lista agrupa por etapa em cartões, com o glifo, o percentual ou a razão e a velocidade; passar o mouse mostra pausar e mostrar no Finder. Ao adicionar, a escolha dos arquivos abre numa janela própria, e um magnet ainda sem informações já pode "Baixar tudo". A barra lateral recolhe pelo botão ou Control-Cmd-S. A faxina decide para todos os marcados com "Tirar da lista" ou "Apagar com os arquivos".
+- O Maré fala português do Brasil e inglês britânico, pelo idioma do sistema. Adicionar abre o painel do Finder para escolher `.torrent`, Cmd-V com um link magnet adiciona direto, e o item da barra de menus pode ser ocultado nos Ajustes.
+
 ## 0.1.0 (08/12/2026)
 
 Primeira versão, ainda fora do uso diário.

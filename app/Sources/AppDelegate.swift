@@ -20,6 +20,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppearanceChoice.stored(in: .standard).apply()
+        store.onAwaitingChoice = { [weak self] id in
+            guard let self else { return }
+            ChooserWindows.shared.open(torrentID: id, store: self.store)
+        }
         engineManager.onStateChange = { [weak self] state in
             self?.store.handleEngineState(state)
         }
@@ -159,6 +164,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             Task { @MainActor in self?.outside.setDockBadgeBlocked(true) }
         }
+        // Troca a aparência (system, dark, light) para as capturas da prévia.
+        center.addObserver(
+            forName: Notification.Name("com.mare.app.debug.test.appearance"),
+            object: nil,
+            queue: .main
+        ) { note in
+            let raw = note.object as? String ?? ""
+            Task { @MainActor in (AppearanceChoice(rawValue: raw) ?? .system).apply() }
+        }
+        // Abre a janela de escolha do primeiro torrent que espera, e a faxina.
+        center.addObserver(
+            forName: Notification.Name("com.mare.app.debug.test.openChooser"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self,
+                      let torrent = self.store.torrents.first(where: { $0.awaitingSelection == true }) else { return }
+                ChooserWindows.shared.open(torrentID: torrent.id, store: self.store)
+            }
+        }
+        center.addObserver(
+            forName: Notification.Name("com.mare.app.debug.test.openCleanup"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.store.cleanupRequested = true }
+        }
         // Abre o painel da barra de menus para capturas da prévia.
         center.addObserver(
             forName: Notification.Name("com.mare.app.debug.test.openMenuBarPanel"),
@@ -174,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false
                 )
                 panel.title = "Painel da barra (prévia)"
+                panel.backgroundColor = WindowColor.contentNS
                 panel.contentView = NSHostingView(
                     rootView: MenuBarPanel(keepAwake: self.keepAwake).environment(self.store)
                 )

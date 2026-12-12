@@ -45,9 +45,9 @@ struct MoonPhaseShape: Shape {
 
 struct TorrentGlyphState: Equatable {
     enum Kind: Equatable {
-        case error
+        case error(progress: Double)
         case metadata(returned: Bool)
-        /// Lista conhecida, esperando a escolha dos arquivos (B-Lista).
+        /// Lista conhecida, esperando a escolha dos arquivos.
         case awaiting
         case arriving(progress: Double, paused: Bool, returned: Bool)
         case ready(ratio: Double, paused: Bool)
@@ -62,191 +62,205 @@ struct TorrentGlyphState: Equatable {
 
     init(torrent: Torrent) {
         if torrent.status == .error {
-            kind = .error
+            kind = .error(progress: Self.quantize(torrent.progress))
             return
         }
         if torrent.isAwaitingChoice {
             kind = .awaiting
             return
         }
-        let stage = torrent.cycleStage
-        switch stage {
+        switch torrent.cycleStage {
         case .arriving:
             let returned = torrent.returned == true
             if torrent.status == .metadata {
                 kind = .metadata(returned: returned)
             } else {
-                let quantized = Self.quantize(torrent.progress)
-                kind = .arriving(progress: quantized, paused: torrent.status == .paused, returned: returned)
+                kind = .arriving(progress: Self.quantize(torrent.progress), paused: torrent.status == .paused, returned: returned)
             }
         case .ready:
-            let quantized = Self.quantize(min(max(torrent.ratio ?? 0, 0), 1))
-            kind = .ready(ratio: quantized, paused: torrent.status == .paused)
+            kind = .ready(ratio: Self.quantize(min(max(torrent.ratio ?? 0, 0), 1)), paused: torrent.status == .paused)
         case .returned:
             kind = .returned
         }
     }
 
+    /// Meio por cento basta para o nível do ícone; evita redesenho a cada byte.
     private static func quantize(_ value: Double) -> Double {
         let clamped = min(max(value, 0), 1)
         return (clamped * 200).rounded() / 200
     }
 }
 
+/// Ícone de cada torrent na Horizonte: um disco cortado na linha d'água. A metade de baixo
+/// enche de cobalto conforme chega; a de cima enche de nácar conforme devolve, até a razão 1.
+/// Devolvido é o disco inteiro, igual ao ícone Nácar. Medidas da especificação, numa caixa de 22.
 struct TorrentGlyphView: View, Equatable {
     let state: TorrentGlyphState
     let size: CGFloat
+    /// Cor do corte: a do fundo onde o ícone está (grupo, barra lateral ou janela).
+    var cut: Color = WindowColor.group
 
-    init(torrent: Torrent, size: CGFloat = 28) {
+    init(torrent: Torrent, size: CGFloat = 22, cut: Color = WindowColor.group) {
         self.state = TorrentGlyphState(torrent: torrent)
         self.size = size
+        self.cut = cut
     }
 
-    init(state: TorrentGlyphState, size: CGFloat = 28) {
+    init(state: TorrentGlyphState, size: CGFloat = 22, cut: Color = WindowColor.group) {
         self.state = state
         self.size = size
+        self.cut = cut
+    }
+
+    nonisolated static func == (lhs: TorrentGlyphView, rhs: TorrentGlyphView) -> Bool {
+        lhs.state == rhs.state && lhs.size == rhs.size
+    }
+
+    private struct Paint {
+        var bottom: Double = 0
+        var top: Double = 0
+        var bottomColor: Color = WindowColor.receive
+        var topColor: Color = WindowColor.sendFill
+        var ring: Color? = WindowColor.tertiary
+        var dashed = false
+        var line: Color = WindowColor.tertiary
+        var dot = false
+        var errorMark = false
+    }
+
+    private var paint: Paint {
+        var p = Paint()
+        switch state.kind {
+        case .arriving(let progress, let paused, let returned):
+            p.bottom = progress
+            if paused { p.bottomColor = WindowColor.tertiary }
+            if returned { p.top = 1 }
+        case .error(let progress):
+            p.bottom = progress
+            p.bottomColor = WindowColor.error
+            p.ring = WindowColor.error
+            p.line = WindowColor.error
+            p.errorMark = true
+        case .metadata(let returned):
+            p.ring = WindowColor.receive
+            p.dashed = true
+            p.line = WindowColor.receive
+            if returned { p.top = 1 }
+        case .awaiting:
+            p.ring = WindowColor.receive
+            p.line = WindowColor.receive
+            p.dot = true
+        case .ready(let ratio, let paused):
+            p.bottom = 1
+            p.top = ratio
+            if paused {
+                p.bottomColor = WindowColor.tertiary
+                p.topColor = WindowColor.tertiary
+            }
+        case .returned:
+            p.bottom = 1
+            p.top = 1
+            p.ring = nil
+        }
+        return p
     }
 
     var body: some View {
-        let scale = size / 28
-        let ringDiameter = 24 * scale
-        let ringStroke = 2.5 * scale
-
-        ZStack {
-            switch state.kind {
-            case .error:
-                Circle()
-                    .stroke(WindowColor.error, lineWidth: ringStroke)
-                    .frame(width: ringDiameter, height: ringDiameter)
-                Text("!")
-                    .font(.system(size: 13 * scale, weight: .bold, design: .rounded))
-                    .foregroundStyle(WindowColor.error)
-
-            case .metadata(let returned):
-                Circle()
-                    .stroke(
-                        WindowColor.receive,
-                        style: StrokeStyle(lineWidth: ringStroke, lineCap: .round, dash: [3 * scale, 4.2 * scale])
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: ringDiameter, height: ringDiameter)
-                arrivingCenter(scale: scale, paused: false, returned: returned)
-
-            case .awaiting:
-                Circle()
-                    .stroke(WindowColor.glyphTrack, lineWidth: ringStroke)
-                    .frame(width: ringDiameter, height: ringDiameter)
-                Circle()
-                    .stroke(WindowColor.receive, lineWidth: 1.5 * scale)
-                    .frame(width: 13 * scale, height: 13 * scale)
-                Circle()
-                    .fill(WindowColor.receive)
-                    .frame(width: 5 * scale, height: 5 * scale)
-
-            case .arriving(let progress, let paused, let returned):
-                Circle()
-                    .stroke(WindowColor.glyphTrack, lineWidth: ringStroke)
-                    .frame(width: ringDiameter, height: ringDiameter)
-                if progress > 0 {
-                    Circle()
-                        .trim(from: 0, to: progress)
-                        .stroke(
-                            paused ? WindowColor.paused : WindowColor.receive,
-                            style: StrokeStyle(lineWidth: ringStroke, lineCap: .round)
-                        )
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: ringDiameter, height: ringDiameter)
-                }
-                arrivingCenter(scale: scale, paused: paused, returned: returned)
-
-            case .ready(let ratio, let paused):
-                Circle()
-                    .stroke(WindowColor.receive.opacity(0.35), lineWidth: ringStroke)
-                    .frame(width: ringDiameter, height: ringDiameter)
-                moonCenter(scale: scale, ratio: ratio, color: paused ? WindowColor.paused : WindowColor.send)
-
-            case .returned:
-                Circle()
-                    .stroke(WindowColor.receive.opacity(0.35), lineWidth: ringStroke)
-                    .frame(width: ringDiameter, height: ringDiameter)
-                moonCenter(scale: scale, ratio: 1, color: WindowColor.send)
+        let p = paint
+        let full = p.ring == nil
+        Canvas { context, canvasSize in
+            let k = canvasSize.width / 22
+            func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+                CGRect(x: x * k, y: y * k, width: w * k, height: h * k)
+            }
+            let disc = Path(ellipseIn: r(2.5, 2.5, 17, 17))
+            var inner = context
+            inner.clip(to: disc)
+            if p.bottom > 0 {
+                let y = 11.6 + 7.9 * (1 - p.bottom)
+                inner.fill(Path(r(0, y, 22, 22 - y)), with: .color(p.bottomColor))
+            }
+            if p.top > 0 {
+                let y = 10.4 - 7.9 * min(p.top, 1)
+                inner.fill(Path(r(0, y, 22, 10.4 - y)), with: .color(p.topColor))
+            }
+            if let ring = p.ring {
+                let style = StrokeStyle(lineWidth: 1.3 * k, dash: p.dashed ? [2.2 * k, 2.4 * k] : [])
+                context.stroke(disc, with: .color(ring), style: style)
+            }
+            let lineColor: Color = (p.bottom > 0 || full) ? cut : p.line
+            context.fill(Path(r(1.5, 10.4, 19, 1.2)), with: .color(lineColor))
+            if p.dot {
+                context.fill(Path(ellipseIn: r(9.4, 13.4, 3.2, 3.2)), with: .color(WindowColor.receive))
+            }
+            if p.errorMark {
+                context.fill(Path(roundedRect: r(10.3, 4.5, 1.4, 4), cornerRadius: 0.7 * k), with: .color(WindowColor.error))
             }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
+}
 
-    @ViewBuilder
-    private func arrivingCenter(scale: CGFloat, paused: Bool, returned: Bool) -> some View {
-        let innerDiameter = 13 * scale
-        if paused {
-            HStack(spacing: 2.5 * scale) {
-                RoundedRectangle(cornerRadius: 0.75 * scale)
-                    .fill(WindowColor.tertiary)
-                    .frame(width: 2 * scale, height: 8 * scale)
-                RoundedRectangle(cornerRadius: 0.75 * scale)
-                    .fill(WindowColor.tertiary)
-                    .frame(width: 2 * scale, height: 8 * scale)
+/// Marca Nácar dentro do app: o ícone em pequeno, nácar perolado em cima e cobalto embaixo.
+struct NacarMark: View {
+    var body: some View {
+        GeometryReader { geometry in
+            let s = min(geometry.size.width, geometry.size.height)
+            let gap = max(1, s * 0.028)
+            ZStack {
+                VStack(spacing: gap) {
+                    AngularGradient(
+                        stops: [
+                            .init(color: WindowColor.rgb(0xF8F5EC), location: 0),
+                            .init(color: WindowColor.rgb(0xE6E1D6), location: 0.18),
+                            .init(color: WindowColor.rgb(0xC8C6C2), location: 0.30),
+                            .init(color: WindowColor.rgb(0xAEB3C4), location: 0.45),
+                            .init(color: WindowColor.rgb(0xC5CBDA), location: 0.60),
+                            .init(color: WindowColor.rgb(0xD9DEE9), location: 0.75),
+                            .init(color: WindowColor.rgb(0xF8F5EC), location: 1),
+                        ],
+                        center: .bottom, angle: .degrees(200)
+                    )
+                    AngularGradient(
+                        stops: [
+                            .init(color: WindowColor.rgb(0x5F86E6), location: 0),
+                            .init(color: WindowColor.rgb(0x2D4796), location: 0.22),
+                            .init(color: WindowColor.rgb(0x14224F), location: 0.42),
+                            .init(color: WindowColor.rgb(0x14224F), location: 0.62),
+                            .init(color: WindowColor.rgb(0x3A5BB8), location: 0.82),
+                            .init(color: WindowColor.rgb(0x5F86E6), location: 1),
+                        ],
+                        center: .top
+                    )
+                }
+                .frame(width: s, height: s)
+                .clipShape(Circle())
             }
-        } else if returned {
-            Circle()
-                .fill(WindowColor.send)
-                .frame(width: innerDiameter, height: innerDiameter)
-        } else {
-            Circle()
-                .stroke(WindowColor.glyphCenterRing, lineWidth: 1 * scale)
-                .frame(width: innerDiameter, height: innerDiameter)
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
-    }
-
-    private func moonCenter(scale: CGFloat, ratio: Double, color: Color) -> some View {
-        let moonDiameter = 14 * scale
-        return ZStack {
-            MoonPhaseShape(ratio: ratio)
-                .fill(color)
-                .frame(width: moonDiameter, height: moonDiameter)
-            Circle()
-                .stroke(WindowColor.glyphMoonStroke, lineWidth: 1 * scale)
-                .frame(width: moonDiameter, height: moonDiameter)
-        }
+        .accessibilityHidden(true)
     }
 }
 
+/// Ícone dos filtros da barra lateral, em cobalto: lista para Tudo e o disco de cada etapa.
 struct SidebarFilterIcon: View {
     let filter: SidebarFilter
 
     var body: some View {
         switch filter {
         case .all:
-            EmptyView()
-        case .arriving:
-            ZStack {
-                Circle()
-                    .stroke(WindowColor.glyphTrack, lineWidth: 1.8)
-                Circle()
-                    .trim(from: 0, to: 2.0 / 3.0)
-                    .stroke(WindowColor.receive, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-            }
-            .frame(width: 12, height: 12)
-            .frame(width: 14, height: 14)
-            .accessibilityHidden(true)
-        case .ready:
-            ZStack {
-                MoonPhaseShape(ratio: 0.5)
-                    .fill(WindowColor.send)
-                Circle()
-                    .stroke(WindowColor.glyphMoonStroke, lineWidth: 1)
-            }
-            .frame(width: 13, height: 13)
-            .frame(width: 14, height: 14)
-            .accessibilityHidden(true)
-        case .returned:
-            Circle()
-                .fill(WindowColor.send)
-                .frame(width: 13, height: 13)
-                .frame(width: 14, height: 14)
+            Image(systemName: "list.bullet")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(WindowColor.receive)
+                .frame(width: 18, height: 18)
                 .accessibilityHidden(true)
+        case .arriving:
+            TorrentGlyphView(state: TorrentGlyphState(kind: .arriving(progress: 0.6, paused: false, returned: false)), size: 18, cut: WindowColor.sidebar)
+        case .ready:
+            TorrentGlyphView(state: TorrentGlyphState(kind: .ready(ratio: 0.5, paused: false)), size: 18, cut: WindowColor.sidebar)
+        case .returned:
+            TorrentGlyphView(state: TorrentGlyphState(kind: .returned), size: 18, cut: WindowColor.sidebar)
         }
     }
 }

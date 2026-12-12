@@ -45,12 +45,12 @@ struct TorrentFilesView: View {
         let allMarked = !files.isEmpty && selected.count == files.count
         let size = selected.reduce(Int64(0)) { $0 + $1.length }
         return HStack(spacing: 8) {
-            WindowCheckbox(label: "Marcar pasta \(row.name)", checked: allMarked, mixed: !selected.isEmpty && !allMarked) {
+            WindowCheckbox(label: tr("Marcar pasta \(row.name)", "Select folder \(row.name)"), checked: allMarked, mixed: !selected.isEmpty && !allMarked) {
                 apply(files.filter { $0.selected == allMarked }, selected: !allMarked)
             }
             Text(row.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             Spacer(minLength: 4)
-            Text("\(selected.count) de \(files.count) · \(Formatters.bytes(size))")
+            Text(tr("\(selected.count) de \(files.count) · \(Formatters.bytes(size))", "\(selected.count) of \(files.count) · \(Formatters.bytes(size))"))
                 .font(.system(size: 12))
                 .foregroundStyle(WindowColor.secondary)
                 .monospacedDigit()
@@ -87,7 +87,7 @@ private struct TorrentFileRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            WindowCheckbox(label: "Marcar \(file.fileName)", checked: file.selected, action: onMark)
+            WindowCheckbox(label: tr("Marcar \(file.fileName)", "Select \(file.fileName)"), checked: file.selected, action: onMark)
             Text(file.fileName)
                 .font(.system(size: 13))
                 .foregroundStyle(file.selected ? WindowColor.text : WindowColor.tertiary)
@@ -97,14 +97,14 @@ private struct TorrentFileRow: View {
                 .onTapGesture(count: 2) { TorrentLocation.open(file, in: torrent) }
 
             if hovered || file.priority == .high {
-                Button("Primeiro") {
+                Button(tr("Primeiro", "First")) {
                     let priority: FilePriority = file.priority == .high ? .normal : .high
                     Task { await store.updateFiles(torrent, updates: [FileSelectionUpdate(index: file.index, priority: priority)]) }
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 12))
                 .foregroundStyle(file.priority == .high ? WindowColor.receive : WindowColor.buttonText)
-                .help(file.priority == .high ? "Voltar à prioridade normal" : "Baixar primeiro")
+                .help(file.priority == .high ? tr("Voltar à prioridade normal", "Back to normal priority") : tr("Baixar primeiro", "Download first"))
             }
             Text(Formatters.bytes(file.length))
                 .frame(minWidth: 56, alignment: .trailing)

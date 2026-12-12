@@ -1,12 +1,20 @@
 import SwiftUI
 
+/// Lista da Horizonte: grupos por etapa (Chegando, Prontos, Devolvidos), cada um num cartão
+/// com o cabeçalho acima. A linha que muda de etapa desliza até o grupo novo e fica
+/// realçada por um segundo.
 struct TorrentListView: View {
     @Environment(TorrentStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: Set<String> = []
+    @State private var highlighted: Set<String> = []
+    @State private var knownStages: [String: CycleStage] = [:]
+    @Namespace private var rows
     let compact: Bool
     let sort: TorrentSort
-    let onSelect: (String, Bool, [String]) -> Void
+    let onSelect: (String, [String]) -> Void
     let onCleanup: () -> Void
+    let onAdd: () -> Void
 
     var body: some View {
         let sections = store.sections(sortedBy: sort)
@@ -14,125 +22,266 @@ struct TorrentListView: View {
         let ids = visibleTorrents.map(\.id)
         let allIDs = Set(store.torrents.map(\.id))
         let selection = store.selectedTorrentIDs
-        let hasAnySelection = !selection.isEmpty
+        let stageSignature = visibleTorrents.map { "\($0.id):\($0.cycleStage.rawValue)" }
 
         Group {
             if allIDs.isEmpty {
-                emptyQueue
+                EmptyQueueView(onAdd: onAdd)
+                    .transition(.opacity)
             } else if visibleTorrents.isEmpty {
-                let query = store.searchQuery
-                Text(query.isEmpty
-                     ? "Nenhum torrent em \(store.selectedFilter.rawValue)."
-                     : "Nada encontrado para “\(query)”.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(WindowColor.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                EmptyFilterView(filter: store.selectedFilter, query: store.searchQuery, others: allIDs.count)
             } else {
                 ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                            sectionHeader(section)
-                                .padding(.top, index == 0 ? 4 : 16)
-                                .padding(.bottom, 4)
-
-                            ForEach(section.torrents) { torrent in
-                                TorrentRowView(
-                                    torrent: torrent,
-                                    error: store.errorText[torrent.id],
-                                    compact: compact,
-                                    selected: selection.contains(torrent.id),
-                                    hasAnySelection: hasAnySelection,
-                                    expanded: expanded.contains(torrent.id),
-                                    source: store.sources[torrent.id],
-                                    onSelect: { onSelect(torrent.id, $0, ids) },
-                                    onExpand: {
-                                        if expanded.remove(torrent.id) == nil { expanded.insert(torrent.id) }
-                                    },
-                                    onChoose: { store.choosingTorrentID = torrent.id }
-                                )
-                                .id(torrent.id)
-                                // A caixa de erro fica embaixo da linha do torrent (Ambas-Erro).
-                                if torrent.status == .error, let error = store.errorText[torrent.id] {
-                                    TorrentErrorBox(torrent: torrent, error: error)
-                                        .padding(.leading, compact ? 12 : 54)
-                                        .padding(.trailing, 12)
-                                        .padding(.top, 2)
-                                        .padding(.bottom, 8)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(sections) { section in
+                                sectionHeader(section)
+                                VStack(spacing: 0) {
+                                    ForEach(Array(section.torrents.enumerated()), id: \.element.id) { index, torrent in
+                                        if index > 0 { WindowDivider() }
+                                        row(torrent, selection: selection, ids: ids)
+                                    }
                                 }
-                                if expanded.contains(torrent.id), !torrent.files.isEmpty {
-                                    TorrentFilesView(torrent: torrent, compact: compact)
-                                }
+                                .background(WindowColor.group, in: RoundedRectangle(cornerRadius: 10))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(WindowColor.divider) }
                             }
                         }
+                        .padding(.leading, 14)
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 14)
+                        .animation(stageAnimation, value: stageSignature)
                     }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 12)
-                }
-                // O aviso de concluído e o painel da barra pedem para rolar até o item.
-                .onChange(of: store.revealRequest, initial: true) { _, request in
-                    guard let request else { return }
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo(request.torrentID, anchor: .center)
+                    // O aviso de concluído e o painel da barra pedem para rolar até o item.
+                    .onChange(of: store.revealRequest, initial: true) { _, request in
+                        guard let request else { return }
+                        withAnimation(Motion.unlessReduced(.easeOut(duration: 0.2), reduceMotion)) {
+                            proxy.scrollTo(request.torrentID, anchor: .center)
+                        }
+                        store.finishReveal(request)
                     }
-                    store.finishReveal(request)
-                }
                 }
             }
         }
         .frame(maxHeight: .infinity)
+        .animation(Motion.unlessReduced(.easeOut(duration: 0.2), reduceMotion), value: allIDs.isEmpty)
         .onChange(of: allIDs) { _, current in
             expanded.formIntersection(current)
+        }
+        .onChange(of: stageSignature, initial: true) { _, _ in
+            noteStageChanges()
+        }
+    }
+
+    private var stageAnimation: Animation? {
+        reduceMotion ? Motion.fade : Motion.stageSlide
+    }
+
+    @ViewBuilder
+    private func row(_ torrent: Torrent, selection: Set<String>, ids: [String]) -> some View {
+        VStack(spacing: 0) {
+            TorrentRowView(
+                torrent: torrent,
+                error: store.errorText[torrent.id],
+                selected: selection.contains(torrent.id),
+                highlighted: highlighted.contains(torrent.id),
+                source: store.sources[torrent.id],
+                onSelect: { onSelect(torrent.id, ids) },
+                onChoose: { ChooserWindows.shared.open(torrentID: torrent.id, store: store) },
+                onTogglePause: { Task { await store.togglePause(torrent) } },
+                onRetry: { Task { await store.resume(torrent) } }
+            )
+            .contextMenu { TorrentContextMenu(torrent: torrent, expanded: $expanded) }
+            // A caixa de erro fica embaixo da linha do torrent.
+            if torrent.status == .error, let error = store.errorText[torrent.id] {
+                TorrentErrorBox(torrent: torrent, error: error)
+                    .padding(.leading, 12 + TorrentRowView.unitWidth + 10)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 10)
+            }
+            if expanded.contains(torrent.id), !torrent.files.isEmpty {
+                TorrentFilesView(torrent: torrent, compact: compact)
+                    .padding(.bottom, 6)
+            }
+        }
+        .id(torrent.id)
+        .matchedGeometryEffect(id: torrent.id, in: rows)
+        .transition(reduceMotion ? .opacity : .asymmetric(
+            insertion: .opacity.combined(with: .offset(y: -6)),
+            removal: .opacity
+        ))
+    }
+
+    /// Guarda a etapa de cada linha e realça por um segundo as que mudaram de grupo.
+    private func noteStageChanges() {
+        var moved: Set<String> = []
+        var current: [String: CycleStage] = [:]
+        for torrent in store.torrents {
+            current[torrent.id] = torrent.cycleStage
+            if let before = knownStages[torrent.id], before != torrent.cycleStage { moved.insert(torrent.id) }
+        }
+        knownStages = current
+        guard !moved.isEmpty else { return }
+        highlighted.formUnion(moved)
+        // Roda sozinho: uma espera única de 1 s depois de uma mudança de etapa, sem repetir.
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            withAnimation(Motion.unlessReduced(.easeOut(duration: 0.6), reduceMotion)) {
+                highlighted.subtract(moved)
+            }
         }
     }
 
     private func sectionHeader(_ section: CycleSection) -> some View {
-        HStack(spacing: 8) {
-            Text(section.stage.rawValue)
-                .font(.system(size: 13, weight: .semibold))
+        HStack(spacing: 6) {
+            Text(section.stage.title)
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(WindowColor.text)
-            Text(section.summaryText)
-                .font(.system(size: 13))
+            Text(verbatim: section.summaryText)
+                .font(.system(size: 12))
                 .monospacedDigit()
-                .foregroundStyle(WindowColor.tertiary)
+                .foregroundStyle(WindowColor.secondary)
                 .lineLimit(1)
             Spacer(minLength: 8)
             if section.stage == .returned {
-                Button("Fazer faxina", action: onCleanup)
+                Button(tr("Fazer faxina", "Tidy up"), action: onCleanup)
                     .buttonStyle(WindowButtonStyle(
-                        height: 26,
-                        fontSize: 12,
-                        weight: .semibold,
-                        horizontalPadding: 12,
-                        fill: WindowColor.cleanupButton,
-                        ink: WindowColor.send
+                        height: 22, fontSize: 12, weight: .medium, horizontalPadding: 10,
+                        fill: WindowColor.cleanupButton, ink: WindowColor.send
                     ))
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 6)
+        .padding(.top, 10)
+        .padding(.bottom, 5)
+    }
+}
+
+/// Menu de contexto da linha: as mesmas ações dos atalhos, sobre a seleção quando a linha
+/// faz parte dela.
+private struct TorrentContextMenu: View {
+    @Environment(TorrentStore.self) private var store
+    let torrent: Torrent
+    @Binding var expanded: Set<String>
+
+    var body: some View {
+        let targets = store.selectedTorrentIDs.contains(torrent.id) ? store.selectedTorrents : [torrent]
+        if torrent.awaitingSelection == true, torrent.status != .error {
+            Button(tr("Escolher arquivos…", "Choose files…")) {
+                ChooserWindows.shared.open(torrentID: torrent.id, store: store)
+            }
+            Divider()
+        }
+        if torrent.canOpen {
+            Button(tr("Abrir", "Open")) { TorrentLocation.open(torrent) }
+        }
+        Button(tr("Mostrar no Finder", "Show in Finder")) { TorrentLocation.reveal(torrent) }
+        if !torrent.files.isEmpty, !torrent.isAwaitingChoice {
+            Button(expanded.contains(torrent.id) ? tr("Ocultar arquivos", "Hide files") : tr("Mostrar arquivos", "Show files")) {
+                if expanded.remove(torrent.id) == nil { expanded.insert(torrent.id) }
+            }
+        }
+        Divider()
+        let allPaused = targets.allSatisfy { $0.status == .paused }
+        Button(allPaused ? tr("Retomar", "Resume") : tr("Pausar", "Pause")) {
+            Task { await store.setPaused(targets, paused: !allPaused) }
+        }
+        Divider()
+        Button(tr("Tirar da lista", "Remove from list")) {
+            Task { await store.remove(targets, deleteFiles: false) }
+        }
+        Button(tr("Apagar com os arquivos", "Delete with files")) {
+            Task { await store.remove(targets, deleteFiles: true) }
+        }
+    }
+}
+
+/// Sem nenhum torrent: as formas de adicionar e o botão.
+private struct EmptyQueueView: View {
+    let onAdd: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            TorrentGlyphView(state: TorrentGlyphState(kind: .metadata(returned: false)), size: 56, cut: WindowColor.content)
+            Text(tr("Nenhum torrent por aqui", "No torrents yet"))
+                .font(.system(size: 17, weight: .semibold))
+                .padding(.top, 6)
+            Text(tr(
+                "Arraste um arquivo .torrent para esta janela, cole um link magnet com ⌘V ou clique em Adicionar. A escolha de arquivos abre na hora.",
+                "Drag a .torrent file onto this window, paste a magnet link with ⌘V or click Add. The file choice opens straight away."
+            ))
+            .font(.system(size: 13))
+            .foregroundStyle(WindowColor.secondary)
+            .multilineTextAlignment(.center)
+            .lineSpacing(3)
+            .frame(maxWidth: 380)
+            Button(tr("Adicionar…", "Add…"), action: onAdd)
+                .buttonStyle(WindowButtonStyle.primary())
+                .padding(.top, 8)
+        }
+        .padding(.horizontal, 40)
+        .padding(.bottom, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Filtro ou busca sem resultado: diz onde está o resto.
+private struct EmptyFilterView: View {
+    let filter: SidebarFilter
+    let query: String
+    let others: Int
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if query.isEmpty {
+                TorrentGlyphView(state: glyph, size: 44, cut: WindowColor.content)
+            }
+            Text(verbatim: title)
+                .font(.system(size: 15, weight: .semibold))
+                .padding(.top, 6)
+            if !query.isEmpty || others > 0 {
+                Text(verbatim: detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(WindowColor.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            }
+        }
+        .padding(.horizontal, 40)
+        .padding(.bottom, 60)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var emptyQueue: some View {
-        VStack(spacing: 9) {
-            Image(systemName: "arrow.down.to.line")
-                .font(.system(size: 32))
-                .foregroundStyle(WindowColor.tertiary)
-                .accessibilityHidden(true)
-            Text("Nenhum torrent na lista")
-                .font(.system(size: 15, weight: .medium))
-            Text("Clique num link magnet no navegador, arraste um arquivo .torrent para cá ou cole um link com Cmd-V.")
-                .font(.system(size: 13))
-                .foregroundStyle(WindowColor.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 340)
+    private var glyph: TorrentGlyphState {
+        switch filter {
+        case .arriving: return TorrentGlyphState(kind: .ready(ratio: 0.42, paused: false))
+        case .ready: return TorrentGlyphState(kind: .arriving(progress: 0.5, paused: false, returned: false))
+        case .returned, .all: return TorrentGlyphState(kind: .ready(ratio: 0.42, paused: false))
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(WindowColor.secondaryEdge, style: StrokeStyle(dash: [5, 4]))
+    }
+
+    private var title: String {
+        if !query.isEmpty { return tr("Nada encontrado para “\(query)”", "Nothing found for “\(query)”") }
+        switch filter {
+        case .arriving: return tr("Nada chegando agora", "Nothing arriving right now")
+        case .ready: return tr("Nada pronto agora", "Nothing ready right now")
+        case .returned: return tr("Nada devolvido ainda", "Nothing given back yet")
+        case .all: return tr("Nenhum torrent por aqui", "No torrents yet")
         }
-        .padding(20)
+    }
+
+    private var detail: String {
+        if !query.isEmpty { return tr("A busca olha os nomes em \(filter.title).", "The search looks at names in \(filter.title).") }
+        let count = Formatters.count(others)
+        let where_ = others == 1
+            ? tr("1 torrent segue nos outros grupos.", "1 torrent is in the other groups.")
+            : tr("\(count) torrents seguem nos outros grupos.", "\(count) torrents are in the other groups.")
+        switch filter {
+        case .arriving: return tr("Tudo o que você escolheu já chegou. ", "Everything you chose has arrived. ") + where_
+        case .ready: return tr("Nenhum torrent está devolvendo abaixo da razão 1. ", "Nothing is below ratio 1. ") + where_
+        case .returned: return tr("Quem chegar à razão 1 aparece aqui. ", "Anything that reaches ratio 1 shows up here. ") + where_
+        case .all: return ""
+        }
     }
 }
 
@@ -142,7 +291,8 @@ struct TorrentSelectionBar: View {
 
     var body: some View {
         let selection = store.selectedTorrents
-        if !selection.isEmpty {
+        // Só com dois ou mais: uma linha sozinha usa o menu de contexto e os atalhos.
+        if selection.count > 1 {
             let allPaused = selection.allSatisfy { $0.status == .paused }
             VStack(spacing: 0) {
                 WindowDivider(color: WindowColor.fieldEdge)
@@ -170,13 +320,13 @@ struct TorrentSelectionBar: View {
     }
 
     static func summary(count: Int, totalBytes: Int64) -> String {
-        let label = count == 1 ? "selecionado" : "selecionados"
+        let label = count == 1 ? tr("selecionado", "selected") : tr("selecionados", "selected")
         return "\(count) \(label) · \(Formatters.bytes(totalBytes))"
     }
 
     private func actions(_ selection: [Torrent], allPaused: Bool) -> some View {
         HStack(spacing: 8) {
-            Button(allPaused ? "Retomar" : "Pausar") {
+            Button(allPaused ? tr("Retomar", "Resume") : tr("Pausar", "Pause")) {
                 apply(to: selection) { torrent in
                     if allPaused { await store.resume(torrent) }
                     else if torrent.status != .paused { await store.pause(torrent) }
@@ -184,12 +334,12 @@ struct TorrentSelectionBar: View {
             }
             .buttonStyle(WindowButtonStyle.secondary())
 
-            Button("Tirar da lista") {
+            Button(tr("Tirar da lista", "Remove from list")) {
                 applyRemoval(deleteFiles: false)
             }
             .buttonStyle(WindowButtonStyle.secondary())
 
-            Button("Apagar com os arquivos") {
+            Button(tr("Apagar com os arquivos", "Delete with files")) {
                 applyRemoval(deleteFiles: true)
             }
             .buttonStyle(WindowButtonStyle.delete())
@@ -226,9 +376,9 @@ private struct TorrentErrorBox: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("\(torrent.name) parou")
+            Text(verbatim: tr("\(torrent.name) parou", "\(torrent.name) stopped"))
                 .font(.system(size: 13, weight: .semibold))
-            Text(error.explanation)
+            Text(verbatim: error.explanation)
                 .font(.system(size: 12))
                 .lineSpacing(3)
                 .foregroundStyle(WindowColor.secondary)
@@ -236,13 +386,12 @@ private struct TorrentErrorBox: View {
                 .padding(.top, 4)
             HStack(spacing: 8) {
                 if torrent.error?.canLocate == true {
-                    Button("Localizar pasta…") { locate() }
-                        .buttonStyle(WindowButtonStyle(height: 26, fontSize: 12, weight: .semibold, horizontalPadding: 12,
-                                                       fill: WindowColor.primaryButton, ink: WindowColor.primaryButtonText))
+                    Button(tr("Localizar pasta…", "Locate folder…")) { locate() }
+                        .buttonStyle(WindowButtonStyle.primary(height: 26, horizontalPadding: 12, fontSize: 12))
                 }
-                Button("Tentar de novo") { Task { await store.resume(torrent) } }
+                Button(tr("Tentar de novo", "Try again")) { Task { await store.resume(torrent) } }
                     .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
-                Button("Verificar de novo") { Task { await store.verify(torrent) } }
+                Button(tr("Verificar de novo", "Check again")) { Task { await store.verify(torrent) } }
                     .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
                     .disabled(!torrent.hasMetadata)
             }
@@ -251,8 +400,8 @@ private struct TorrentErrorBox: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 14)
         .padding(.horizontal, 16)
-        .background(WindowColor.rgb(0x1d1614), in: RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(WindowColor.rgb(0x4a2a25)) }
+        .background(WindowColor.error.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(WindowColor.error.opacity(0.35)) }
     }
 
     /// Localizar pasta (Ambas-Painel): painel do Finder na última pasta conhecida, ou na
@@ -262,7 +411,7 @@ private struct TorrentErrorBox: View {
         guard let chosen = FolderDisplay.choose(
             startingAt: request.startPath,
             message: request.message,
-            prompt: "Usar esta pasta"
+            prompt: tr("Usar esta pasta", "Use this folder")
         ) else { return }
         let base = request.base(for: chosen)
         Task { await store.locate(torrent, at: base.path) }
@@ -290,7 +439,8 @@ struct LocateRequest: Equatable {
     }
 
     var message: String {
-        "Onde está a pasta “\(folderName)”?\nEscolha a pasta que tem os arquivos. O Maré confere o que já baixou e continua de onde parou."
+        tr("Onde está a pasta “\(folderName)”?\nEscolha a pasta que tem os arquivos. O Maré confere o que já baixou e continua de onde parou.",
+           "Where is the folder “\(folderName)”?\nChoose the folder with the files. Maré checks what it has already downloaded and carries on from there.")
     }
 
     /// O painel abre onde a pasta do torrent deveria estar, ou na mais próxima que existe.

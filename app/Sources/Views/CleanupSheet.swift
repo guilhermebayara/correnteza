@@ -27,7 +27,18 @@ struct CleanupPlan: Equatable {
     }
 
     var footerSummary: String {
-        "Sai da lista: \(selectedCount) · Libera \(Formatters.bytes(freedBytes)) no disco"
+        tr("Sai da lista: \(selectedCount) · Libera \(Formatters.bytes(freedBytes)) no disco",
+           "Leaving the list: \(selectedCount) · Frees \(Formatters.bytes(freedBytes)) on disk")
+    }
+
+    /// O que os marcados ocupam no disco, para o botão de apagar dizer quanto libera.
+    var includedDiskBytes: Int64 {
+        entries.reduce(Int64(0)) { $0 + ($1.included ? $1.torrent.diskBytes : 0) }
+    }
+
+    /// A Horizonte escolhe para todos de uma vez: um botão tira da lista, o outro apaga.
+    mutating func setDeleteFiles(_ deleteFiles: Bool) {
+        for index in entries.indices { entries[index].deleteFiles = deleteFiles }
     }
 
     var actions: [(torrent: Torrent, deleteFiles: Bool)] {
@@ -38,6 +49,8 @@ struct CleanupPlan: Equatable {
     }
 }
 
+/// Faxina (especificação Horizonte): 520 de largura, linhas de 54 com a marca, o glifo e a
+/// razão. Dois botões lado a lado decidem para todos os marcados, sem outra confirmação.
 struct CleanupSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var plan: CleanupPlan
@@ -50,158 +63,105 @@ struct CleanupSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Faxina")
-                    .font(.system(size: 21, weight: .bold, design: .rounded))
-                    .foregroundStyle(WindowColor.text)
-                Text("Estes já devolveram o que receberam. Para cada um, escolha se sai só da lista ou leva os arquivos junto.")
+                Text(tr("Faxina", "Tidy up"))
+                    .font(.system(size: 17, weight: .semibold))
+                Text(tr("Estes já devolveram o que receberam. Marque os que podem sair.",
+                        "These have given back what they received. Tick the ones that can go."))
                     .font(.system(size: 13))
                     .foregroundStyle(WindowColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             ScrollView {
-                VStack(spacing: 8) {
-                    ForEach($plan.entries) { $entry in
-                        CleanupRowCard(entry: $entry)
+                VStack(spacing: 0) {
+                    ForEach(Array($plan.entries.enumerated()), id: \.element.id) { index, $entry in
+                        if index > 0 { WindowDivider() }
+                        CleanupRow(entry: $entry)
                     }
                 }
             }
-            .frame(maxHeight: 360)
+            .frame(maxHeight: 54 * 6)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(WindowColor.group, in: RoundedRectangle(cornerRadius: 10))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(WindowColor.divider) }
 
-            WindowDivider()
+            Text(tr("Apagar com os arquivos manda tudo para a Lixeira.",
+                    "Delete with files moves everything to the Bin."))
+                .font(.system(size: 12))
+                .foregroundStyle(WindowColor.tertiary)
 
             HStack(spacing: 10) {
-                Text(plan.footerSummary)
-                    .font(.system(size: 13))
-                    .monospacedDigit()
-                    .foregroundStyle(WindowColor.secondary)
-                    .lineLimit(1)
+                Button(tr("Cancelar", "Cancel")) { dismiss() }
+                    .buttonStyle(WindowButtonStyle.secondary())
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isApplying)
                 Spacer(minLength: 8)
-                Button("Cancelar") {
-                    dismiss()
-                }
-                .buttonStyle(WindowButtonStyle.secondary())
-                .keyboardShortcut(.cancelAction)
-                .disabled(isApplying)
-
-                Button("Fazer faxina") {
-                    guard !isApplying, !plan.actions.isEmpty else { return }
-                    isApplying = true
-                    let actions = plan.actions
-                    Task {
-                        await onConfirm(actions)
-                        isApplying = false
-                        dismiss()
-                    }
-                }
-                .buttonStyle(WindowButtonStyle.primary())
-                .disabled(plan.selectedCount == 0 || isApplying)
-                .keyboardShortcut(.defaultAction)
+                Button(tr("Apagar com os arquivos", "Delete with files")) { apply(deleteFiles: true) }
+                    .buttonStyle(WindowButtonStyle.delete())
+                    .disabled(plan.selectedCount == 0 || isApplying)
+                    .help(tr("Libera \(Formatters.bytes(plan.includedDiskBytes)) no disco",
+                             "Frees \(Formatters.bytes(plan.includedDiskBytes)) on disk"))
+                Button(tr("Tirar da lista", "Remove from list")) { apply(deleteFiles: false) }
+                    .buttonStyle(WindowButtonStyle.primary())
+                    .disabled(plan.selectedCount == 0 || isApplying)
+                    .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24)
-        .frame(width: 560)
+        .padding(22)
+        .frame(width: 520)
         .background(WindowColor.content)
         .foregroundStyle(WindowColor.text)
-        .preferredColorScheme(.dark)
         .interactiveDismissDisabled(isApplying)
     }
+
+    private func apply(deleteFiles: Bool) {
+        guard !isApplying, plan.selectedCount > 0 else { return }
+        isApplying = true
+        plan.setDeleteFiles(deleteFiles)
+        let actions = plan.actions
+        Task {
+            await onConfirm(actions)
+            isApplying = false
+            dismiss()
+        }
+    }
 }
 
-private struct CleanupRowCard: View {
+private struct CleanupRow: View {
     @Binding var entry: CleanupPlan.Entry
 
-    private var subtitle: String {
-        let base = "razão \(Formatters.ratio(entry.torrent.ratio ?? 1)) · \(Formatters.bytes(entry.torrent.totalBytes))"
-        return entry.included ? base : "\(base) · fica semeando"
-    }
-
     var body: some View {
-        HStack(spacing: 12) {
-            WindowCheckbox(label: "Incluir \(entry.torrent.name) na faxina", checked: entry.included) {
+        let torrent = entry.torrent
+        HStack(spacing: 10) {
+            WindowCheckbox(label: tr("Incluir \(torrent.name) na faxina", "Include \(torrent.name)"), checked: entry.included) {
                 entry.included.toggle()
             }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entry.torrent.name)
-                    .font(.system(size: 14, weight: .medium))
+            TorrentGlyphView(torrent: torrent)
+            Text(Formatters.ratioShort(torrent.ratio ?? 0))
+                .font(.system(size: 14, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(WindowColor.send)
+                .frame(width: 44, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(torrent.name)
+                    .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
-                    .foregroundStyle(entry.included ? WindowColor.text : WindowColor.tertiary)
-                Text(subtitle)
+                    .truncationMode(.middle)
+                Text(tr("\(Formatters.bytes(torrent.diskBytes)) no disco", "\(Formatters.bytes(torrent.diskBytes)) on disk"))
                     .font(.system(size: 12))
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .foregroundStyle(entry.included ? WindowColor.secondary : WindowColor.tertiary)
+                    .foregroundStyle(WindowColor.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-
-            if entry.included {
-                CleanupOptionSwitch(deleteFiles: $entry.deleteFiles)
-            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(WindowColor.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10).strokeBorder(WindowColor.cardEdge, lineWidth: 1)
-        }
-        .opacity(entry.included ? 1 : 0.6)
-    }
-}
-
-private struct CleanupOptionSwitch: View {
-    @Binding var deleteFiles: Bool
-
-    var body: some View {
-        HStack(spacing: 2) {
-            optionButton(title: "Só da lista", selected: !deleteFiles, destructive: false) {
-                deleteFiles = false
-            }
-            optionButton(title: "Com os arquivos", selected: deleteFiles, destructive: true) {
-                deleteFiles = true
-            }
-        }
-        .padding(2)
-        .background(WindowColor.field, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(WindowColor.fieldEdge, lineWidth: 1)
-        }
-    }
-
-    private func optionButton(
-        title: String,
-        selected: Bool,
-        destructive: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let fill: Color = if selected {
-            destructive ? WindowColor.delete : WindowColor.activeFilter
-        } else {
-            .clear
-        }
-        let border: Color = if selected && destructive {
-            WindowColor.deleteEdge
-        } else {
-            .clear
-        }
-        let ink: Color = if selected {
-            destructive ? WindowColor.deleteText : WindowColor.activeFilterText
-        } else {
-            WindowColor.tertiary
-        }
-
-        return Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(.system(size: 12, weight: selected ? .medium : .regular))
-            .foregroundStyle(ink)
-            .padding(.horizontal, 10)
-            .frame(height: 24)
-            .background(fill, in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(border, lineWidth: 1)
-            }
-            .contentShape(Capsule())
+        .padding(.horizontal, 12)
+        .frame(height: 54)
+        .opacity(entry.included ? 1 : 0.55)
+        .contentShape(Rectangle())
+        .onTapGesture { entry.included.toggle() }
+        .accessibilityElement(children: .combine)
     }
 }

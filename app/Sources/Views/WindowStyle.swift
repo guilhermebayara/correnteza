@@ -3,11 +3,13 @@ import SwiftUI
 
 @MainActor
 final class WindowTrafficLights {
-    static let stripHeight: CGFloat = 42
-    static let sidebarButtonLeading: CGFloat = 84
+    /// Cabeçalho de 52 da Horizonte: semáforo a 20 da borda, centrado na altura.
+    static let stripHeight: CGFloat = 52
+    /// Com a barra lateral fechada, o botão dela fica logo depois do semáforo.
+    static let sidebarButtonLeading: CGFloat = 88
     static let sidebarButtonSize: CGFloat = 28
 
-    private static let firstCenterX: CGFloat = 24
+    private static let firstCenterX: CGFloat = 27
     private static let spacing: CGFloat = 23
     private static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
 
@@ -90,49 +92,123 @@ final class WindowTrafficLights {
     }
 }
 
+/// Paleta Horizonte (especificação de 12/12): nácar e cobalto do ícone, nas duas aparências.
+/// Cada cor resolve pela aparência da janela, então a mesma vista serve ao escuro e ao claro.
 enum WindowColor {
-    static let content = rgb(0x141414)
-    static let sidebar = rgb(0x18181A)
-    static let divider = rgb(0x232326)
-    static let text = rgb(0xECE9E4)
-    static let secondary = rgb(0xA39F9A)
-    static let tertiary = rgb(0x8F8B86)
-    static let buttonText = rgb(0xD4D0C9)
-    static let receive = rgb(0x86A8F5)
-    static let send = rgb(0xEADCBC)
-    static let paused = rgb(0x6F6C68)
-    static let error = rgb(0xE0796A)
-    static let errorText = rgb(0xE0A196)
-    static let waterline = rgb(0x4A4A50)
-    static let field = rgb(0x1E1E20)
-    static let fieldEdge = rgb(0x2D2D30)
-    static let primaryButton = rgb(0xEADCBC)
-    static let primaryButtonText = rgb(0x1B1914)
-    static let activeFilter = rgb(0x1F2433)
-    static let activeFilterText = rgb(0xDFE5F5)
-    static let activeFilterCount = rgb(0xAAB5D0)
-    static let selection = rgb(0x1B2030)
-    static let hover = rgb(0x1D1D1F)
-    static let check = rgb(0x4F73C9)
-    static let secondaryEdge = rgb(0x333336)
-    static let delete = rgb(0x3A201C)
-    static let deleteEdge = rgb(0x6B3A33)
-    static let deleteText = rgb(0xF3C9C2)
-    static let glyphTrack = rgb(0x2A2D36)
-    static let glyphCenterRing = rgb(0x3A3A3D)
-    static let glyphMoonStroke = rgb(0x4A4740)
-    static let cleanupButton = rgb(0x2A2722)
-    static let card = rgb(0x161618)
-    static let cardEdge = rgb(0x29292B)
+    // Superfícies
+    static let content = dynamic(dark: 0x0F1218, light: 0xF6F5F2)
+    static let sidebar = dynamic(dark: 0x141822, light: 0xECEAE5)
+    static let group = dynamic(dark: 0x1A1F2B, light: 0xFFFFFF)
+    static let selection = dynamic(dark: 0x22304F, light: 0xDCE4F8)
+    /// Com Aumentar contraste, as linhas ficam na cor do texto secundário.
+    static let divider = dynamic(dark: 0x262C3A, light: 0xE2DFD8, contrastDark: 0xA2A9B8, contrastLight: 0x5B606C)
+
+    // Texto
+    static let text = dynamic(dark: 0xE8EAF0, light: 0x16181D)
+    static let secondary = dynamic(dark: 0xA2A9B8, light: 0x5B606C)
+    static let tertiary = dynamic(dark: 0x7C8395, light: 0x767A84)
+
+    // Recebe e devolve
+    static let receive = dynamic(dark: 0x7398F2, light: 0x2F5BD3)
+    /// Nácar como texto: no claro escurece para dar 4,5:1 sobre o branco.
+    static let send = dynamic(dark: 0xE4DDCF, light: 0x8A6A33)
+    /// Nácar como preenchimento: metade de cima do ícone e do gráfico.
+    static let sendFill = dynamic(dark: 0xE4DDCF, light: 0xC4B289)
+    static let error = dynamic(dark: 0xF08A72, light: 0xC2452D)
+    static let portOpen = rgb(0x4CB872)
+
+    // Botões
+    static let primaryButtonText = dynamic(dark: 0x10131A, light: 0xFFFFFF)
+    static let primaryButtonLight = rgb(0x2F5BD3)
+
+    // Nomes antigos, mantidos para as vistas que ainda os usam
+    static var buttonText: Color { text }
+    static var paused: Color { tertiary }
+    static var errorText: Color { error }
+    static var waterline: Color { tertiary }
+    static var field: Color { group }
+    static var fieldEdge: Color { divider }
+    static var activeFilterText: Color { text }
+    static var activeFilterCount: Color { secondary }
+    static var check: Color { receive }
+    static var secondaryEdge: Color { divider }
+    /// Contorno dos botões secundários: mais forte que a linha, para ler como botão no escuro.
+    static let buttonEdge = dynamic(dark: 0x3C4457, light: 0xD3CFC6, contrastDark: 0xA2A9B8, contrastLight: 0x5B606C)
+    static var deleteText: Color { error }
+    static var deleteEdge: Color { divider }
+    static var glyphTrack: Color { divider }
+    static var card: Color { group }
+    static var cardEdge: Color { divider }
+    static let activeFilter = dynamic(dark: 0xFFFFFF, light: 0x000000, darkAlpha: 0.09, lightAlpha: 0.07)
+    static let hover = dynamic(dark: 0xFFFFFF, light: 0x000000, darkAlpha: 0.04, lightAlpha: 0.035)
+    static let cleanupButton = dynamic(dark: 0xFFFFFF, light: 0x000000, darkAlpha: 0.08, lightAlpha: 0.06)
+    static let delete = Color.clear
 
     static func rgb(_ value: UInt32) -> Color {
-        Color(red: Double((value >> 16) & 255) / 255,
-              green: Double((value >> 8) & 255) / 255,
-              blue: Double(value & 255) / 255)
+        Color(nsColor: nsRGB(value))
+    }
+
+    static func nsRGB(_ value: UInt32, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255,
+                green: CGFloat((value >> 8) & 255) / 255,
+                blue: CGFloat(value & 255) / 255,
+                alpha: alpha)
+    }
+
+    static func dynamic(
+        dark: UInt32, light: UInt32,
+        darkAlpha: CGFloat = 1, lightAlpha: CGFloat = 1,
+        contrastDark: UInt32? = nil, contrastLight: UInt32? = nil
+    ) -> Color {
+        Color(nsColor: nsDynamic(dark: dark, light: light, darkAlpha: darkAlpha, lightAlpha: lightAlpha,
+                                 contrastDark: contrastDark, contrastLight: contrastLight))
+    }
+
+    /// Fundo da janela em AppKit, para a área atrás das vistas acompanhar a aparência.
+    static let contentNS = nsDynamic(dark: 0x0F1218, light: 0xF6F5F2)
+
+    static func nsDynamic(
+        dark: UInt32, light: UInt32,
+        darkAlpha: CGFloat = 1, lightAlpha: CGFloat = 1,
+        contrastDark: UInt32? = nil, contrastLight: UInt32? = nil
+    ) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let match = appearance.bestMatch(from: [
+                .darkAqua, .aqua, .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua,
+            ])
+            switch match {
+            case .accessibilityHighContrastDarkAqua: return nsRGB(contrastDark ?? dark, alpha: darkAlpha)
+            case .accessibilityHighContrastAqua: return nsRGB(contrastLight ?? light, alpha: lightAlpha)
+            case .darkAqua: return nsRGB(dark, alpha: darkAlpha)
+            default: return nsRGB(light, alpha: lightAlpha)
+            }
+        }
+    }
+}
+
+/// Fundo do botão principal: nácar perolado no escuro, cobalto no claro.
+struct PrimaryButtonFill: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if scheme == .dark {
+            LinearGradient(
+                stops: [
+                    .init(color: WindowColor.rgb(0xF7F3EA), location: 0),
+                    .init(color: WindowColor.rgb(0xD9D6CF), location: 0.55),
+                    .init(color: WindowColor.rgb(0xBCC2D2), location: 1),
+                ],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        } else {
+            WindowColor.primaryButtonLight
+        }
     }
 }
 
 struct WindowButtonStyle: ButtonStyle {
+    enum Kind { case plain, primary, secondary, delete }
+
     var height: CGFloat = 30
     var fontSize: CGFloat = 13
     var weight: Font.Weight = .medium
@@ -140,15 +216,16 @@ struct WindowButtonStyle: ButtonStyle {
     var fill: Color = .clear
     var ink: Color = WindowColor.buttonText
     var border: Color = .clear
+    var kind: Kind = .plain
 
-    static func primary(height: CGFloat = 30, horizontalPadding: CGFloat = 14) -> WindowButtonStyle {
+    static func primary(height: CGFloat = 30, horizontalPadding: CGFloat = 14, fontSize: CGFloat = 13) -> WindowButtonStyle {
         WindowButtonStyle(
             height: height,
-            fontSize: 13,
+            fontSize: fontSize,
             weight: .semibold,
             horizontalPadding: horizontalPadding,
-            fill: WindowColor.primaryButton,
-            ink: WindowColor.primaryButtonText
+            ink: WindowColor.primaryButtonText,
+            kind: .primary
         )
     }
 
@@ -158,34 +235,71 @@ struct WindowButtonStyle: ButtonStyle {
             fontSize: fontSize,
             weight: .medium,
             horizontalPadding: horizontalPadding,
-            border: WindowColor.secondaryEdge
+            border: WindowColor.buttonEdge,
+            kind: .secondary
         )
     }
 
-    static func delete(height: CGFloat = 30, horizontalPadding: CGFloat = 12) -> WindowButtonStyle {
+    static func delete(height: CGFloat = 30, horizontalPadding: CGFloat = 12, fontSize: CGFloat = 13) -> WindowButtonStyle {
         WindowButtonStyle(
             height: height,
-            fontSize: 13,
+            fontSize: fontSize,
             weight: .medium,
             horizontalPadding: horizontalPadding,
-            fill: WindowColor.delete,
-            ink: WindowColor.deleteText,
-            border: WindowColor.deleteEdge
+            ink: WindowColor.error,
+            border: WindowColor.buttonEdge,
+            kind: .delete
         )
     }
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: fontSize, weight: weight))
-            .lineLimit(1)
-            .foregroundStyle(ink)
-            .padding(.horizontal, horizontalPadding)
-            .frame(minWidth: height, minHeight: height, maxHeight: height)
-            .background(fill, in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(border, lineWidth: 1)
-            }
-            .opacity(configuration.isPressed ? 0.7 : 1)
+        StyledButton(configuration: configuration, style: self)
+    }
+
+    private struct StyledButton: View {
+        let configuration: ButtonStyleConfiguration
+        let style: WindowButtonStyle
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: style.fontSize, weight: style.weight))
+                .lineLimit(1)
+                .foregroundStyle(style.ink)
+                .padding(.horizontal, style.horizontalPadding)
+                .frame(minWidth: style.height, minHeight: style.height, maxHeight: style.height)
+                .background {
+                    if style.kind == .primary {
+                        PrimaryButtonFill().clipShape(Capsule())
+                    } else {
+                        Capsule().fill(style.fill)
+                    }
+                }
+                .overlay {
+                    Capsule().strokeBorder(style.border, lineWidth: 1)
+                }
+                .modifier(GlassCapsule(enabled: style.kind == .secondary || style.kind == .delete))
+                .contentShape(Capsule())
+                .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
+        }
+    }
+}
+
+/// Cápsula de vidro do sistema nos botões secundários e na busca, a partir do macOS 26
+/// (especificação Horizonte: vidro no macOS novo, botões simples no 14).
+struct GlassCapsule: ViewModifier {
+    var enabled = true
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if enabled, #available(macOS 26, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
 
@@ -204,14 +318,14 @@ struct WindowCheckbox: View {
                     if checked || mixed {
                         Image(systemName: mixed ? "minus" : "checkmark")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(WindowColor.text)
+                            .foregroundStyle(Color.white)
                     }
                 }
                 .frame(width: 16, height: 16)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-        .accessibilityValue(mixed ? "Parcialmente marcado" : checked ? "Marcado" : "Desmarcado")
+        .accessibilityValue(mixed ? tr("Parcialmente marcado", "Partly selected") : checked ? tr("Marcado", "Selected") : tr("Desmarcado", "Not selected"))
     }
 }
 

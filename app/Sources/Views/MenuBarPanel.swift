@@ -51,7 +51,8 @@ struct MenuBarLabel: View {
     }
 }
 
-/// Painel da barra de menus (B-Barra, sem o interruptor de velocidade, que fica nos Ajustes).
+/// Painel da barra de menus na Horizonte: 340 de largura, o gráfico espelhado de 72 com a
+/// coluna de números de 112, Chegando com o glifo e o número, Prontos e Devolvidos numa linha.
 struct MenuBarPanel: View {
     @Environment(TorrentStore.self) private var store
     @Environment(\.openWindow) private var openWindow
@@ -61,19 +62,8 @@ struct MenuBarPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            speeds
-            WaterlineChart(curve: WaterlineCurve(bands: store.chartBands), compact: true)
-                .equatable()
-                .padding(.top, 10)
-            HStack {
-                Text("10 min")
-                Spacer()
-                Text("agora")
-            }
-            .font(.system(size: 11))
-            .monospacedDigit()
-            .foregroundStyle(WindowColor.tertiary)
-            .padding(.top, 2)
+            FlowGraph(height: 72, gutter: 112, valueSize: 19)
+                .padding(.bottom, 4)
 
             arriving
             readyLine
@@ -84,7 +74,8 @@ struct MenuBarPanel: View {
                     HStack(spacing: 8) {
                         Image(systemName: "clock")
                             .font(.system(size: 11))
-                        Text("Mantendo o Mac acordado até terminar de baixar")
+                        Text(tr("Mantendo o Mac acordado até terminar de baixar",
+                                "Keeping the Mac awake until downloads finish"))
                     }
                     .font(.system(size: 12))
                     .foregroundStyle(WindowColor.secondary)
@@ -94,40 +85,30 @@ struct MenuBarPanel: View {
         }
         .padding(16)
         .frame(width: 340)
-        .background(WindowColor.sidebar)
+        .background(WindowColor.content)
         .foregroundStyle(WindowColor.text)
-        .preferredColorScheme(.dark)
         .onAppear { store.setPanelVisible(true) }
         .onDisappear { store.setPanelVisible(false) }
-    }
-
-    private var speeds: some View {
-        HStack(spacing: 18) {
-            Text("↓ \(Formatters.speed(store.totalDownloadSpeed))")
-                .foregroundStyle(WindowColor.receive)
-            Text("↑ \(Formatters.speed(store.totalUploadSpeed))")
-                .foregroundStyle(WindowColor.send)
-        }
-        .font(.system(size: 22, weight: .bold, design: .rounded))
-        .monospacedDigit()
     }
 
     @ViewBuilder
     private var arriving: some View {
         let section = store.sections(sortedBy: .recent).first { $0.stage == .arriving }
         if let section {
-            VStack(alignment: .leading, spacing: 10) {
-                (Text("Chegando ").fontWeight(.semibold)
+            VStack(alignment: .leading, spacing: 4) {
+                (Text(CycleStage.arriving.title + " ").fontWeight(.semibold)
                     + Text(section.summaryText).foregroundColor(WindowColor.tertiary))
                     .font(.system(size: 12))
                     .monospacedDigit()
+                    .padding(.bottom, 4)
                 ForEach(section.torrents.prefix(Self.arrivingLimit)) { torrent in
                     Button { openWindow(at: torrent.id) } label: { arrivingRow(torrent) }
                         .buttonStyle(.plain)
                 }
                 if section.torrents.count > Self.arrivingLimit {
                     Button { openWindow(filter: .arriving) } label: {
-                        Text("e mais \(section.torrents.count - Self.arrivingLimit) em Chegando")
+                        Text(tr("e mais \(section.torrents.count - Self.arrivingLimit) em Chegando",
+                                "and \(section.torrents.count - Self.arrivingLimit) more arriving"))
                             .font(.system(size: 12))
                             .foregroundStyle(WindowColor.tertiary)
                     }
@@ -141,43 +122,29 @@ struct MenuBarPanel: View {
     }
 
     private func arrivingRow(_ torrent: Torrent) -> some View {
-        let paused = torrent.status == .paused
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+        let number = RowText.number(torrent)
+        return HStack(spacing: 8) {
+            TorrentGlyphView(torrent: torrent, size: 22, cut: WindowColor.content)
+            Text(number.text)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(number.color)
+                .frame(width: 44, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
                 Text(torrent.name)
+                    .font(.system(size: 13))
                     .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(arrivingDetail(torrent))
-                    .font(.system(size: 12))
-                    .foregroundStyle(paused ? WindowColor.tertiary : WindowColor.secondary)
+                    .truncationMode(.middle)
+                Text(RowText.detail(torrent, error: store.errorText[torrent.id], source: store.sources[torrent.id]))
+                    .font(.system(size: 11))
+                    .foregroundStyle(WindowColor.secondary)
+                    .lineLimit(1)
             }
-            .font(.system(size: 13))
-            .foregroundStyle(paused ? WindowColor.secondary : WindowColor.text)
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(WindowColor.glyphTrack)
-                    Capsule()
-                        .fill(paused ? WindowColor.paused : WindowColor.receive)
-                        .frame(width: geometry.size.width * min(max(torrent.progress, 0), 1))
-                }
-            }
-            .frame(height: 3)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .monospacedDigit()
+        .frame(height: 36)
         .contentShape(Rectangle())
-    }
-
-    private func arrivingDetail(_ torrent: Torrent) -> String {
-        if torrent.isAwaitingChoice { return "espera escolha" }
-        switch torrent.status {
-        case .paused: return "pausado"
-        case .metadata: return "buscando informações"
-        case .error: return "parou"
-        default:
-            let percent = Formatters.percent(torrent.progress)
-            return torrent.etaSeconds.map { "\(percent) · \(Formatters.eta($0))" } ?? percent
-        }
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -187,8 +154,8 @@ struct MenuBarPanel: View {
             line {
                 Button { openWindow(filter: .ready) } label: {
                     HStack(spacing: 8) {
-                        Text("Prontos").fontWeight(.semibold)
-                        Text("\(ready.count) · devolvendo").foregroundStyle(WindowColor.tertiary)
+                        Text(CycleStage.ready.title).fontWeight(.semibold)
+                        Text(tr("\(ready.count) · devolvendo", "\(ready.count) · giving back")).foregroundStyle(WindowColor.tertiary)
                         Spacer(minLength: 0)
                     }
                     .font(.system(size: 12))
@@ -207,7 +174,7 @@ struct MenuBarPanel: View {
                 HStack(spacing: 8) {
                     Button { openWindow(filter: .returned) } label: {
                         HStack(spacing: 8) {
-                            Text("Devolvidos").fontWeight(.semibold)
+                            Text(CycleStage.returned.title).fontWeight(.semibold)
                             Text("\(returned.count) · \(Formatters.bytes(returned.reduce(0) { $0 + $1.diskBytes }))")
                                 .foregroundStyle(WindowColor.tertiary)
                             Spacer(minLength: 0)
@@ -215,15 +182,12 @@ struct MenuBarPanel: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    Button("Fazer faxina") {
+                    Button(tr("Fazer faxina", "Tidy up")) {
                         store.show(filter: .returned)
                         store.cleanupRequested = true
                         bringWindow()
                     }
-                    .buttonStyle(WindowButtonStyle(
-                        height: 24, fontSize: 12, weight: .semibold, horizontalPadding: 11,
-                        fill: WindowColor.cleanupButton, ink: WindowColor.text
-                    ))
+                    .buttonStyle(WindowButtonStyle.secondary(height: 24, fontSize: 12, horizontalPadding: 11))
                 }
                 .font(.system(size: 12))
                 .monospacedDigit()
@@ -234,14 +198,15 @@ struct MenuBarPanel: View {
     private var lightModeLine: some View {
         line {
             HStack {
-                Text("Modo leve").font(.system(size: 13))
+                Text(tr("Modo leve", "Light mode")).font(.system(size: 13))
                 Spacer(minLength: 8)
-                Toggle("Modo leve", isOn: Binding(
+                Toggle(tr("Modo leve", "Light mode"), isOn: Binding(
                     get: { store.settings?.lightMode == true },
                     set: { enabled in Task { await store.patchSettings(SettingsUpdate(lightMode: enabled)) } }
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
+                            .tint(WindowColor.receive)
                 .controlSize(.small)
                 .disabled(store.settings == nil)
             }
@@ -250,10 +215,11 @@ struct MenuBarPanel: View {
 
     private var buttons: some View {
         HStack(spacing: 8) {
-            Button("Abrir o Maré") { bringWindow() }
-                .buttonStyle(WindowButtonStyle.primary())
+            Button(tr("Abrir o \(AppIdentity.current.appName)", "Open \(AppIdentity.current.appName)")) { bringWindow() }
+                .buttonStyle(WindowButtonStyle.primary(horizontalPadding: 12))
+                .fixedSize()
             Spacer(minLength: 0)
-            Button("Sair e parar de semear") { NSApp.terminate(nil) }
+            Button(tr("Sair e parar de semear", "Quit and stop seeding")) { NSApp.terminate(nil) }
                 .buttonStyle(WindowButtonStyle.secondary())
                 .fixedSize()
         }

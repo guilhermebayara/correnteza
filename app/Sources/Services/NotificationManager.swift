@@ -7,12 +7,13 @@ struct CompletionNotice: Equatable, Sendable {
     let body: String
 
     init(name: String, torrent: Torrent?) {
-        title = "\(name) chegou"
+        title = tr("\(name) chegou", "\(name) has arrived")
         if let torrent {
             let folder = FolderDisplay.name(torrent.savePath)
-            body = "\(Formatters.bytes(torrent.totalBytes)) em \(folder). Começa a devolver."
+            body = tr("\(Formatters.bytes(torrent.totalBytes)) em \(folder). Começa a devolver.",
+                      "\(Formatters.bytes(torrent.totalBytes)) in \(folder). Now giving back.")
         } else {
-            body = "Começa a devolver."
+            body = tr("Começa a devolver.", "Now giving back.")
         }
     }
 }
@@ -39,8 +40,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     func configure() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        let open = UNNotificationAction(identifier: Self.openActionID, title: "Abrir", options: [])
-        let reveal = UNNotificationAction(identifier: Self.revealActionID, title: "Mostrar no Finder", options: [])
+        let open = UNNotificationAction(identifier: Self.openActionID, title: tr("Abrir", "Open"), options: [])
+        let reveal = UNNotificationAction(identifier: Self.revealActionID, title: tr("Mostrar no Finder", "Show in Finder"), options: [])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.categoryID, actions: [open, reveal], intentIdentifiers: [], options: []),
         ])

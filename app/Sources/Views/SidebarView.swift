@@ -1,22 +1,28 @@
 import SwiftUI
 
+/// Barra lateral da Horizonte: 216 de largura, recolhível. O cabeçalho de 52 fica livre para
+/// os botões da janela e o botão de recolher, que mora alinhado à direita (ContentView).
 struct SidebarView: View {
     @Environment(TorrentStore.self) private var store
 
+    static let width: CGFloat = 216
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Color.clear.frame(height: 48)
+            Color.clear.frame(height: WindowTrafficLights.stripHeight)
 
             HStack(spacing: 9) {
-                MareMark()
-                    .frame(width: 24, height: 24)
+                NacarMark()
+                    .frame(width: 22, height: 22)
+                    .accessibilityHidden(true)
                 Text(AppIdentity.current.appName)
-                    .font(.system(size: 21, weight: .bold, design: .rounded))
+                    .font(.system(size: 20, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 22)
+            .padding(.horizontal, 18)
+            .padding(.top, 4)
+            .padding(.bottom, 18)
 
             let counts = store.counts
             VStack(alignment: .leading, spacing: 2) {
@@ -25,21 +31,25 @@ struct SidebarView: View {
                 }
             }
 
-            // Espaço livre reservado para áreas futuras abaixo dos filtros.
             Spacer(minLength: 16)
 
             if let port = store.settings?.listenPort, port > 0 {
+                // A porta aberta (ponto verde) depende do teste de porta da etapa 5;
+                // até lá o ponto fica neutro.
                 HStack(spacing: 8) {
-                    Circle().fill(WindowColor.paused).frame(width: 7, height: 7)
-                    Text("Porta \(String(port))")
+                    Circle().fill(WindowColor.tertiary).frame(width: 7, height: 7)
+                    Text(tr("Porta \(String(port))", "Port \(String(port))"))
                         .font(.system(size: 12))
                         .monospacedDigit()
                         .foregroundStyle(WindowColor.secondary)
                 }
-                .padding(16)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .accessibilityElement(children: .combine)
             }
         }
-        .frame(width: 216)
+        .frame(width: Self.width)
+        .frame(maxHeight: .infinity)
         .background(WindowColor.sidebar)
         .overlay(alignment: .trailing) {
             Rectangle().fill(WindowColor.divider).frame(width: 1)
@@ -52,73 +62,26 @@ struct SidebarView: View {
             store.selectedFilter = filter
         } label: {
             HStack(spacing: 9) {
-                if filter != .all {
-                    SidebarFilterIcon(filter: filter)
-                }
-                Text(filter.rawValue)
-                    .font(.system(size: 13))
-                    .foregroundStyle(active ? WindowColor.activeFilterText : WindowColor.text)
+                SidebarFilterIcon(filter: filter)
+                    .frame(width: 18, height: 18)
+                Text(filter.title)
+                    .font(.system(size: 13, weight: active ? .medium : .regular))
+                    .foregroundStyle(WindowColor.text)
                 Spacer()
-                Text(count.formatted(.number.locale(Formatters.brazil)))
+                Text(Formatters.count(count))
                     .font(.system(size: 12))
                     .monospacedDigit()
-                    .foregroundStyle(active ? WindowColor.activeFilterCount : WindowColor.tertiary)
+                    .foregroundStyle(active ? WindowColor.secondary : WindowColor.tertiary)
+                    .contentTransition(.numericText())
             }
-            .padding(.vertical, 7)
-            .padding(.horizontal, 10)
-            .background(active ? WindowColor.activeFilter : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(active ? WindowColor.selection : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(filter.title), \(count)")
         .accessibilityAddTraits(active ? .isSelected : [])
-        .padding(.horizontal, 12)
-    }
-}
-
-struct MareMark: View {
-    var body: some View {
-        ZStack {
-            MareWaterShape()
-                .fill(WindowColor.receive)
-            MareMoonRingShape()
-                .fill(WindowColor.send, style: FillStyle(eoFill: true))
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-private struct MareWaterShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width, rect.height) / 670
-        let cx = rect.midX
-        let cy = rect.midY
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: cx + (x - 512) * scale, y: cy + (y - 512) * scale)
-        }
-        let radius = 265 * scale
-        let startAngle = Angle(radians: atan2(540 - 512, 775.5 - 512))
-        let endAngle = Angle(radians: atan2(540 - 512, 248.5 - 512))
-
-        var path = Path()
-        path.move(to: pt(248.5, 540))
-        path.addCurve(to: pt(512, 540), control1: pt(330, 490), control2: pt(410, 490))
-        path.addCurve(to: pt(775.5, 540), control1: pt(614, 590), control2: pt(690, 590))
-        path.addArc(center: CGPoint(x: cx, y: cy), radius: radius,
-                    startAngle: startAngle, endAngle: endAngle, clockwise: false)
-        path.closeSubpath()
-        return path
-    }
-}
-
-private struct MareMoonRingShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width, rect.height) / 670
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let outer = 335 * scale
-        let inner = 265 * scale
-        var path = Path()
-        path.addEllipse(in: CGRect(x: center.x - outer, y: center.y - outer, width: outer * 2, height: outer * 2))
-        path.addEllipse(in: CGRect(x: center.x - inner, y: center.y - inner, width: inner * 2, height: inner * 2))
-        return path
+        .padding(.horizontal, 10)
     }
 }

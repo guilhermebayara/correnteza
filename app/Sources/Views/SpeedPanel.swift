@@ -7,20 +7,20 @@ struct SpeedPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Modo leve").font(.system(size: 13, weight: .semibold))
-                    Text("Limites baixos de uma vez")
+                    Text(tr("Modo leve", "Light mode")).font(.system(size: 13, weight: .semibold))
+                    Text(tr("Limites baixos de uma vez", "Low limits in one go"))
                         .font(.system(size: 12))
                         .foregroundStyle(WindowColor.secondary)
                 }
                 Spacer()
-                Toggle("Modo leve", isOn: Binding(
+                Toggle(tr("Modo leve", "Light mode"), isOn: Binding(
                     get: { store.settings?.lightMode == true },
                     set: { enabled in Task { await store.patchSettings(SettingsUpdate(lightMode: enabled)) } }
                 ))
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .controlSize(.small)
-                .tint(WindowColor.check)
+                .tint(WindowColor.receive)
                 .disabled(store.settings == nil || store.isUpdatingSettings)
             }
 
@@ -28,19 +28,19 @@ struct SpeedPanel: View {
 
             if let settings = store.settings {
                 let light = settings.lightMode == true
-                LimitField(label: "Limite de recebimento", direction: .download, settings: settings).id(light)
-                LimitField(label: "Limite de devolução", direction: .upload, settings: settings).id(!light)
+                LimitField(label: tr("Limite de recebimento", "Receive limit"), direction: .download, settings: settings).id(light)
+                LimitField(label: tr("Limite de devolução", "Give-back limit"), direction: .upload, settings: settings).id(!light)
             }
 
-            Text("A troca pode levar alguns segundos para valer.")
+            Text(tr("A troca pode levar alguns segundos para valer.", "Changes can take a few seconds to apply."))
                 .font(.system(size: 12))
                 .foregroundStyle(WindowColor.secondary)
         }
         .padding(16)
         .frame(width: 290)
-        .background(WindowColor.field, in: RoundedRectangle(cornerRadius: 12))
+        .background(WindowColor.group, in: RoundedRectangle(cornerRadius: 12))
         .overlay {
-            RoundedRectangle(cornerRadius: 12).strokeBorder(WindowColor.secondaryEdge)
+            RoundedRectangle(cornerRadius: 12).strokeBorder(WindowColor.divider)
                 .allowsHitTesting(false)
         }
         .foregroundStyle(WindowColor.text)
