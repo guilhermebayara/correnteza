@@ -4,11 +4,7 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. Pedidos do Gui de 11/12 (docs/decisoes.md), sem conceito novo:
-   - App bilíngue pelo idioma do sistema: português do Brasil e inglês britânico.
-   - Interruptor nos Ajustes para ocultar o item da barra de menus.
-   - Adicionar abre direto o painel do Finder para escolher `.torrent`.
-   - Cmd-V com um link magnet na janela adiciona direto, sem o passo curto.
+1. Interface Horizonte (docs/decisoes.md, 12/12), que fecha também os pedidos de 11/12: bilíngue pelo sistema, item da barra de menus ocultável, Adicionar pelo painel do Finder e Cmd-V com magnet direto. Em construção na branch `tst-horizonte`; o PR espera a aprovação do Gui.
 2. Etapa 5. Antes, pedir ao projeto de chats o conceito dos detalhes do torrent, dos trackers e da linha da porta no pé da barra lateral.
 
 ## Etapa 5: Rede e detalhes
@@ -26,13 +22,13 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 ## Em espera
 
 - Eventos de uso do Maré para o Analise: esperando o cliente Swift comum do Analise (brief no PR 14 do repositório analise). Quando existir, listar com o Gui os eventos, só nomes de tela e de ação, e ligar o cliente. Até lá, nada de telemetria própria (docs/decisoes.md, 07/12).
-- Paleta da interface e o ícone Nácar: decidir se o luar (#EADCBC) e o azul (#86A8F5) passam a acompanhar o nácar e o cobalto. O ícone montado entrou em 10/12 (PR 21) e o Gui aprovou as prévias; as cores da interface ficam como estão até ele pedir a troca.
 
 ## Pendências técnicas
 
 - Abrir no login sem janela: conferido só o registro do item no Debug. Confirmar no uso, reiniciando o Mac com o app de uso instalado (PR 32, 11/12).
 - Medição da etapa 4 com download ativo e janela fechada: ficou de fora; só semeando, app em 0% de CPU e motor em 0,13% (PR 32, 11/12).
-- Na altura padrão da janela (680), a folha Adicionar ocupa a janela inteira; numa janela mais baixa a lista encolhe e nada some, mas a folha fica justa (PR 26, 10/12).
+- Horizonte: o gráfico redesenha a cada amostra, sem o deslizar de uma amostra para a esquerda. Fazer se pesar na leitura (12/12).
+- Horizonte: as cápsulas de vidro do macOS 27 ficam para depois; hoje os botões são simples em todas as versões (12/12).
 - O véu de arrastar não tem captura: só aparece com um arraste de verdade do Finder. Conferir no uso (PR 26, 10/12).
 - Depois da mudança de incompletos, um `.part` de arquivo não escolhido e sem nenhuma peça completa fica na subpasta de incompletos, que não sai. Só ocupa disco (revisão do PR 24, 10/12).
 - A cópia entre volumes ao mover para o destino confere só o tamanho antes de publicar. A próxima verificação pega um erro de cópia (revisão do PR 24, 10/12).

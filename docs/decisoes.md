@@ -254,3 +254,24 @@ Pedido do Gui para depois da etapa 4. Muda dois pontos de 10/12: o item da barra
 
 Leitura do coordenador, para o Gui corrigir se quiser: nenhum dos quatro pede conceito do projeto de chats. O item 2 é mais um interruptor na seção "Fora da janela", o item 3 usa o painel do próprio Finder, e o item 4 não tem tela nova. O texto em inglês britânico sai do Claude e o Gui confere nas capturas.
 
+
+## 12/12/2026, Gui: interface Horizonte
+
+Especificação fechada no projeto de chats: https://claude.ai/artifact/D5ZseUcGcC2GVCqWatR4aZ ("Maré: Horizonte, especificação"). Ela vale sobre o conceito Ciclo de 06/12 para tudo o que desenha, e fecha junto os pedidos de 11/12.
+
+1. Paleta nácar e cobalto do ícone, nos dois modos. A aparência segue o sistema, com Sistema, Escuro e Claro nos Ajustes. Isso resolve a espera "paleta da interface e o ícone Nácar".
+2. Gráfico espelhado no topo: devolução para cima em nácar, recebimento para baixo em cobalto, cada metade na própria escala, com a coluna de números à esquerda.
+3. Lista por etapa (Chegando, Prontos, Devolvidos) em cartões. Na linha, o glifo e o número numa coluna fixa: percentual em Chegando, razão em Prontos e Devolvidos. Passar o mouse troca a velocidade por pausar ou retomar e mostrar no Finder.
+4. Janela de escolha própria, aberta na hora de adicionar. Um magnet abre buscando informações, com "Baixar tudo". Isso troca o passo do item 4 de 11/12: o Cmd-V adiciona direto e já abre a janela de escolha.
+5. Barra lateral de 216, recolhível pelo botão à direita do cabeçalho dela ou Control-Cmd-S; recolhe sozinha abaixo de 700 de largura.
+6. Faxina com dois botões lado a lado, "Tirar da lista" e "Apagar com os arquivos", que valem para todos os marcados, sem confirmação a mais.
+7. Animações de até 300 ms, mola sem quique, só por ação ou dado novo, e nenhuma com Reduzir movimento.
+
+Leituras do coordenador ao construir, para o Gui corrigir se quiser:
+- Item que chega pela pasta vigiada não abre a janela de escolha: espera em Chegando com "Escolher arquivos".
+- Cancelar na janela de escolha deixa o item esperando em Chegando; "Escolher arquivos" reabre a janela.
+- As marcas de seleção saem da linha: clique escolhe, Cmd e Shift somam. A barra de seleção aparece só com dois ou mais.
+- Os arquivos de um item continuam pelo menu de contexto ("Mostrar arquivos").
+- Para quem não usa Cmd-V, o menu Arquivo tem "Adicionar link magnet…".
+- O ponto da porta no pé da barra lateral fica neutro até a etapa 5 saber se a porta está aberta.
+- O motor ganhou `selectAll` no PUT de arquivos para o "Baixar tudo" antes dos metadados (SPEC.md).
