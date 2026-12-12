@@ -255,6 +255,15 @@ Pedido do Gui para depois da etapa 4. Muda dois pontos de 10/12: o item da barra
 Leitura do coordenador, para o Gui corrigir se quiser: nenhum dos quatro pede conceito do projeto de chats. O item 2 é mais um interruptor na seção "Fora da janela", o item 3 usa o painel do próprio Finder, e o item 4 não tem tela nova. O texto em inglês britânico sai do Claude e o Gui confere nas capturas.
 
 
+## 12/12/2026, Gui: o que entra na 1.0 (Arpoador)
+
+Resposta do Gui às quatro perguntas sobre a v1. Completa a decisão de versões de 08/12.
+
+1. A 1.0 sai com a interface Horizonte na `main` e o app instalado. A etapa 5 (porta no roteador, VPN, trackers e detalhes do torrent) fica para depois da 1.0, como 1.1.
+2. A primeira rodada de produção já sai como 1.0, sem passar pela 0.2.0, e é instalada na pasta Aplicativos (`./scripts/instalar.sh`) para o uso diário.
+3. A 1.0 é só torrent. O Folx continua no Mac para link direto (HTTP), que segue nas expansões.
+4. Nome da 1.0: **Arpoador**.
+
 ## 12/12/2026, Gui: interface Horizonte
 
 Especificação fechada no projeto de chats: https://claude.ai/artifact/D5ZseUcGcC2GVCqWatR4aZ ("Maré: Horizonte, especificação"). Ela vale sobre o conceito Ciclo de 06/12 para tudo o que desenha, e fecha junto os pedidos de 11/12.
