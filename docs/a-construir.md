@@ -4,20 +4,12 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Próximos trabalhos
 
-1. Etapa 4, conceito de 10/12 em docs/decisoes.md; brief do app em docs/briefs/app-etapa4.md.
-2. Pedidos do Gui de 11/12 (docs/decisoes.md), sem conceito novo:
+1. Pedidos do Gui de 11/12 (docs/decisoes.md), sem conceito novo:
    - App bilíngue pelo idioma do sistema: português do Brasil e inglês britânico.
    - Interruptor nos Ajustes para ocultar o item da barra de menus.
    - Adicionar abre direto o painel do Finder para escolher `.torrent`.
    - Cmd-V com um link magnet na janela adiciona direto, sem o passo curto.
-
-## Etapa 4: Fora da janela
-
-- Velocidade no selo do ícone do Dock. https://linear.app/gui-bayara/issue/GUI-315/velocidade-no-icone-do-dock
-- Ícone na barra de menus, com a velocidade ocultável por opção. https://linear.app/gui-bayara/issue/GUI-303/icone-na-barra-de-menus
-- Aviso do macOS quando um download termina. Feito em parte: o aviso existe desde a COR-1 (`NotificationManager`, com a janela fechada pelo stream `lifecycle`); falta clicar no aviso e ver o arquivo. https://linear.app/gui-bayara/issue/GUI-296/aviso-do-macos-quando-um-download-termina
-- Abrir no login. https://linear.app/gui-bayara/issue/GUI-304/abrir-no-login
-- Impedir o Mac de dormir durante download. https://linear.app/gui-bayara/issue/GUI-305/impedir-o-mac-de-dormir-durante-download
+2. Etapa 5. Antes, pedir ao projeto de chats o conceito dos detalhes do torrent, dos trackers e da linha da porta no pé da barra lateral.
 
 ## Etapa 5: Rede e detalhes
 
@@ -38,6 +30,8 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Pendências técnicas
 
+- Abrir no login sem janela: conferido só o registro do item no Debug. Confirmar no uso, reiniciando o Mac com o app de uso instalado (PR 32, 11/12).
+- Medição da etapa 4 com download ativo e janela fechada: ficou de fora; só semeando, app em 0% de CPU e motor em 0,13% (PR 32, 11/12).
 - Na altura padrão da janela (680), a folha Adicionar ocupa a janela inteira; numa janela mais baixa a lista encolhe e nada some, mas a folha fica justa (PR 26, 10/12).
 - O véu de arrastar não tem captura: só aparece com um arraste de verdade do Finder. Conferir no uso (PR 26, 10/12).
 - Depois da mudança de incompletos, um `.part` de arquivo não escolhido e sem nenhuma peça completa fica na subpasta de incompletos, que não sai. Só ocupa disco (revisão do PR 24, 10/12).
