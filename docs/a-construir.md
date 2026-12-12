@@ -13,6 +13,8 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 
 ## Etapa 5: Rede e detalhes
 
+Depois da 1.0 (Arpoador), como 1.1 (Gui, 12/12).
+
 - Porta fixa com abertura automática no roteador (UPnP e NAT-PMP). A porta fixa do app de uso já está na `main` (decisão de 05/12); falta a abertura conferida e "Porta aberta no roteador" no pé da barra lateral. https://linear.app/gui-bayara/issue/GUI-300/porta-fixa-com-abertura-automatica-no-roteador
 - Prender o tráfego a uma VPN. https://linear.app/gui-bayara/issue/GUI-301/prender-o-trafego-a-uma-vpn
 - Ver e acrescentar trackers. https://linear.app/gui-bayara/issue/GUI-302/ver-e-acrescentar-trackers
