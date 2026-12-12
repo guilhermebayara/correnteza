@@ -242,3 +242,15 @@ Conceito escolhido no projeto de chats: https://claude.ai/artifact/9FChhGyjdeAAz
 - "Manter o Mac acordado enquanto baixa": vale só enquanto algo está chegando. A tela pode apagar, e semear sozinho não segura o Mac acordado.
 - Os textos de apoio estão no artboard. O estado "Mantendo o Mac acordado até terminar de baixar" aparece só no painel da barra de menus.
 - Leitura do chat, mantida pelo coordenador para o Gui corrigir se quiser: os três interruptores começam ligados.
+
+## 11/12/2026, Gui: idiomas, barra de menus e atalhos de adicionar
+
+Pedido do Gui para depois da etapa 4. Muda dois pontos de 10/12: o item da barra de menus deixa de ficar sempre na barra, e o Cmd-V deixa de passar pelo passo curto.
+
+1. O app é bilíngue e segue o idioma do sistema: português do Brasil e inglês britânico. Sem escolha de idioma dentro do app.
+2. Opção nos Ajustes para ocultar o item da barra de menus. O ícone do Dock continua sempre lá e abre a janela.
+3. O botão Adicionar abre direto o painel do Finder para escolher arquivos `.torrent`. Escolhido o arquivo, segue para a folha de escolha como hoje.
+4. Colar um link magnet na janela (Cmd-V fora de um campo de texto) reconhece o torrent e o adiciona sem apertar Adicionar. O item entra em Chegando como "Buscando informações do torrent", e a escolha vem pelo "Escolher arquivos".
+
+Leitura do coordenador, para o Gui corrigir se quiser: nenhum dos quatro pede conceito do projeto de chats. O item 2 é mais um interruptor na seção "Fora da janela", o item 3 usa o painel do próprio Finder, e o item 4 não tem tela nova. O texto em inglês britânico sai do Claude e o Gui confere nas capturas.
+

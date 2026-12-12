@@ -5,6 +5,11 @@ A fila do Maré. O coordenador mantém este arquivo: uma linha por item, na orde
 ## Próximos trabalhos
 
 1. Etapa 4, conceito de 10/12 em docs/decisoes.md; brief do app em docs/briefs/app-etapa4.md.
+2. Pedidos do Gui de 11/12 (docs/decisoes.md), sem conceito novo:
+   - App bilíngue pelo idioma do sistema: português do Brasil e inglês britânico.
+   - Interruptor nos Ajustes para ocultar o item da barra de menus.
+   - Adicionar abre direto o painel do Finder para escolher `.torrent`.
+   - Cmd-V com um link magnet na janela adiciona direto, sem o passo curto.
 
 ## Etapa 4: Fora da janela
 
