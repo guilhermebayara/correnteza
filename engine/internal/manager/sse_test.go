@@ -209,3 +209,53 @@ func TestSSECoalescesAdjacentSnapshots(t *testing.T) {
 		})
 	}
 }
+
+func TestTotalsOnlyWhenThePairChanges(t *testing.T) {
+	m := Manager{
+		ctx:                  context.Background(),
+		fullSubscribers:      make(map[*sseSubscriber]struct{}),
+		lifecycleSubscribers: make(map[*sseSubscriber]struct{}),
+		totalsSubscribers:    make(map[*sseSubscriber]struct{}),
+	}
+	ch, cancel := m.SubscribeTotals()
+	defer cancel()
+	next := func() (model.TotalsEvent, bool) {
+		select {
+		case event := <-ch:
+			if event.Name != "totals" {
+				t.Fatalf("evento inesperado em mode=totals: %q", event.Name)
+			}
+			return event.Data.(model.TotalsEvent), true
+		case <-time.After(100 * time.Millisecond):
+			return model.TotalsEvent{}, false
+		}
+	}
+	if first, ok := next(); !ok || first != (model.TotalsEvent{}) {
+		t.Fatalf("a inscrição começa com o par atual zerado, veio %+v (%v)", first, ok)
+	}
+	m.mu.Lock()
+	m.broadcastTotalsLocked(0, 0)
+	m.mu.Unlock()
+	if got, ok := next(); ok {
+		t.Fatalf("par igual não devia gerar evento, veio %+v", got)
+	}
+	m.mu.Lock()
+	m.broadcastTotalsLocked(1000, 200)
+	m.broadcastTotalsLocked(1000, 200)
+	m.mu.Unlock()
+	if got, ok := next(); !ok || got != (model.TotalsEvent{TotalDownloadSpeed: 1000, TotalUploadSpeed: 200}) {
+		t.Fatalf("esperava 1000/200, veio %+v (%v)", got, ok)
+	}
+	if got, ok := next(); ok {
+		t.Fatalf("o par repetido não devia gerar outro evento, veio %+v", got)
+	}
+	m.broadcastSnapshot(model.SnapshotEvent{})
+	m.broadcastCompleted(model.CompletedEvent{Name: "x"})
+	if got, ok := next(); ok {
+		t.Fatalf("mode=totals não recebe snapshot nem conclusão, veio %+v", got)
+	}
+	m.StopSSE()
+	if _, open := <-ch; open {
+		t.Fatal("StopSSE devia fechar o canal de mode=totals")
+	}
+}

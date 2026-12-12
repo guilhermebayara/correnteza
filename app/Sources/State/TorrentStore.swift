@@ -76,6 +76,16 @@ final class TorrentStore {
     /// Origem de cada inclusão, para a linha e a folha dizerem de onde veio.
     private(set) var sources: [String: AddSource] = [:]
     private(set) var isWindowVisible: Bool = true
+    /// Painel da barra de menus aberto: mostra as mesmas velocidades e a linha d'água da janela.
+    private(set) var isPanelVisible: Bool = false
+    /// Algo está chegando de verdade (baixando, buscando informações ou passando de pasta).
+    /// O ajuste de manter o Mac acordado segue este valor.
+    private(set) var isArriving: Bool = false
+    /// Pedido para a janela mostrar um item (aviso de concluído e painel da barra).
+    private(set) var revealRequest: RevealRequest?
+    /// Pedido para a janela abrir a faxina (botão "Fazer faxina" do painel).
+    var cleanupRequested = false
+    private(set) var isTotalsStreamActive = false
     private(set) var activeStreamMode: StreamMode = .none
     private(set) var isEngineAvailable: Bool = true
 
@@ -92,6 +102,7 @@ final class TorrentStore {
     @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var lifecycleTask: Task<Void, Never>?
+    @ObservationIgnored private var totalsTask: Task<Void, Never>?
     @ObservationIgnored private var chartAdvanceTask: Task<Void, Never>?
     @ObservationIgnored private var chartAdvanceGeneration: UInt64 = 0
     @ObservationIgnored private(set) var isChartAdvanceActive = false
@@ -218,6 +229,39 @@ final class TorrentStore {
         isWindowVisible = visible
         syncStreamsForVisibility()
         syncChartAdvanceTimer()
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        guard isPanelVisible != visible else { return }
+        isPanelVisible = visible
+        syncStreamsForVisibility()
+        syncChartAdvanceTimer()
+    }
+
+    /// Janela ou painel da barra abertos: vale o stream completo, com a fila e a linha d'água.
+    var isShowingTransfers: Bool { isWindowVisible || isPanelVisible }
+
+    /// Leva a janela até o item: muda o filtro se ele não aparece, marca e pede a rolagem.
+    /// Se o item sumiu, a janela abre sem marca.
+    func reveal(torrentID: String) {
+        guard let torrent = torrents.first(where: { $0.id == torrentID }) else {
+            revealRequest = nil
+            return
+        }
+        if !selectedFilter.matches(torrent) {
+            selectedFilter = SidebarFilter.allCases.first { $0 != .all && $0.matches(torrent) } ?? .all
+        }
+        if !searchQuery.isEmpty, !isVisible(torrent, matching: searchQuery) { searchText = "" }
+        selectedTorrentIDs = [torrentID]
+        revealRequest = RevealRequest(torrentID: torrentID)
+    }
+
+    func show(filter: SidebarFilter) {
+        selectedFilter = filter
+    }
+
+    func finishReveal(_ request: RevealRequest) {
+        if revealRequest == request { revealRequest = nil }
     }
 
     func handleIncomingURLs(_ urls: [URL]) {
@@ -501,7 +545,10 @@ final class TorrentStore {
             return
         }
 
-        if isWindowVisible {
+        if isShowingTransfers {
+            totalsTask?.cancel()
+            totalsTask = nil
+            isTotalsStreamActive = false
             requestSpeedHistory(client)
             lifecycleTask?.cancel()
             lifecycleTask = nil
@@ -518,8 +565,14 @@ final class TorrentStore {
             streamTask?.cancel()
             streamTask = nil
             stopChartAdvanceTimer()
-            if totalDownloadSpeed != 0 { totalDownloadSpeed = 0 }
-            if totalUploadSpeed != 0 { totalUploadSpeed = 0 }
+            if totalsTask == nil {
+                isTotalsStreamActive = true
+                // Roda sozinho: SSE mode=totals com janela e painel fechados, para o selo do Dock
+                // e a barra de menus. O motor só manda quando a soma das velocidades muda.
+                totalsTask = Task { [weak self] in
+                    await self?.runTotalsStream(client: client)
+                }
+            }
             if hasDownloadingTorrent {
                 if lifecycleTask == nil || activeStreamMode != .lifecycle {
                     activeStreamMode = .lifecycle
@@ -541,7 +594,7 @@ final class TorrentStore {
         guard historyTask == nil else { return }
         historyTask = Task { [weak self] in
             guard let samples = try? await client.getSpeedHistory(), !Task.isCancelled,
-                  let self, isWindowVisible else { return }
+                  let self, isShowingTransfers else { return }
             history.advance(to: clock())
             for sample in samples { _ = history.append(sample) }
             refreshChartBands()
@@ -563,7 +616,7 @@ final class TorrentStore {
     }
 
     private func syncChartAdvanceTimer() {
-        guard isWindowVisible, history.hasSamples else {
+        guard isShowingTransfers, history.hasSamples else {
             stopChartAdvanceTimer()
             return
         }
@@ -592,7 +645,7 @@ final class TorrentStore {
                 chartAdvanceTask = nil
             }
         }
-        while !Task.isCancelled && isWindowVisible && history.hasSamples {
+        while !Task.isCancelled && isShowingTransfers && history.hasSamples {
             let now = clock()
             let next = SpeedHistory.nextBandBoundary(after: now)
             let waitSeconds = max(0.05, next.timeIntervalSince(now))
@@ -601,7 +654,7 @@ final class TorrentStore {
             } catch {
                 break
             }
-            guard !Task.isCancelled, isWindowVisible else { break }
+            guard !Task.isCancelled, isShowingTransfers else { break }
             if history.advance(to: clock()) {
                 refreshChartBands()
             }
@@ -642,6 +695,8 @@ final class TorrentStore {
                         applyReturned(returned)
                     case .completed(let completed):
                         notifyCompletion(completed)
+                    case .totals:
+                        break
                     }
                 }
             } catch {
@@ -649,6 +704,28 @@ final class TorrentStore {
             }
             if Task.isCancelled || !isEngineAvailable { break }
             try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private func runTotalsStream(client: EngineClient) async {
+        while !Task.isCancelled && isEngineAvailable {
+            do {
+                for try await event in client.events(mode: .totals) {
+                    if Task.isCancelled || !isEngineAvailable { break }
+                    if case .totals(let totals) = event {
+                        if totalDownloadSpeed != totals.totalDownloadSpeed {
+                            totalDownloadSpeed = totals.totalDownloadSpeed
+                        }
+                        if totalUploadSpeed != totals.totalUploadSpeed {
+                            totalUploadSpeed = totals.totalUploadSpeed
+                        }
+                    }
+                }
+            } catch {
+                if Task.isCancelled || !isEngineAvailable { break }
+            }
+            if Task.isCancelled || !isEngineAvailable { break }
+            try? await Task.sleep(for: .seconds(2))
         }
     }
 
@@ -661,7 +738,7 @@ final class TorrentStore {
                     case .returned(let returned):
                         applyReturned(returned)
                         continue
-                    case .snapshot:
+                    case .snapshot, .totals:
                         continue
                     case .completed(let completed):
                         notifyCompletion(completed)
@@ -693,6 +770,11 @@ final class TorrentStore {
         streamTask = nil
         lifecycleTask?.cancel()
         lifecycleTask = nil
+        totalsTask?.cancel()
+        totalsTask = nil
+        if isTotalsStreamActive { isTotalsStreamActive = false }
+        if totalDownloadSpeed != 0 { totalDownloadSpeed = 0 }
+        if totalUploadSpeed != 0 { totalUploadSpeed = 0 }
         stopChartAdvanceTimer()
         if activeStreamMode != .none { activeStreamMode = .none }
     }
@@ -742,6 +824,8 @@ final class TorrentStore {
         }
         let updated = returnedTransitions.isEmpty ? incoming : incoming.map(preservingReturned)
         if torrents != updated { torrents = updated }
+        let arriving = hasDownloadingTorrent
+        if isArriving != arriving { isArriving = arriving }
         if !sources.isEmpty {
             // A origem só importa enquanto o torrent espera a escolha.
             let waiting = Set(updated.lazy.filter { $0.awaitingSelection == true }.map(\.id))
@@ -793,7 +877,14 @@ final class TorrentStore {
         } else {
             torrents.append(preservingReturned(torrent))
         }
+        let arriving = hasDownloadingTorrent
+        if isArriving != arriving { isArriving = arriving }
     }
+}
+
+struct RevealRequest: Equatable, Sendable {
+    let id = UUID()
+    let torrentID: String
 }
 
 /// De onde veio uma inclusão. A folha e a linha em espera dizem a origem.

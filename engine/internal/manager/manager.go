@@ -205,7 +205,10 @@ type Manager struct {
 	sseMu                sync.Mutex
 	fullSubscribers      map[*sseSubscriber]struct{}
 	lifecycleSubscribers map[*sseSubscriber]struct{}
-	sseStopped           bool
+	totalsSubscribers    map[*sseSubscriber]struct{}
+	// lastTotals guarda o último par enviado em mode=totals, para só avisar quando muda.
+	lastTotals model.TotalsEvent
+	sseStopped bool
 
 	closeMu sync.RWMutex
 	closed  bool
@@ -311,6 +314,7 @@ func NewWithOptions(dataDir string, opts Options, logger *log.Logger) (*Manager,
 		idleZeroThreshold:    idleZeroThreshold,
 		fullSubscribers:      make(map[*sseSubscriber]struct{}),
 		lifecycleSubscribers: make(map[*sseSubscriber]struct{}),
+		totalsSubscribers:    make(map[*sseSubscriber]struct{}),
 		ctx:                  ctx,
 		cancel:               cancel,
 	}
@@ -962,6 +966,7 @@ func (m *Manager) syncTickerLocked() {
 			e.downloadSpeed = 0
 			e.uploadSpeed = 0
 		}
+		m.broadcastTotalsLocked(0, 0)
 	}
 	m.syncCompletionWatchersLocked()
 }
@@ -1158,6 +1163,9 @@ func (m *Manager) sampleTickLocked(now time.Time) bool {
 		for _, e := range m.entries {
 			e.downloadSpeed, e.uploadSpeed = 0, 0
 		}
+		m.broadcastTotalsLocked(0, 0)
+	} else {
+		m.broadcastTotalsLocked(down, up)
 	}
 	if full {
 		sort.Slice(list, func(i, j int) bool {

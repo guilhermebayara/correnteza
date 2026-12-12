@@ -131,6 +131,12 @@ type CompletedEvent struct {
 	Name     string `json:"name"`
 }
 
+// TotalsEvent is emitted over SSE mode=totals when the summed speeds change.
+type TotalsEvent struct {
+	TotalDownloadSpeed int64 `json:"totalDownloadSpeed"`
+	TotalUploadSpeed   int64 `json:"totalUploadSpeed"`
+}
+
 // ReturnedEvent is emitted over SSE in both modes when a torrent reaches ratio 1.0.
 type ReturnedEvent struct {
 	InfoHash string `json:"infoHash"`

@@ -104,6 +104,7 @@ final class AppLifecycleAndStoreTests: XCTestCase {
         let torrentsData = try JSONSerialization.data(withJSONObject: ["torrents": [downloadingTorrent]])
         let streamAttempts = OSAllocatedUnfairLock(initialState: 0)
         let lifecycleAttempts = OSAllocatedUnfairLock(initialState: 0)
+        let totalsAttempts = OSAllocatedUnfairLock(initialState: 0)
 
         StubURLProtocol.setHandler { req in
             let path = req.url?.path ?? ""
@@ -120,6 +121,8 @@ final class AppLifecycleAndStoreTests: XCTestCase {
             case "/api/v1/events":
                 if mode == "lifecycle" {
                     lifecycleAttempts.withLock { $0 += 1 }
+                } else if mode == "totals" {
+                    totalsAttempts.withLock { $0 += 1 }
                 } else {
                     streamAttempts.withLock { $0 += 1 }
                 }
@@ -140,6 +143,11 @@ final class AppLifecycleAndStoreTests: XCTestCase {
         }
         XCTAssertTrue(launchesWithoutWindow)
         XCTAssertEqual(streamAttempts.withLock { $0 }, 0)
+        // Sem janela, o selo e a barra de menus leem só os totais (etapa 4).
+        let totalsWithoutWindow = await waitUntil {
+            store.isTotalsStreamActive && totalsAttempts.withLock { $0 >= 1 }
+        }
+        XCTAssertTrue(totalsWithoutWindow)
         let initialLifecycleCount = lifecycleAttempts.withLock { $0 }
 
         // 1. Window open -> full stream attempts reconnect
@@ -148,6 +156,7 @@ final class AppLifecycleAndStoreTests: XCTestCase {
             store.activeStreamMode == .full && streamAttempts.withLock { $0 >= 1 }
         }
         XCTAssertTrue(fullStarted)
+        XCTAssertFalse(store.isTotalsStreamActive, "Com a janela aberta, o stream completo já traz as velocidades")
 
         // 2. Engine stops -> reconnect loop must stop completely
         store.handleEngineState(.stopped)

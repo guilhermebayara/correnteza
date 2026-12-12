@@ -163,11 +163,13 @@ struct EngineClient: Sendable {
         case snapshot(SnapshotEvent)
         case completed(CompletedEvent)
         case returned(ReturnedEvent)
+        case totals(TotalsEvent)
     }
 
     enum EventMode: String, Sendable {
         case full
         case lifecycle
+        case totals
     }
 
     func events(mode: EventMode) -> AsyncThrowingStream<Event, Error> {
@@ -208,6 +210,10 @@ struct EngineClient: Sendable {
                             case "returned":
                                 if let event = try? decoder.decode(ReturnedEvent.self, from: data) {
                                     continuation.yield(.returned(event))
+                                }
+                            case "totals":
+                                if let event = try? decoder.decode(TotalsEvent.self, from: data) {
+                                    continuation.yield(.totals(event))
                                 }
                             default:
                                 break

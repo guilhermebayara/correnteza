@@ -436,7 +436,7 @@ Remove o torrent da fila persistida. Nesta rota, a pasta base dos arquivos é `d
 
 ## 5. Real-Time Stream (SSE)
 
-### `GET /api/v1/events?mode=full|lifecycle`
+### `GET /api/v1/events?mode=full|lifecycle|totals`
 
 Server-Sent Events stream with demand-driven emission:
 
@@ -444,13 +444,14 @@ Server-Sent Events stream with demand-driven emission:
   - `mode` (`string`, optional, default `"full"`):
     - `"full"`: Used while the app window is open. Sends an initial `snapshot` immediately on connect, emits `snapshot` whenever queue state changes, forwards periodic 1-second `snapshot` ticks from the engine sampler when active, and emits `event: returned` when a torrent reaches `ratio >= 1.0`.
     - `"lifecycle"`: Used when the window is closed and at least one torrent is downloading. Sends zero periodic snapshots; emits `event: completed` when a torrent transitions to `isCompleted == true` and `event: returned` when a torrent reaches `ratio >= 1.0`.
+    - `"totals"`: usado pelo app com a janela fechada, para o selo do Dock e a barra de menus. Manda um `event: totals` com o par atual ao conectar e outro só quando a soma das velocidades muda. Os totais vêm do amostrador que já roda durante a transferência; o modo não liga o amostrador nem a observação de peças. Quando o amostrador para, chega um último `totals` zerado. Sem transferência, nada é enviado. Não manda `snapshot`, `completed` nem `returned`.
   - Invalid `mode` values return `400 bad_request`.
 
 Para decidir se mantém `lifecycle`, o app desconsidera os torrents com `awaitingSelection: true`, mesmo em `metadata`. A espera com metadados e a mudança de pasta dispensam amostragem de velocidade e observação de peças. O evento de conclusão de um torrent em Incompletos aguarda a publicação no destino final.
 
 O motor observa as conclusões de peças de downloads em ordem mesmo sem inscrição SSE. A assinatura é usada só enquanto há peças pendentes e o torrent pode baixar.
 
-Se a entrega ao cliente atrasar, snapshots periódicos e discretos consecutivos na fila dão lugar ao mais recente. O snapshot inicial é preservado. As transições são entregues na ordem em que entraram na fila.
+Se a entrega ao cliente atrasar, snapshots periódicos e discretos consecutivos na fila dão lugar ao mais recente, e o mesmo vale para `totals` consecutivos. O snapshot inicial é preservado. As transições são entregues na ordem em que entraram na fila.
 
 - **Response Headers**:
   - `Content-Type: text/event-stream`
@@ -461,6 +462,12 @@ Se a entrega ao cliente atrasar, snapshots periódicos e discretos consecutivos 
 ```
 event: snapshot
 data: {"timestamp":"2026-12-04T22:31:00Z","totalDownloadSpeed":12582912,"totalUploadSpeed":524288,"lifetimeReceivedBytes":12884901888,"lifetimeSentBytes":6442450944,"latestSpeedSample":{"timestamp":"2026-12-04T22:31:00Z","downloadSpeed":12582912,"uploadSpeed":524288},"torrents":[...]}
+
+```
+
+```
+event: totals
+data: {"totalDownloadSpeed":9800000,"totalUploadSpeed":1100000}
 
 ```
 

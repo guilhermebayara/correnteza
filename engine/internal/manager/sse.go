@@ -38,7 +38,7 @@ func (s *sseSubscriber) enqueue(event model.SSEEvent, initial bool) {
 	s.lastID++
 	item := queuedSSEEvent{event: event, id: s.lastID, initial: initial}
 	last := len(s.queue) - 1
-	if last >= 0 && !s.queue[last].initial && s.queue[last].event.Name == "snapshot" && event.Name == "snapshot" {
+	if last >= 0 && !s.queue[last].initial && s.queue[last].event.Name == event.Name && (event.Name == "snapshot" || event.Name == "totals") {
 		s.queue[last] = item
 	} else {
 		s.queue = append(s.queue, item)
@@ -115,6 +115,10 @@ func (m *Manager) StopSSE() {
 		delete(m.lifecycleSubscribers, s)
 		s.close()
 	}
+	for s := range m.totalsSubscribers {
+		delete(m.totalsSubscribers, s)
+		s.close()
+	}
 	m.sseMu.Unlock()
 
 	m.mu.Lock()
@@ -181,6 +185,46 @@ func (m *Manager) subscribe(full bool) (<-chan model.SSEEvent, func()) {
 		} else {
 			m.syncCompletionWatchersLocked()
 		}
+	}
+}
+
+// SubscribeTotals returns only the summed speeds: one event on subscribe and
+// one each time the pair changes. Nothing is sent while nothing moves.
+func (m *Manager) SubscribeTotals() (<-chan model.SSEEvent, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sseMu.Lock()
+	defer m.sseMu.Unlock()
+	if m.sseStopped {
+		ch := make(chan model.SSEEvent)
+		close(ch)
+		return ch, func() {}
+	}
+	s := newSSESubscriber()
+	s.enqueue(model.SSEEvent{Name: "totals", Data: m.lastTotals}, true)
+	m.totalsSubscribers[s] = struct{}{}
+	return s.events, func() {
+		m.sseMu.Lock()
+		defer m.sseMu.Unlock()
+		if _, ok := m.totalsSubscribers[s]; ok {
+			delete(m.totalsSubscribers, s)
+			s.close()
+		}
+	}
+}
+
+// broadcastTotalsLocked avisa os inscritos em mode=totals só quando o par muda.
+// Chamado com m.mu travado, pelo amostrador ou quando ele para.
+func (m *Manager) broadcastTotalsLocked(down, up int64) {
+	next := model.TotalsEvent{TotalDownloadSpeed: down, TotalUploadSpeed: up}
+	if next == m.lastTotals {
+		return
+	}
+	m.lastTotals = next
+	m.sseMu.Lock()
+	defer m.sseMu.Unlock()
+	for s := range m.totalsSubscribers {
+		s.enqueue(model.SSEEvent{Name: "totals", Data: next}, false)
 	}
 }
 

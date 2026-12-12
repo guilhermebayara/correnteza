@@ -88,6 +88,11 @@ struct ContentView: View {
         .onAppear {
             onRegisterOpenWindow { openWindow(id: "main") }
         }
+        .onChange(of: store.cleanupRequested, initial: true) { _, requested in
+            guard requested else { return }
+            store.cleanupRequested = false
+            if !store.returnedTorrents(sortedBy: sort).isEmpty { isCleanupPresented = true }
+        }
         .background {
             WindowVisibilityBridge(
                 onVisible: { store.setWindowVisible(true) },

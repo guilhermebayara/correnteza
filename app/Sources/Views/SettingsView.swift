@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(TorrentStore.self) private var store
     @Bindable var watchFolder: WatchFolder
+    @Bindable var outside: OutsidePreferences
 
     var body: some View {
         ScrollView {
@@ -77,16 +78,71 @@ struct SettingsView: View {
                         .frame(width: 260)
                     }
                 }
+
+                sectionTitle("Fora da janela")
+                    .padding(.top, 22)
+                card {
+                    settingRow(
+                        title: "Abrir o Maré ao entrar no Mac",
+                        detail: "Abre sem janela, no Dock e na barra de menus, e volta a semear o que estava semeando."
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { outside.openAtLogin },
+                            set: { outside.setOpenAtLogin($0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                    }
+                    WindowDivider()
+                    settingRow(
+                        title: "Velocidade ao lado do ícone na barra de menus",
+                        detail: "O ícone fica sempre. A velocidade aparece só quando algo se move."
+                    ) {
+                        Toggle("", isOn: $outside.speedInMenuBar)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    WindowDivider()
+                    settingRow(
+                        title: "Manter o Mac acordado enquanto baixa",
+                        detail: "Só enquanto algo está chegando. A tela pode apagar. Semear sozinho não segura o Mac acordado."
+                    ) {
+                        Toggle("", isOn: $outside.keepAwake)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    if outside.dockBadgeBlocked {
+                        WindowDivider()
+                        HStack(alignment: .center, spacing: 16) {
+                            Text("Os avisos do Maré estão desligados nos Ajustes do Sistema, e o selo de velocidade no Dock depende deles.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(WindowColor.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Abrir Ajustes do Sistema") {
+                                NSWorkspace.shared.open(OutsidePreferences.notificationSettingsURL)
+                            }
+                            .buttonStyle(WindowButtonStyle.secondary(height: 26, fontSize: 12))
+                            .fixedSize()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                    }
+                }
             }
             .padding(.horizontal, 28)
             .padding(.top, 22)
             .padding(.bottom, 28)
         }
-        .frame(width: 640, height: 540)
+        .frame(width: 640, height: 760)
         .background(WindowColor.content)
         .foregroundStyle(WindowColor.text)
         .preferredColorScheme(.dark)
         .navigationTitle("Ajustes")
+        .onAppear {
+            outside.refreshLogin()
+            outside.refreshDockBadgePermission()
+        }
     }
 
     private var engineReady: Bool {

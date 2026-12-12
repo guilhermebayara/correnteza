@@ -598,3 +598,52 @@ func TestMaximumRateLimits(t *testing.T) {
 		}
 	})
 }
+
+func TestEventsTotalsModeSendsOnlyTheSummedSpeeds(t *testing.T) {
+	mgr, ts := newTestServer(t, t.TempDir())
+	defer mgr.Close()
+	defer ts.Close()
+
+	bad := authedRequest(t, http.MethodGet, ts.URL+"/api/v1/events?mode=qualquer", nil, "")
+	bad.Body.Close()
+	if bad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("modo desconhecido devia dar 400, veio %d", bad.StatusCode)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events?mode=totals", nil)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /events?mode=totals: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("mode=totals devia dar 200, veio %d", resp.StatusCode)
+	}
+	reader := bufio.NewReader(resp.Body)
+	var name, data string
+	for data == "" {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read SSE: %v", err)
+		}
+		switch {
+		case strings.HasPrefix(line, "event: "):
+			name = strings.TrimSpace(strings.TrimPrefix(line, "event: "))
+		case strings.HasPrefix(line, "data: "):
+			data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+	if name != "totals" {
+		t.Fatalf("primeiro evento devia ser totals, veio %q", name)
+	}
+	var totals model.TotalsEvent
+	if err := json.Unmarshal([]byte(data), &totals); err != nil {
+		t.Fatalf("unmarshal totals: %v", err)
+	}
+	if totals != (model.TotalsEvent{}) {
+		t.Fatalf("sem transferência o par começa zerado, veio %+v", totals)
+	}
+}

@@ -28,6 +28,7 @@ struct TorrentListView: View {
                     .foregroundStyle(WindowColor.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
@@ -50,6 +51,7 @@ struct TorrentListView: View {
                                     },
                                     onChoose: { store.choosingTorrentID = torrent.id }
                                 )
+                                .id(torrent.id)
                                 // A caixa de erro fica embaixo da linha do torrent (Ambas-Erro).
                                 if torrent.status == .error, let error = store.errorText[torrent.id] {
                                     TorrentErrorBox(torrent: torrent, error: error)
@@ -66,6 +68,15 @@ struct TorrentListView: View {
                     }
                     .padding(.vertical, 8)
                     .padding(.horizontal, 12)
+                }
+                // O aviso de concluído e o painel da barra pedem para rolar até o item.
+                .onChange(of: store.revealRequest, initial: true) { _, request in
+                    guard let request else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(request.torrentID, anchor: .center)
+                    }
+                    store.finishReveal(request)
+                }
                 }
             }
         }

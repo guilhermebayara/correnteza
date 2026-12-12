@@ -41,10 +41,10 @@ type fixture struct {
 }
 
 func main() {
-	mode := flag.String("mode", "preview", "preview ou benchmark")
+	mode := flag.String("mode", "preview", "preview, benchmark ou semeando")
 	root := flag.String("dir", "", "diretório temporário vazio")
 	flag.Parse()
-	if *root == "" || (*mode != "preview" && *mode != "benchmark") {
+	if *root == "" || (*mode != "preview" && *mode != "benchmark" && *mode != "semeando") {
 		log.Fatal("informe -dir e um modo válido")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -102,6 +102,10 @@ func run(ctx context.Context, root, mode string) error {
 		return err
 	}
 	fixtures := []fixture{{name: "Medição local.bin", bytes: 128 * mib, source: true}}
+	if mode == "semeando" {
+		// Só semeadura: o arquivo já está completo no destino e ninguém pede blocos.
+		fixtures = []fixture{{name: "Medição local.bin", bytes: 128 * mib, complete: true}}
+	}
 	if mode == "preview" {
 		fixtures = []fixture{
 			{name: "Sessões da Serra", bytes: 8 * mib, multifile: true, source: true},
